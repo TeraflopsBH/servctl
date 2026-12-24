@@ -4,7 +4,7 @@
 - Schema version: 1
 - Scope: local file-based state for the operation engine
 
-The M2 core includes a file-backed implementation of this contract, tested only in temporary directories. It uses versioned files rather than a database. SQLite requires a separate justified ADR. Production-path use, native lock coexistence, crash/reboot recovery, and disposable-VM acceptance remain pending; this is not evidence of native mutation safety.
+The M2 core includes a file-backed implementation of this contract, tested in temporary directories and in one native Debian QEMU/KVM hostname run. It uses versioned files rather than a database. SQLite requires a separate justified ADR. Production-path use beyond that configuration, native lock coexistence, crash/reboot recovery, and the complete disposable-VM acceptance matrix remain pending; this is not complete evidence of native mutation safety.
 
 ## 1. Paths, identities, and secure file handling
 

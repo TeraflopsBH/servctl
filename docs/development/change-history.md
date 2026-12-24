@@ -2,6 +2,12 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — Native hostname VM acceptance and Debian lock-path fix
+
+Ran the M2-06 hostname adapter in a disposable Debian 13.8 amd64 QEMU/KVM guest at source revision `45d902e2cfe04f7c10fab6e97a9e07a34464bc32`. The run passed plan/apply/readback, saved-plan verification, verified no-change, stale-plan and unprivileged refusal, partial-apply rollback, external `/etc/hosts` edit recovery refusal, reboot persistence, and restoration. A temporary ignored Rust harness used the real mutation engine and file-backed store; no production mutation CLI was added. The guest was restored to `servctl-debian-13`, QEMU exited cleanly, the original disk and `clean-pre-lifecycle` snapshot were unchanged, and the Zorin host baseline matched afterward. Evidence and the validated manifest are retained in `target/vm-evidence/qemu-debian-13/runs/775dd204-fa5f-4e0b-ac9c-889a4e1ac91b/`.
+
+The native run exposed that Debian's `/run/lock` is root-owned sticky `1777`, which the recursive state-path check rejected. Added a narrow exception for that specific root-owned sticky ancestor while retaining root-owned `0700` requirements for servctl's own directories, plus a regression test and contract clarification. `make check` passed **102 Rust tests** (23 backend, 76 core, 3 module), **15 Python VM tests**, and **11 packaging tests**. This is one configuration's development evidence; mutation CLI commands, the generic provider adapter, crash/power-interruption reconciliation, and the complete M2-08 matrix remain open.
+
 ## 2026-12-24 — M2-06 hostname adapter fixture slice implemented
 
 Added `HostnameBackend` and the `system.hostname.set` descriptor with a narrow static/kernel hostname scope, secure native file handling, typed digest-bound plan parameters, exact-byte recovery material, and preserved `/etc/hosts` state. Added schema-1-compatible optional plan parameters and engine-driven tests for successful apply, no-change, stale-state refusal, unprivileged denial, partial-apply recovery, external hosts-edit protection, and symlink refusal. The workspace tests pass with **23 backend tests, 75 core tests, and 3 module tests**. Mutation CLI commands, real hostname mutation, reboot/cloud-init behavior, and the complete M2-08 VM fault-injection matrix remain pending; no development-host hostname mutation was performed. See [hostname-adapter.md](../architecture/hostname-adapter.md).

@@ -6,7 +6,7 @@
 
 This document specifies a contract, not an implementation or an approval to mutate a host. All interfaces must use the engine; module methods and adapters are not alternative public mutation entry points.
 
-**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. A fixture-tested hostname adapter is implemented, but mutation CLI commands, full native reconciliation, and disposable-VM acceptance remain pending; no native mutation support is claimed.
+**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. A fixture-tested hostname adapter and one native Debian VM acceptance run are implemented, but mutation CLI commands and the complete M2-08 reconciliation/fault matrix remain pending; no development-host mutation support is claimed.
 
 ## 1. Registry and typed descriptors
 
