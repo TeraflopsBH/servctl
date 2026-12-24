@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -15,7 +16,7 @@ use crate::state::{
 };
 use crate::{
     ErrorCode, ErrorRecord, OperationId, OperationOutcome, OperationPlan, OperationState,
-    ServctlError, can_transition, is_sha256, redact_sensitive_values,
+    ServctlError, can_transition, is_sha256, legal_transitions, redact_sensitive_values,
 };
 
 pub const FILE_STATE_SCHEMA_VERSION: u32 = 1;
@@ -504,32 +505,29 @@ impl FileOperationStore {
         path: &Path,
         mut journal: JournalFile,
         target: OperationState,
+        allow_post_intent: bool,
     ) -> Result<JournalFile, ServctlError> {
-        if journal.phase != target {
-            if !can_transition(journal.phase, target) {
-                if can_transition(journal.phase, OperationState::Reconciling)
-                    && can_transition(OperationState::Reconciling, target)
-                {
-                    journal.phase = OperationState::Reconciling;
-                    journal.outcome = None;
-                    journal.updated_at_unix = now_unix();
-                    self.write_json_atomic(path, &journal)?;
-                } else {
-                    return Err(ServctlError::new(
-                        ErrorCode::StateCorrupt,
-                        format!(
-                            "illegal journal transition from {} to {}",
-                            journal.phase.as_str(),
-                            target.as_str()
-                        ),
-                    ));
-                }
+        let from = journal.phase;
+        let transitions = transition_path(from, target, allow_post_intent).ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                format!(
+                    "illegal journal transition from {} to {}",
+                    from.as_str(),
+                    target.as_str()
+                ),
+            )
+        })?;
+        if transitions.is_empty() {
+            self.write_json_atomic(path, &journal)?;
+        } else {
+            for next in transitions {
+                journal.phase = next;
+                journal.outcome = next.outcome();
+                journal.updated_at_unix = now_unix();
+                self.write_json_atomic(path, &journal)?;
             }
-            journal.phase = target;
-            journal.outcome = target.outcome();
-            journal.updated_at_unix = now_unix();
         }
-        self.write_json_atomic(path, &journal)?;
         Ok(journal)
     }
 
@@ -736,9 +734,31 @@ impl OperationStore for FileOperationStore {
         let operation_id = &plan.operation_id;
         let path = self.journal_path(operation_id);
         let target = state_for_outcome(outcome);
+        let has_intent = self.intent(operation_id)?.is_some();
         let existing = self.read_journal(operation_id)?;
         let mut journal = match existing {
             Some(journal) => {
+                if phase_requires_intent(journal.phase) && !has_intent {
+                    return Err(ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        "post-intent journal is missing durable intent",
+                    ));
+                }
+                if !has_intent
+                    && !matches!(
+                        outcome,
+                        OperationOutcome::Rejected
+                            | OperationOutcome::Cancelled
+                            | OperationOutcome::Failed
+                            | OperationOutcome::RecoveryRequired
+                            | OperationOutcome::Unknown
+                    )
+                {
+                    return Err(ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        "clean outcomes require durable intent",
+                    ));
+                }
                 if journal.phase.is_terminal() {
                     return Err(ServctlError::new(
                         ErrorCode::StateCorrupt,
@@ -778,7 +798,7 @@ impl OperationStore for FileOperationStore {
                 | OperationOutcome::Interrupted
                 | OperationOutcome::Unknown
         );
-        self.transition_journal(&path, journal, target)?;
+        self.transition_journal(&path, journal, target, has_intent)?;
         Ok(())
     }
 
@@ -795,6 +815,26 @@ impl OperationStore for FileOperationStore {
         }
         self.lock_file = None;
         Ok(())
+    }
+
+    fn intent(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<Option<OperationPlan>, ServctlError> {
+        self.validate_paths()?;
+        let intent: Option<OperationPlan> =
+            self.read_json_if_exists(&self.intent_path(operation_id))?;
+        if let Some(plan) = &intent {
+            plan.validate_mutation()?;
+            plan.verify_digest()?;
+            if plan.operation_id != *operation_id {
+                return Err(ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "intent operation identity does not match the requested operation",
+                ));
+            }
+        }
+        Ok(intent)
     }
 
     fn get(&mut self, operation_id: &OperationId) -> Result<Option<OperationRecord>, ServctlError> {
@@ -816,17 +856,7 @@ impl OperationStore for FileOperationStore {
         if journal.phase.is_terminal() {
             return Ok(Self::record_from_journal(&journal));
         }
-        let intent = self.read_json_if_exists::<OperationPlan>(&self.intent_path(operation_id))?;
-        if let Some(intent) = &intent {
-            intent.verify_digest()?;
-            if intent.operation_id != *operation_id {
-                return Err(ServctlError::new(
-                    ErrorCode::StateCorrupt,
-                    "intent operation identity does not match reconciliation",
-                ));
-            }
-        }
-        let has_intent = intent.is_some();
+        let has_intent = self.intent(operation_id)?.is_some();
         if has_intent && !journal.phase.is_terminal() {
             journal.recovery_error = journal.recovery_error.or_else(|| {
                 Some(
@@ -842,6 +872,7 @@ impl OperationStore for FileOperationStore {
                 &self.journal_path(operation_id),
                 journal,
                 OperationState::RecoveryRequired,
+                has_intent,
             )?;
         }
         Ok(Self::record_from_journal(&journal))
@@ -893,6 +924,47 @@ struct AuditRecord {
     schema_version: u32,
     recorded_at_unix: u64,
     event: AuditEvent,
+}
+
+fn phase_requires_intent(phase: OperationState) -> bool {
+    matches!(
+        phase,
+        OperationState::IntentPersisted
+            | OperationState::Applying
+            | OperationState::Verifying
+            | OperationState::Reconciling
+            | OperationState::Recovering
+            | OperationState::PartiallyApplied
+            | OperationState::Interrupted
+    )
+}
+
+fn transition_path(
+    from: OperationState,
+    target: OperationState,
+    allow_post_intent: bool,
+) -> Option<Vec<OperationState>> {
+    let mut queue = VecDeque::new();
+    queue.push_back(vec![from]);
+    let mut visited = vec![from];
+    while let Some(path) = queue.pop_front() {
+        let current = *path.last()?;
+        if current == target {
+            return Some(path.into_iter().skip(1).collect());
+        }
+        for next in legal_transitions(current) {
+            if !allow_post_intent && phase_requires_intent(*next) {
+                continue;
+            }
+            if !visited.contains(next) {
+                visited.push(*next);
+                let mut next_path = path.clone();
+                next_path.push(*next);
+                queue.push_back(next_path);
+            }
+        }
+    }
+    None
 }
 
 fn state_for_outcome(outcome: OperationOutcome) -> OperationState {
@@ -1167,6 +1239,28 @@ mod tests {
     }
 
     #[test]
+    fn finish_without_intent_cannot_invent_a_clean_outcome() {
+        let directory = TestDir::new();
+        let plan = plan(&"b".repeat(64));
+        let mut store = FileOperationStore::new(directory.paths());
+        let path = store.journal_path(&plan.operation_id);
+        let journal = JournalFile::new(&plan, OperationState::Planned);
+        store.write_json_new(&path, &journal).unwrap();
+        let error = store
+            .finish(&plan, OperationOutcome::Succeeded, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
+        assert_eq!(
+            store
+                .read_journal(&plan.operation_id)
+                .unwrap()
+                .unwrap()
+                .phase,
+            OperationState::Planned
+        );
+    }
+
+    #[test]
     fn pre_intent_rejection_can_be_journaled() {
         let directory = TestDir::new();
         let plan = plan(&"b".repeat(64));
@@ -1182,6 +1276,40 @@ mod tests {
         let journal = store.read_journal(&plan.operation_id).unwrap().unwrap();
         assert_eq!(journal.phase, OperationState::Rejected);
         assert!(!store.intent_path(&plan.operation_id).exists());
+    }
+
+    #[test]
+    fn transition_paths_follow_the_legal_graph() {
+        for (from, target) in [
+            (OperationState::RecoveryRequired, OperationState::Succeeded),
+            (OperationState::Verifying, OperationState::RecoveryRequired),
+        ] {
+            let path = transition_path(from, target, true).unwrap();
+            let mut current = from;
+            for next in path {
+                assert!(can_transition(current, next));
+                current = next;
+            }
+            assert_eq!(current, target);
+        }
+        assert!(transition_path(OperationState::Succeeded, OperationState::Failed, true).is_none());
+        assert!(
+            transition_path(OperationState::Verifying, OperationState::Rejected, true).is_none()
+        );
+        assert!(
+            transition_path(OperationState::Planned, OperationState::Succeeded, false).is_none()
+        );
+        assert!(
+            transition_path(OperationState::Locked, OperationState::Succeeded, false).is_none()
+        );
+        assert!(
+            transition_path(
+                OperationState::Planned,
+                OperationState::RecoveryRequired,
+                false
+            )
+            .is_some()
+        );
     }
 
     #[test]

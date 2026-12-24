@@ -128,6 +128,8 @@ pub trait OperationStore {
         recovery_error: Option<ErrorRecord>,
     ) -> Result<(), ServctlError>;
     fn release_lock(&mut self) -> Result<(), ServctlError>;
+    fn intent(&mut self, operation_id: &OperationId)
+    -> Result<Option<OperationPlan>, ServctlError>;
     fn get(&mut self, operation_id: &OperationId) -> Result<Option<OperationRecord>, ServctlError>;
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError>;
 }

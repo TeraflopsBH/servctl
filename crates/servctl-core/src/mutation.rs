@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::authorization::{Principal, authorize_execution};
 use crate::context::{ExecutionContext, ReadContext};
 use crate::state::{
-    AuditEvent, NativeStatus, OperationReport, OperationStore, RecoveryMaterial, StepEvent,
+    AuditEvent, NativeStatus, OperationRecord, OperationReport, OperationStore, RecoveryMaterial,
+    StepEvent,
 };
 use crate::{
-    ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationOutcome, OperationPlan,
-    RecoveryPolicy, ServctlError, StateFingerprint,
+    ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationId, OperationOutcome,
+    OperationPlan, OperationState, RecoveryPolicy, ServctlError, StateFingerprint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +114,210 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             (Ok(_), Err(error)) => Err(uncertain("lock release failed", &error)),
             (Ok(report), Ok(())) => Ok(report),
         }
+    }
+
+    pub fn reconcile(
+        &mut self,
+        operation_id: &OperationId,
+        read_context: &dyn ReadContext,
+    ) -> Result<OperationReport, ServctlError> {
+        self.store.acquire_lock()?;
+        let result = self.reconcile_locked(operation_id, read_context);
+        let release = self.store.release_lock();
+        match (result, release) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(uncertain("lock release failed", &error)),
+            (Ok(report), Ok(())) => Ok(report),
+        }
+    }
+
+    fn reconcile_locked(
+        &mut self,
+        operation_id: &OperationId,
+        read_context: &dyn ReadContext,
+    ) -> Result<OperationReport, ServctlError> {
+        let record = self.store.get(operation_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot reconcile a missing operation record",
+            )
+        })?;
+        if record.phase.is_terminal() {
+            return Ok(OperationReport {
+                operation_id: operation_id.clone(),
+                outcome: record.outcome.unwrap_or(OperationOutcome::Unknown),
+                original_error: record.original_error,
+                recovery_error: record.recovery_error,
+            });
+        }
+        let plan = self.store.intent(operation_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot reconcile an operation without durable intent",
+            )
+        })?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        if record.plan_digest != plan.plan_digest {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "operation record and intent are bound to different plans",
+            ));
+        }
+
+        let verification = self.backend.verify(&plan, read_context);
+        let (outcome, recovery_error) = Self::reconcile_outcome(&record, &plan, &verification);
+        let report = OperationReport {
+            operation_id: operation_id.clone(),
+            outcome,
+            original_error: record.original_error.clone(),
+            recovery_error: recovery_error.or_else(|| record.recovery_error.clone()),
+        };
+        let correlation_id = CorrelationId::new();
+        let finish_result = self.store.finish(
+            &plan,
+            report.outcome,
+            report.original_error.clone(),
+            report.recovery_error.clone(),
+        );
+        let audit_result = self.store.record_audit(AuditEvent {
+            operation_id: operation_id.clone(),
+            correlation_id,
+            actor: "servctl-reconciliation".to_string(),
+            operation_type: plan.operation_type.clone(),
+            authorization: "reconciled".to_string(),
+            outcome: Some(report.outcome),
+            error: report
+                .original_error
+                .clone()
+                .or_else(|| report.recovery_error.clone()),
+        });
+        if let Err(error) = finish_result {
+            return Err(uncertain(
+                "reconciled outcome could not be finalized",
+                &error,
+            ));
+        }
+        if let Err(error) = audit_result {
+            return Err(uncertain(
+                "reconciliation audit could not be finalized",
+                &error,
+            ));
+        }
+        Ok(report)
+    }
+
+    fn reconcile_outcome(
+        record: &OperationRecord,
+        plan: &OperationPlan,
+        verification: &Result<Verification, ServctlError>,
+    ) -> (OperationOutcome, Option<ErrorRecord>) {
+        let verification = match verification {
+            Ok(verification)
+                if verification.status != VerificationStatus::Unknown
+                    && verification_covers_plan(plan, verification) =>
+            {
+                verification
+            }
+            Ok(_) => {
+                return (
+                    OperationOutcome::RecoveryRequired,
+                    Some(
+                        ServctlError::new(
+                            ErrorCode::PartialOrUncertain,
+                            "reconciliation readback did not cover the planned resources",
+                        )
+                        .record(),
+                    ),
+                );
+            }
+            Err(error) => {
+                return (OperationOutcome::RecoveryRequired, Some(error.record()));
+            }
+        };
+
+        if record.phase == OperationState::Recovering {
+            return (
+                OperationOutcome::RecoveryRequired,
+                record.recovery_error.clone().or_else(|| {
+                    Some(
+                        ServctlError::new(
+                            ErrorCode::PartialOrUncertain,
+                            "recovery is still unresolved; automatic replay is forbidden",
+                        )
+                        .record(),
+                    )
+                }),
+            );
+        }
+
+        let desired = desired_fingerprints(plan);
+        let actual_desired = fingerprints_match(&verification.fingerprints, &desired);
+        let actual_before = fingerprints_match(&verification.fingerprints, &plan.preconditions);
+        if verification.status == VerificationStatus::Matches {
+            if actual_desired && record.recovery_error.is_none() {
+                let outcome = if record.phase == OperationState::IntentPersisted {
+                    OperationOutcome::NoChange
+                } else {
+                    OperationOutcome::Succeeded
+                };
+                return (outcome, None);
+            }
+            return (
+                OperationOutcome::RecoveryRequired,
+                record.recovery_error.clone().or_else(|| {
+                    Some(
+                        ServctlError::new(
+                            ErrorCode::PartialOrUncertain,
+                            "reconciliation readback is inconsistent with the approved plan",
+                        )
+                        .record(),
+                    )
+                }),
+            );
+        }
+
+        if actual_desired {
+            return (
+                OperationOutcome::RecoveryRequired,
+                record.recovery_error.clone().or_else(|| {
+                    Some(
+                        ServctlError::new(
+                            ErrorCode::PartialOrUncertain,
+                            "reconciliation readback contradicts its verification status",
+                        )
+                        .record(),
+                    )
+                }),
+            );
+        }
+        if actual_before {
+            if fingerprints_match(&desired, &plan.preconditions) {
+                return (OperationOutcome::NoChange, None);
+            }
+            if matches!(
+                record.phase,
+                OperationState::Verifying | OperationState::Reconciling
+            ) && record
+                .original_error
+                .as_ref()
+                .is_some_and(|error| error.code == ErrorCode::ExecutionFailed)
+            {
+                return (OperationOutcome::Failed, None);
+            }
+        }
+        (
+            OperationOutcome::RecoveryRequired,
+            record.recovery_error.clone().or_else(|| {
+                Some(
+                    ServctlError::new(
+                        ErrorCode::PartialOrUncertain,
+                        "native state is partial, externally changed, or unresolved",
+                    )
+                    .record(),
+                )
+            }),
+        )
     }
 
     fn execute_locked(
@@ -459,6 +664,31 @@ fn fingerprints_match(current: &[StateFingerprint], expected: &[StateFingerprint
         && current_map == expected_map
 }
 
+fn desired_fingerprints(plan: &OperationPlan) -> Vec<StateFingerprint> {
+    plan.resource_keys
+        .iter()
+        .map(|resource_key| {
+            let digest = plan
+                .changes
+                .iter()
+                .rev()
+                .find(|change| &change.resource_key == resource_key)
+                .map(|change| change.after_digest.clone())
+                .or_else(|| {
+                    plan.preconditions
+                        .iter()
+                        .find(|precondition| &precondition.resource_key == resource_key)
+                        .map(|precondition| precondition.digest.clone())
+                })
+                .unwrap_or_default();
+            StateFingerprint {
+                resource_key: resource_key.clone(),
+                digest,
+            }
+        })
+        .collect()
+}
+
 fn verification_covers_plan(plan: &OperationPlan, verification: &Verification) -> bool {
     let expected: BTreeSet<_> = plan.resource_keys.iter().map(String::as_str).collect();
     let actual: BTreeSet<_> = verification
@@ -636,6 +866,7 @@ mod tests {
         audits: Vec<AuditEvent>,
         finished: Vec<(OperationId, OperationOutcome)>,
         existing: Option<OperationRecord>,
+        intent: Option<OperationPlan>,
         persist_error: Option<ErrorCode>,
         fail_persist: bool,
         fail_audit: bool,
@@ -665,6 +896,7 @@ mod tests {
                 return Err(ServctlError::execution("fake intent failure"));
             }
             self.intents.push(plan.operation_id.clone());
+            self.intent = Some(plan.clone());
             Ok(())
         }
 
@@ -695,19 +927,45 @@ mod tests {
             &mut self,
             plan: &OperationPlan,
             outcome: OperationOutcome,
-            _original_error: Option<ErrorRecord>,
-            _recovery_error: Option<ErrorRecord>,
+            original_error: Option<ErrorRecord>,
+            recovery_error: Option<ErrorRecord>,
         ) -> Result<(), ServctlError> {
             if self.fail_finish {
                 return Err(ServctlError::execution("fake finish failure"));
             }
             self.finished.push((plan.operation_id.clone(), outcome));
+            if let Some(record) = self.existing.as_mut() {
+                if record.operation_id == plan.operation_id {
+                    record.phase = state_for_outcome(outcome);
+                    record.outcome = Some(outcome);
+                    record.original_error = original_error;
+                    record.recovery_error = recovery_error;
+                    record.quarantined |= matches!(
+                        outcome,
+                        OperationOutcome::PartiallyApplied
+                            | OperationOutcome::RollbackFailed
+                            | OperationOutcome::RecoveryRequired
+                            | OperationOutcome::Interrupted
+                            | OperationOutcome::Unknown
+                    );
+                }
+            }
             Ok(())
         }
 
         fn release_lock(&mut self) -> Result<(), ServctlError> {
             self.locked = false;
             Ok(())
+        }
+
+        fn intent(
+            &mut self,
+            operation_id: &OperationId,
+        ) -> Result<Option<OperationPlan>, ServctlError> {
+            Ok(self
+                .intent
+                .clone()
+                .filter(|plan| &plan.operation_id == operation_id))
         }
 
         fn get(
@@ -832,6 +1090,34 @@ mod tests {
         )
     }
 
+    fn unresolved_store(
+        plan: &OperationPlan,
+        phase: OperationState,
+        original_error: Option<ErrorRecord>,
+    ) -> FakeStore {
+        FakeStore {
+            existing: Some(OperationRecord {
+                operation_id: plan.operation_id.clone(),
+                plan_digest: plan.plan_digest.clone(),
+                phase,
+                outcome: phase.outcome(),
+                original_error,
+                recovery_error: None,
+                quarantined: false,
+            }),
+            intent: Some(plan.clone()),
+            ..Default::default()
+        }
+    }
+
+    fn reconcile<S: OperationStore>(
+        engine: &mut MutationEngine<S, FakeBackend>,
+        plan: &OperationPlan,
+    ) -> Result<OperationReport, ServctlError> {
+        let context = TestContext::new();
+        engine.reconcile(&plan.operation_id, &context)
+    }
+
     struct TestDir {
         path: PathBuf,
     }
@@ -856,6 +1142,22 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn state_for_outcome(outcome: OperationOutcome) -> OperationState {
+        match outcome {
+            OperationOutcome::Succeeded => OperationState::Succeeded,
+            OperationOutcome::NoChange => OperationState::NoChange,
+            OperationOutcome::Failed => OperationState::Failed,
+            OperationOutcome::PartiallyApplied => OperationState::PartiallyApplied,
+            OperationOutcome::RolledBack => OperationState::RolledBack,
+            OperationOutcome::RollbackFailed => OperationState::RollbackFailed,
+            OperationOutcome::RecoveryRequired => OperationState::RecoveryRequired,
+            OperationOutcome::Interrupted => OperationState::Interrupted,
+            OperationOutcome::Rejected => OperationState::Rejected,
+            OperationOutcome::Cancelled => OperationState::Cancelled,
+            OperationOutcome::Unknown => OperationState::Unknown,
         }
     }
 
@@ -1182,5 +1484,147 @@ mod tests {
         let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
         assert_eq!(record.phase, OperationState::IntentPersisted);
         assert!(record.outcome.is_none());
+    }
+
+    #[test]
+    fn reconcile_verified_desired_state_does_not_replay() {
+        let plan = plan();
+        let store = unresolved_store(
+            &plan,
+            OperationState::Verifying,
+            Some(ServctlError::execution("interrupted").record()),
+        );
+        let mut engine = MutationEngine::new(store, backend());
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        assert_eq!(engine.backend().calls.join(","), "verify");
+        assert_eq!(
+            engine.store().existing.as_ref().unwrap().phase,
+            OperationState::Succeeded
+        );
+    }
+
+    #[test]
+    fn reconcile_intent_without_apply_can_verify_no_change() {
+        let plan = plan();
+        let store = unresolved_store(&plan, OperationState::IntentPersisted, None);
+        let mut engine = MutationEngine::new(store, backend());
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::NoChange);
+        assert_eq!(engine.backend().calls.join(","), "verify");
+    }
+
+    #[test]
+    fn reconcile_partial_state_stays_unresolved_without_recovery() {
+        let plan = plan();
+        let store = unresolved_store(
+            &plan,
+            OperationState::Verifying,
+            Some(ServctlError::execution("interrupted").record()),
+        );
+        let mut backend = backend();
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Mismatch,
+            fingerprints: vec![fingerprint(&"d".repeat(64))],
+        })]);
+        let mut engine = MutationEngine::new(store, backend);
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
+        assert_eq!(engine.backend().calls.join(","), "verify");
+        assert!(engine.store().existing.as_ref().unwrap().quarantined);
+    }
+
+    #[test]
+    fn reconcile_readback_failure_stays_unresolved() {
+        let plan = plan();
+        let store = unresolved_store(&plan, OperationState::Verifying, None);
+        let mut backend = backend();
+        backend.verify_results = VecDeque::from([Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            "readback failed",
+        ))]);
+        let mut engine = MutationEngine::new(store, backend);
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
+        assert!(report.recovery_error.is_some());
+        assert_eq!(engine.backend().calls.join(","), "verify");
+    }
+
+    #[test]
+    fn reconcile_failed_requires_verified_no_change() {
+        let plan = plan();
+        let store = unresolved_store(
+            &plan,
+            OperationState::Verifying,
+            Some(ServctlError::execution("native failed").record()),
+        );
+        let mut backend = backend();
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Mismatch,
+            fingerprints: vec![fingerprint(&before())],
+        })]);
+        let mut engine = MutationEngine::new(store, backend);
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Failed);
+        assert!(!engine.backend().calls.iter().any(|call| call == "recover"));
+    }
+
+    #[test]
+    fn reconcile_recovering_state_cannot_be_marked_success() {
+        let plan = plan();
+        let store = unresolved_store(&plan, OperationState::Recovering, None);
+        let mut engine = MutationEngine::new(store, backend());
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
+        assert!(!engine.backend().calls.iter().any(|call| call == "recover"));
+    }
+
+    #[test]
+    fn file_store_reconciliation_uses_intent_and_readback() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let material = RecoveryMaterial::new(
+            plan.operation_id.clone(),
+            vec![RecoveryResource {
+                resource_key: "hostname".to_string(),
+                native_reference: source.to_string_lossy().into_owned(),
+                content_digest: digest.clone(),
+            }],
+        )
+        .unwrap();
+        let mut store = FileOperationStore::new(FileStatePaths::for_testing(&directory.path));
+        store.acquire_lock().unwrap();
+        store.persist_intent(&plan, &material).unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepStarted,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepFinished,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        store.release_lock().unwrap();
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recovery_source = Some(source);
+        let mut engine = MutationEngine::new(store, backend);
+
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        assert_eq!(engine.backend().calls.join(","), "verify");
+        let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::Succeeded);
     }
 }
