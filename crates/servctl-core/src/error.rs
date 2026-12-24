@@ -1,49 +1,60 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::outcome::OperationOutcome;
+use crate::plan::{CorrelationId, OperationId};
+
+pub const ENVELOPE_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     InvalidInput,
-    Authorization,
+    AuthorizationDenied,
     UnsupportedBackend,
     StalePlan,
-    Busy,
+    LockBusy,
+    StateCorrupt,
+    StateUnavailable,
+    AuditUnavailable,
     ExecutionFailed,
-    RecoveryRequired,
-    Interrupted,
-    Unknown,
+    PartialOrUncertain,
+    RecoveryFailed,
     Cancelled,
-    Internal,
+    InternalError,
 }
 
 impl ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidInput => "invalid_input",
-            Self::Authorization => "authorization",
+            Self::AuthorizationDenied => "authorization_denied",
             Self::UnsupportedBackend => "unsupported_backend",
             Self::StalePlan => "stale_plan",
-            Self::Busy => "busy",
+            Self::LockBusy => "lock_busy",
+            Self::StateCorrupt => "state_corrupt",
+            Self::StateUnavailable => "state_unavailable",
+            Self::AuditUnavailable => "audit_unavailable",
             Self::ExecutionFailed => "execution_failed",
-            Self::RecoveryRequired => "recovery_required",
-            Self::Interrupted => "interrupted",
-            Self::Unknown => "unknown",
+            Self::PartialOrUncertain => "partial_or_uncertain",
+            Self::RecoveryFailed => "recovery_failed",
             Self::Cancelled => "cancelled",
-            Self::Internal => "internal",
+            Self::InternalError => "internal_error",
         }
     }
 
     pub const fn exit_code(self) -> i32 {
         match self {
             Self::InvalidInput => 2,
-            Self::Authorization => 3,
+            Self::AuthorizationDenied => 3,
             Self::UnsupportedBackend => 4,
-            Self::StalePlan | Self::Busy => 5,
-            Self::ExecutionFailed => 6,
-            Self::RecoveryRequired | Self::Interrupted | Self::Unknown => 7,
+            Self::StalePlan | Self::LockBusy => 5,
+            Self::ExecutionFailed
+            | Self::StateUnavailable
+            | Self::AuditUnavailable
+            | Self::InternalError => 6,
+            Self::StateCorrupt | Self::PartialOrUncertain | Self::RecoveryFailed => 7,
             Self::Cancelled => 8,
-            Self::Internal => 1,
         }
     }
 
@@ -51,17 +62,22 @@ impl ErrorCode {
         matches!(
             self,
             Self::StalePlan
-                | Self::Busy
+                | Self::LockBusy
+                | Self::StateUnavailable
+                | Self::AuditUnavailable
                 | Self::ExecutionFailed
-                | Self::Interrupted
-                | Self::Unknown
+                | Self::PartialOrUncertain
         )
     }
 
     pub const fn recovery_required(self) -> bool {
         matches!(
             self,
-            Self::RecoveryRequired | Self::Interrupted | Self::Unknown
+            Self::StateCorrupt
+                | Self::StateUnavailable
+                | Self::AuditUnavailable
+                | Self::PartialOrUncertain
+                | Self::RecoveryFailed
         )
     }
 }
@@ -94,17 +110,32 @@ impl ServctlError {
     }
 
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Internal, message)
+        Self::new(ErrorCode::InternalError, message)
     }
 
     pub const fn exit_code(&self) -> i32 {
         self.code.exit_code()
     }
 
+    pub fn exit_code_for_outcome(&self, outcome: Option<OperationOutcome>) -> i32 {
+        match outcome {
+            Some(
+                OperationOutcome::PartiallyApplied
+                | OperationOutcome::RollbackFailed
+                | OperationOutcome::RecoveryRequired
+                | OperationOutcome::Interrupted
+                | OperationOutcome::Unknown,
+            ) => 7,
+            _ => self.code.exit_code(),
+        }
+    }
+
     pub fn api_error(&self) -> ApiError {
         ApiError {
             code: self.code,
             message: self.message.clone(),
+            retryable: self.code.retryable(),
+            recovery_required: self.code.recovery_required(),
         }
     }
 
@@ -118,10 +149,12 @@ impl ServctlError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
+    pub retryable: bool,
+    pub recovery_required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,29 +165,64 @@ pub struct ErrorRecord {
     pub recovery_required: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvelopeContext {
+    pub operation_id: Option<OperationId>,
+    pub correlation_id: Option<CorrelationId>,
+    pub plan_digest: Option<String>,
+    pub outcome: Option<OperationOutcome>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Envelope<T> {
+    pub schema_version: u32,
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ApiError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<OperationId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation_id: Option<CorrelationId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<OperationOutcome>,
 }
 
 impl<T> Envelope<T> {
     pub fn ok(data: T) -> Self {
+        Self::ok_with_context(data, EnvelopeContext::default())
+    }
+
+    pub fn ok_with_context(data: T, context: EnvelopeContext) -> Self {
         Self {
+            schema_version: ENVELOPE_SCHEMA_VERSION,
             success: true,
             data: Some(data),
             error: None,
+            operation_id: context.operation_id,
+            correlation_id: context.correlation_id,
+            plan_digest: context.plan_digest,
+            outcome: context.outcome,
         }
     }
 
     pub fn err(error: ServctlError) -> Self {
+        Self::err_with_context(error, EnvelopeContext::default())
+    }
+
+    pub fn err_with_context(error: ServctlError, context: EnvelopeContext) -> Self {
         Self {
+            schema_version: ENVELOPE_SCHEMA_VERSION,
             success: false,
             data: None,
             error: Some(error.api_error()),
+            operation_id: context.operation_id,
+            correlation_id: context.correlation_id,
+            plan_digest: context.plan_digest,
+            outcome: context.outcome,
         }
     }
 }
@@ -231,32 +299,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_codes_have_stable_exit_codes() {
-        assert_eq!(ErrorCode::InvalidInput.exit_code(), 2);
-        assert_eq!(ErrorCode::Authorization.exit_code(), 3);
-        assert_eq!(ErrorCode::UnsupportedBackend.exit_code(), 4);
-        assert_eq!(ErrorCode::StalePlan.exit_code(), 5);
-        assert_eq!(ErrorCode::Busy.exit_code(), 5);
-        assert_eq!(ErrorCode::ExecutionFailed.exit_code(), 6);
-        assert_eq!(ErrorCode::RecoveryRequired.exit_code(), 7);
-        assert_eq!(ErrorCode::Interrupted.exit_code(), 7);
-        assert_eq!(ErrorCode::Unknown.exit_code(), 7);
-        assert_eq!(ErrorCode::Cancelled.exit_code(), 8);
+    fn error_codes_have_stable_names_and_exit_codes() {
+        let cases = [
+            (ErrorCode::InvalidInput, "invalid_input", 2),
+            (ErrorCode::AuthorizationDenied, "authorization_denied", 3),
+            (ErrorCode::UnsupportedBackend, "unsupported_backend", 4),
+            (ErrorCode::StalePlan, "stale_plan", 5),
+            (ErrorCode::LockBusy, "lock_busy", 5),
+            (ErrorCode::StateCorrupt, "state_corrupt", 7),
+            (ErrorCode::StateUnavailable, "state_unavailable", 6),
+            (ErrorCode::AuditUnavailable, "audit_unavailable", 6),
+            (ErrorCode::ExecutionFailed, "execution_failed", 6),
+            (ErrorCode::PartialOrUncertain, "partial_or_uncertain", 7),
+            (ErrorCode::RecoveryFailed, "recovery_failed", 7),
+            (ErrorCode::Cancelled, "cancelled", 8),
+            (ErrorCode::InternalError, "internal_error", 6),
+        ];
+        for (code, name, exit_code) in cases {
+            assert_eq!(code.as_str(), name);
+            assert_eq!(code.exit_code(), exit_code);
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
+        }
     }
 
     #[test]
-    fn envelope_serializes_success_and_error() {
+    fn envelope_serializes_success_and_error_with_optional_context() {
         let success = serde_json::to_value(Envelope::ok("ready")).unwrap();
+        assert_eq!(success["schema_version"], 1);
         assert_eq!(success["success"], true);
         assert_eq!(success["data"], "ready");
         assert!(success.get("error").is_none());
+        assert!(success.get("operation_id").is_none());
 
-        let failure = serde_json::to_value(Envelope::<&str>::err(ServctlError::invalid_input(
-            "bad input",
-        )))
-        .unwrap();
+        let context = EnvelopeContext {
+            operation_id: Some(OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap()),
+            correlation_id: Some(
+                CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            ),
+            plan_digest: Some("a".repeat(64)),
+            outcome: Some(OperationOutcome::RecoveryRequired),
+        };
+        let error = ServctlError::new(ErrorCode::PartialOrUncertain, "uncertain");
+        assert_eq!(error.exit_code_for_outcome(context.outcome), 7);
+        let failure =
+            serde_json::to_value(Envelope::<&str>::err_with_context(error, context)).unwrap();
+        assert_eq!(failure["schema_version"], 1);
         assert_eq!(failure["success"], false);
-        assert_eq!(failure["error"]["code"], "invalid_input");
+        assert_eq!(failure["error"]["code"], "partial_or_uncertain");
+        assert_eq!(failure["error"]["retryable"], true);
+        assert_eq!(failure["error"]["recovery_required"], true);
+        assert_eq!(
+            failure["operation_id"],
+            "123e4567-e89b-12d3-a456-426614174000"
+        );
+        assert_eq!(
+            failure["correlation_id"],
+            "223e4567-e89b-12d3-a456-426614174000"
+        );
+        assert_eq!(failure["plan_digest"], "a".repeat(64));
+        assert_eq!(failure["outcome"], "recovery_required");
         assert!(failure.get("data").is_none());
     }
 
@@ -267,7 +368,7 @@ mod tests {
             "password=<redacted>\ntoken: <redacted>\n"
         );
         assert_eq!(
-            ServctlError::new(ErrorCode::Internal, "token=abc123").message,
+            ServctlError::new(ErrorCode::InternalError, "token=abc123").message,
             "token=<redacted>"
         );
     }

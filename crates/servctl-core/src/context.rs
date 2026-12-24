@@ -54,7 +54,7 @@ impl ReadContext for LocalReadContext<'_> {
             Ok(())
         } else {
             Err(ServctlError::new(
-                crate::ErrorCode::Authorization,
+                crate::ErrorCode::AuthorizationDenied,
                 format!("capability required: {}", capability.as_str()),
             ))
         }
@@ -86,7 +86,7 @@ impl ExecutionContext {
             Ok(())
         } else {
             Err(ServctlError::new(
-                crate::ErrorCode::Authorization,
+                crate::ErrorCode::AuthorizationDenied,
                 format!("capability required: {}", capability.as_str()),
             ))
         }
@@ -139,7 +139,7 @@ mod tests {
         let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
         assert!(context.require(Capability::SystemRead).is_ok());
         let error = context.require(Capability::PackagesRead).unwrap_err();
-        assert_eq!(error.code, crate::ErrorCode::Authorization);
+        assert_eq!(error.code, crate::ErrorCode::AuthorizationDenied);
     }
 
     #[test]

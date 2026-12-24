@@ -305,7 +305,7 @@ fn exit_with_error(error: ServctlError, json: bool) -> ! {
             Ok(encoded) => println!("{encoded}"),
             Err(serialization_error) => {
                 eprintln!("unable to serialize error envelope: {serialization_error}");
-                process::exit(ErrorCode::Internal.exit_code());
+                process::exit(ErrorCode::InternalError.exit_code());
             }
         }
     } else {

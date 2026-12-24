@@ -112,18 +112,62 @@ impl OperationState {
 pub fn legal_transitions(from: OperationState) -> &'static [OperationState] {
     use OperationState as S;
     match from {
-        S::Pending => &[S::Planned, S::Rejected, S::Cancelled],
-        S::Planned => &[S::Previewed, S::Rejected, S::Cancelled],
-        S::Previewed => &[S::Confirmed, S::Planned, S::Rejected, S::Cancelled],
-        S::Confirmed => &[S::Authorized, S::Rejected, S::Cancelled],
-        S::Authorized => &[S::Locked, S::Rejected, S::Cancelled],
-        S::Locked => &[S::IntentPersisted, S::Rejected, S::Cancelled],
+        S::Pending => &[
+            S::Planned,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
+        S::Planned => &[
+            S::Previewed,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
+        S::Previewed => &[
+            S::Confirmed,
+            S::Planned,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
+        S::Confirmed => &[
+            S::Authorized,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
+        S::Authorized => &[
+            S::Locked,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
+        S::Locked => &[
+            S::IntentPersisted,
+            S::Rejected,
+            S::Cancelled,
+            S::Failed,
+            S::RecoveryRequired,
+            S::Unknown,
+        ],
         S::IntentPersisted => &[
             S::Applying,
             S::Reconciling,
             S::Recovering,
             S::Interrupted,
             S::Unknown,
+            S::RecoveryRequired,
         ],
         S::Applying => &[
             S::Verifying,
@@ -259,5 +303,33 @@ mod tests {
             Some(OperationOutcome::Failed)
         );
         assert!(OperationState::Unknown.is_unresolved());
+    }
+
+    #[test]
+    fn pre_intent_failures_are_allowed_but_post_intent_rejection_is_not() {
+        for state in [
+            OperationState::Pending,
+            OperationState::Planned,
+            OperationState::Previewed,
+            OperationState::Confirmed,
+            OperationState::Authorized,
+            OperationState::Locked,
+        ] {
+            assert!(can_transition(state, OperationState::Failed));
+            assert!(can_transition(state, OperationState::RecoveryRequired));
+            assert!(can_transition(state, OperationState::Unknown));
+        }
+        assert!(can_transition(
+            OperationState::IntentPersisted,
+            OperationState::RecoveryRequired
+        ));
+        assert!(!can_transition(
+            OperationState::Verifying,
+            OperationState::RecoveryRequired
+        ));
+        assert!(can_transition(
+            OperationState::Verifying,
+            OperationState::Reconciling
+        ));
     }
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -160,6 +162,12 @@ impl OperationPlan {
                 "plan must declare non-empty resource keys",
             ));
         }
+        let resources: BTreeSet<_> = self.resource_keys.iter().map(String::as_str).collect();
+        if resources.len() != self.resource_keys.len() {
+            return Err(ServctlError::invalid_input(
+                "plan resource keys must be unique",
+            ));
+        }
         if self.preconditions.is_empty()
             || self.preconditions.iter().any(|precondition| {
                 precondition.resource_key.trim().is_empty() || !is_sha256(&precondition.digest)
@@ -169,9 +177,27 @@ impl OperationPlan {
                 "plan must declare valid state preconditions",
             ));
         }
+        let precondition_resources: BTreeSet<_> = self
+            .preconditions
+            .iter()
+            .map(|precondition| precondition.resource_key.as_str())
+            .collect();
+        if precondition_resources != resources
+            || precondition_resources.len() != self.preconditions.len()
+        {
+            return Err(ServctlError::invalid_input(
+                "plan preconditions must cover each declared resource exactly once",
+            ));
+        }
         if self.capabilities.is_empty() {
             return Err(ServctlError::invalid_input(
                 "plan must declare required capabilities",
+            ));
+        }
+        let capabilities: BTreeSet<_> = self.capabilities.iter().copied().collect();
+        if capabilities.len() != self.capabilities.len() {
+            return Err(ServctlError::invalid_input(
+                "plan capabilities must be unique",
             ));
         }
         if self.changes.iter().any(|change| {
@@ -179,9 +205,10 @@ impl OperationPlan {
                 || change.action.trim().is_empty()
                 || !is_sha256(&change.before_digest)
                 || !is_sha256(&change.after_digest)
+                || !resources.contains(change.resource_key.as_str())
         }) {
             return Err(ServctlError::invalid_input(
-                "plan contains an invalid structured change",
+                "plan contains an invalid or undeclared structured change",
             ));
         }
         match self.risk {
@@ -213,6 +240,22 @@ impl OperationPlan {
             return Err(ServctlError::invalid_input(
                 "mutation plan must contain at least one change",
             ));
+        }
+        for change in &self.changes {
+            let precondition = self
+                .preconditions
+                .iter()
+                .find(|precondition| precondition.resource_key == change.resource_key)
+                .ok_or_else(|| {
+                    ServctlError::invalid_input(
+                        "structured change has no matching state precondition",
+                    )
+                })?;
+            if precondition.digest != change.before_digest {
+                return Err(ServctlError::invalid_input(
+                    "structured change before_digest does not match its precondition",
+                ));
+            }
         }
         Ok(())
     }
@@ -357,6 +400,32 @@ mod tests {
 
         let mut plan = sample_plan();
         plan.required_privileges = PrivilegeLevel::Unprivileged;
+        assert!(plan.validate_mutation().is_err());
+    }
+
+    #[test]
+    fn plan_rejects_duplicate_or_incomplete_resource_metadata() {
+        let mut plan = sample_plan();
+        plan.resource_keys.push("hostname".to_string());
+        assert!(plan.validate_shape().is_err());
+
+        let mut plan = sample_plan();
+        plan.preconditions[0].resource_key = "other".to_string();
+        assert!(plan.validate_shape().is_err());
+
+        let mut plan = sample_plan();
+        plan.capabilities.push(Capability::SystemHostnameSet);
+        assert!(plan.validate_shape().is_err());
+    }
+
+    #[test]
+    fn plan_rejects_undeclared_changes_and_mismatched_before_digests() {
+        let mut plan = sample_plan();
+        plan.changes[0].resource_key = "other".to_string();
+        assert!(plan.validate_mutation().is_err());
+
+        let mut plan = sample_plan();
+        plan.changes[0].before_digest = "d".repeat(64);
         assert!(plan.validate_mutation().is_err());
     }
 }

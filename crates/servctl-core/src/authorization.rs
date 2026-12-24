@@ -43,7 +43,7 @@ impl Principal {
                 Ok(requester.clone())
             }
             _ => Err(ServctlError::new(
-                ErrorCode::Authorization,
+                ErrorCode::AuthorizationDenied,
                 "requester identity is unknown",
             )),
         }
@@ -121,7 +121,7 @@ impl ConfirmationToken {
             && binding_matches;
         if !valid || plan.verify_digest().is_err() {
             return Err(ServctlError::new(
-                ErrorCode::Authorization,
+                ErrorCode::AuthorizationDenied,
                 "confirmation is invalid, expired, reused, or bound to a different plan/requester",
             ));
         }
@@ -136,20 +136,20 @@ pub fn authorize_mutation_request(
 ) -> Result<(), ServctlError> {
     plan.validate_mutation().map_err(|error| {
         ServctlError::new(
-            ErrorCode::Authorization,
+            ErrorCode::AuthorizationDenied,
             format!("mutation plan is not authorized: {error}"),
         )
     })?;
     if !principal.is_root() {
         return Err(ServctlError::new(
-            ErrorCode::Authorization,
+            ErrorCode::AuthorizationDenied,
             "mutation requires an existing root session or explicit sudo execution",
         ));
     }
     for capability in &plan.capabilities {
         if !principal.capabilities.contains(capability) {
             return Err(ServctlError::new(
-                ErrorCode::Authorization,
+                ErrorCode::AuthorizationDenied,
                 format!("capability required: {}", capability.as_str()),
             ));
         }
@@ -224,7 +224,7 @@ mod tests {
             [Capability::SystemHostnameSet],
         );
         let error = authorize_mutation_request(&principal, &plan()).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Authorization);
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
     }
 
     #[test]
@@ -235,7 +235,7 @@ mod tests {
         authorize_execution(&principal, &plan, &mut token, 149).unwrap();
         assert!(token.used);
         let error = authorize_execution(&principal, &plan, &mut token, 150).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Authorization);
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
     }
 
     #[test]
@@ -257,6 +257,6 @@ mod tests {
     fn mutation_capability_is_required() {
         let principal = Principal::new(0, IdentityAttribution::Attributed("alice".to_string()), []);
         let error = authorize_mutation_request(&principal, &plan()).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Authorization);
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
     }
 }

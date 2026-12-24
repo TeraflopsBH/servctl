@@ -38,7 +38,7 @@ impl RecoveryMaterial {
     pub fn validate(&self) -> Result<(), ServctlError> {
         if self.schema_version != STATE_SCHEMA_VERSION {
             return Err(ServctlError::new(
-                crate::ErrorCode::Unknown,
+                crate::ErrorCode::StateCorrupt,
                 "unsupported recovery material schema",
             ));
         }

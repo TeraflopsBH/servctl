@@ -173,6 +173,6 @@ mod tests {
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();
-        assert_eq!(error.code, crate::ErrorCode::Authorization);
+        assert_eq!(error.code, crate::ErrorCode::AuthorizationDenied);
     }
 }

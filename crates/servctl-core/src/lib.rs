@@ -28,7 +28,8 @@ pub use config::{
 pub use context::{ExecutionContext, LocalReadContext, ReadContext};
 pub use engine::ReadEngine;
 pub use error::{
-    ApiError, Envelope, ErrorCode, ErrorRecord, ServctlError, redact_sensitive_values,
+    ApiError, ENVELOPE_SCHEMA_VERSION, Envelope, EnvelopeContext, ErrorCode, ErrorRecord,
+    ServctlError, redact_sensitive_values,
 };
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{DoctorCheck, DoctorReport, DoctorStatus, PackageStatus, SystemInfo};

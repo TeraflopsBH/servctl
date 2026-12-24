@@ -90,7 +90,7 @@ impl FileOperationStore {
                     .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
             {
                 return Err(ServctlError::new(
-                    ErrorCode::Unknown,
+                    ErrorCode::StateCorrupt,
                     "state paths must be absolute and contain no traversal components",
                 ));
             }
@@ -143,19 +143,19 @@ impl FileOperationStore {
     fn check_directory(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
         if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("state path is not a real directory: {}", path.display()),
             ));
         }
         if self.paths.require_root && metadata.uid() != 0 {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("state directory is not root-owned: {}", path.display()),
             ));
         }
         if self.paths.require_root && metadata.permissions().mode() & 0o022 != 0 {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!(
                     "state directory is group/other writable: {}",
                     path.display()
@@ -168,19 +168,19 @@ impl FileOperationStore {
     fn check_private_file(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
         if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("state path is not a regular file: {}", path.display()),
             ));
         }
         if self.paths.require_root && metadata.uid() != 0 {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("state file is not root-owned: {}", path.display()),
             ));
         }
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("state file has unsafe permissions: {}", path.display()),
             ));
         }
@@ -190,13 +190,13 @@ impl FileOperationStore {
     fn check_source_file(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
         if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("recovery source is not a regular file: {}", path.display()),
             ));
         }
         if self.paths.require_root && metadata.uid() != 0 {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("recovery source is not root-owned: {}", path.display()),
             ));
         }
@@ -303,7 +303,7 @@ impl FileOperationStore {
         self.check_source_file(path, &metadata)?;
         if metadata.len() > MAX_RECOVERY_FILE_SIZE {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "recovery source exceeds the safe size limit",
             ));
         }
@@ -322,7 +322,7 @@ impl FileOperationStore {
             .map_err(|error| state_io("unable to read recovery source", error))?;
         if bytes.len() as u64 > MAX_RECOVERY_FILE_SIZE {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "recovery source exceeds the safe size limit",
             ));
         }
@@ -337,7 +337,7 @@ impl FileOperationStore {
             .len();
         if length > MAX_STATE_FILE_SIZE {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "state file exceeds the safe size limit",
             ));
         }
@@ -347,13 +347,13 @@ impl FileOperationStore {
             .map_err(|error| state_io("unable to read state file", error))?;
         if bytes.len() as u64 > MAX_STATE_FILE_SIZE {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "state file exceeds the safe size limit",
             ));
         }
         serde_json::from_slice(&bytes).map_err(|error| {
             ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 format!("corrupt state JSON in {}: {error}", path.display()),
             )
         })
@@ -375,7 +375,7 @@ impl FileOperationStore {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
-                ServctlError::new(ErrorCode::Unknown, "state path has no valid file name")
+                ServctlError::new(ErrorCode::StateCorrupt, "state path has no valid file name")
             })?;
         let temporary = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -481,7 +481,7 @@ impl FileOperationStore {
                 .is_some_and(|outcome| Some(outcome) != journal.outcome)
         {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "journal schema, identity, digest, or outcome is inconsistent",
             ));
         }
@@ -505,7 +505,7 @@ impl FileOperationStore {
                     self.write_json_atomic(path, &journal)?;
                 } else {
                     return Err(ServctlError::new(
-                        ErrorCode::Unknown,
+                        ErrorCode::StateCorrupt,
                         format!(
                             "illegal journal transition from {} to {}",
                             journal.phase.as_str(),
@@ -540,7 +540,7 @@ impl OperationStore for FileOperationStore {
         self.validate_paths()?;
         if self.lock_file.is_some() {
             return Err(ServctlError::new(
-                ErrorCode::Busy,
+                ErrorCode::LockBusy,
                 "mutation lock is already held",
             ));
         }
@@ -550,7 +550,7 @@ impl OperationStore for FileOperationStore {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
                 return Err(ServctlError::new(
-                    ErrorCode::Busy,
+                    ErrorCode::LockBusy,
                     "another servctl mutation holds the host lock",
                 ));
             }
@@ -580,7 +580,7 @@ impl OperationStore for FileOperationStore {
             || self.read_journal(&plan.operation_id)?.is_some()
         {
             return Err(ServctlError::new(
-                ErrorCode::Busy,
+                ErrorCode::LockBusy,
                 "operation ID already has durable state; reconciliation is required",
             ));
         }
@@ -594,16 +594,26 @@ impl OperationStore for FileOperationStore {
             let actual_digest = sha256_hex(&bytes);
             if actual_digest != resource.content_digest {
                 return Err(ServctlError::new(
-                    ErrorCode::Unknown,
+                    ErrorCode::StateCorrupt,
                     "recovery source digest does not match the approved material",
                 ));
             }
             self.write_new_bytes(&material_dir.join(format!("{index:04}.bin")), &bytes)?;
         }
         self.write_json_new(&recovery_dir.join("manifest.json"), recovery)?;
-        self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
+        if let Err(error) = self.write_json_new(&self.intent_path(&plan.operation_id), plan) {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("intent publication is uncertain; reconciliation is required: {error}"),
+            ));
+        }
         let journal = JournalFile::new(plan, OperationState::IntentPersisted);
-        self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
+        if let Err(error) = self.write_json_new(&self.journal_path(&plan.operation_id), &journal) {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("intent is durable but its journal is incomplete: {error}"),
+            ));
+        }
         Ok(())
     }
 
@@ -628,21 +638,21 @@ impl OperationStore for FileOperationStore {
         let intent: OperationPlan = self
             .read_json_if_exists(&self.intent_path(operation_id))?
             .ok_or_else(|| {
-                ServctlError::new(ErrorCode::Unknown, "step requires a durable intent")
+                ServctlError::new(ErrorCode::StateCorrupt, "step requires a durable intent")
             })?;
         intent.verify_digest()?;
         if intent.operation_id != *operation_id {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "intent operation identity does not match the step",
             ));
         }
         let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
-            ServctlError::new(ErrorCode::Unknown, "step requires a durable journal")
+            ServctlError::new(ErrorCode::StateCorrupt, "step requires a durable journal")
         })?;
         if journal.phase.is_terminal() {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "terminal operation cannot receive another step",
             ));
         }
@@ -655,7 +665,7 @@ impl OperationStore for FileOperationStore {
         };
         if next_phase != journal.phase && !can_transition(journal.phase, next_phase) {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::StateCorrupt,
                 "step would create an illegal journal transition",
             ));
         }
@@ -699,6 +709,7 @@ impl OperationStore for FileOperationStore {
             event,
         };
         self.append_jsonl(&self.paths.audit_path, &record)
+            .map_err(|error| ServctlError::new(ErrorCode::AuditUnavailable, error.message))
     }
 
     fn finish(
@@ -719,7 +730,7 @@ impl OperationStore for FileOperationStore {
             Some(journal) => {
                 if journal.phase.is_terminal() {
                     return Err(ServctlError::new(
-                        ErrorCode::Unknown,
+                        ErrorCode::StateCorrupt,
                         "terminal operation history cannot be rewritten",
                     ));
                 }
@@ -733,7 +744,7 @@ impl OperationStore for FileOperationStore {
                         | OperationOutcome::Failed
                 ) {
                     return Err(ServctlError::new(
-                        ErrorCode::Unknown,
+                        ErrorCode::StateCorrupt,
                         "post-intent outcome requires an existing journal",
                     ));
                 }
@@ -786,7 +797,10 @@ impl OperationStore for FileOperationStore {
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError> {
         self.validate_paths()?;
         let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
-            ServctlError::new(ErrorCode::Unknown, "cannot reconcile a missing journal")
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot reconcile a missing journal",
+            )
         })?;
         if journal.phase.is_terminal() {
             return Ok(Self::record_from_journal(&journal));
@@ -796,7 +810,7 @@ impl OperationStore for FileOperationStore {
             intent.verify_digest()?;
             if intent.operation_id != *operation_id {
                 return Err(ServctlError::new(
-                    ErrorCode::Unknown,
+                    ErrorCode::StateCorrupt,
                     "intent operation identity does not match reconciliation",
                 ));
             }
@@ -806,7 +820,7 @@ impl OperationStore for FileOperationStore {
             journal.recovery_error = journal.recovery_error.or_else(|| {
                 Some(
                     ServctlError::new(
-                        ErrorCode::RecoveryRequired,
+                        ErrorCode::PartialOrUncertain,
                         "startup reconciliation requires native readback; no write was replayed",
                     )
                     .record(),
@@ -901,7 +915,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn state_io(context: &str, error: io::Error) -> ServctlError {
-    ServctlError::new(ErrorCode::Unknown, format!("{context}: {error}"))
+    ServctlError::new(ErrorCode::StateUnavailable, format!("{context}: {error}"))
 }
 
 #[cfg(test)]
@@ -1068,7 +1082,7 @@ mod tests {
         let mut second = FileOperationStore::new(paths);
         first.acquire_lock().unwrap();
         let error = second.acquire_lock().unwrap_err();
-        assert_eq!(error.code, ErrorCode::Busy);
+        assert_eq!(error.code, ErrorCode::LockBusy);
         first.release_lock().unwrap();
         second.acquire_lock().unwrap();
         second.release_lock().unwrap();
@@ -1088,7 +1102,7 @@ mod tests {
         fs::write(&outside, b"{\"safe\":true}").unwrap();
         std::os::unix::fs::symlink(&outside, store.intent_path(&plan.operation_id)).unwrap();
         let error = store.persist_intent(&plan, &material).unwrap_err();
-        assert!(error.code == ErrorCode::Unknown || error.code == ErrorCode::Busy);
+        assert!(error.code == ErrorCode::StateCorrupt || error.code == ErrorCode::LockBusy);
         assert_eq!(fs::read(&outside).unwrap(), b"{\"safe\":true}");
     }
 
@@ -1112,7 +1126,7 @@ mod tests {
                 None,
             )
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
         assert_eq!(fs::read(&path).unwrap(), b"not json");
     }
 
@@ -1125,7 +1139,7 @@ mod tests {
         let material = recovery(&plan, &source, &"0".repeat(64));
         let mut store = FileOperationStore::new(directory.paths());
         let error = store.persist_intent(&plan, &material).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
         assert!(!store.intent_path(&plan.operation_id).exists());
     }
 
@@ -1182,6 +1196,16 @@ mod tests {
             fs::read(store.steps_path(&plan.operation_id)).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn audit_persistence_failure_has_a_stable_error() {
+        let directory = TestDir::new();
+        let plan = plan(&"b".repeat(64));
+        let mut store = FileOperationStore::new(directory.paths());
+        fs::create_dir(&store.paths.audit_path).unwrap();
+        let error = store.record_audit(audit_event(&plan)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuditUnavailable);
     }
 
     #[test]

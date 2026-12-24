@@ -161,10 +161,15 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
 
         let recovery = self.backend.recovery_material(plan, read_context)?;
         if let Err(error) = self.store.persist_intent(plan, &recovery) {
-            return Err(uncertain(
-                "intent persistence failed; no native mutation was attempted",
-                &error,
-            ));
+            return Err(match error.code {
+                ErrorCode::StateUnavailable | ErrorCode::StateCorrupt | ErrorCode::LockBusy => {
+                    error
+                }
+                _ => uncertain(
+                    "intent persistence may be incomplete; no native mutation was attempted",
+                    &error,
+                ),
+            });
         }
         if let Err(error) = self.store.record_audit(AuditEvent {
             operation_id: plan.operation_id.clone(),
@@ -337,7 +342,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             Ok(RecoveryOutcome::Restored(_)) => {
                 recovery_error = Some(
                     ServctlError::new(
-                        ErrorCode::RecoveryRequired,
+                        ErrorCode::RecoveryFailed,
                         "recovery readback did not match the pre-change state",
                     )
                     .record(),
@@ -347,7 +352,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             Ok(RecoveryOutcome::Failed) => {
                 recovery_error = Some(
                     ServctlError::new(
-                        ErrorCode::RecoveryRequired,
+                        ErrorCode::RecoveryFailed,
                         "native recovery reported failure",
                     )
                     .record(),
@@ -419,7 +424,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
 
 fn uncertain(context: &str, error: &ServctlError) -> ServctlError {
     ServctlError::new(
-        ErrorCode::Unknown,
+        ErrorCode::PartialOrUncertain,
         format!("{context}: {error}; reconciliation is required"),
     )
 }
@@ -606,6 +611,7 @@ mod tests {
         audits: Vec<AuditEvent>,
         finished: Vec<(OperationId, OperationOutcome)>,
         existing: Option<OperationRecord>,
+        persist_error: Option<ErrorCode>,
         fail_persist: bool,
         fail_audit: bool,
         fail_final_audit: bool,
@@ -616,7 +622,7 @@ mod tests {
     impl OperationStore for FakeStore {
         fn acquire_lock(&mut self) -> Result<(), ServctlError> {
             if self.locked {
-                return Err(ServctlError::new(ErrorCode::Busy, "fake lock is busy"));
+                return Err(ServctlError::new(ErrorCode::LockBusy, "fake lock is busy"));
             }
             self.locked = true;
             Ok(())
@@ -627,6 +633,9 @@ mod tests {
             plan: &OperationPlan,
             _recovery: &RecoveryMaterial,
         ) -> Result<(), ServctlError> {
+            if let Some(code) = self.persist_error {
+                return Err(ServctlError::new(code, "fake intent failure"));
+            }
             if self.fail_persist {
                 return Err(ServctlError::execution("fake intent failure"));
             }
@@ -873,7 +882,7 @@ mod tests {
         };
         let mut engine = MutationEngine::new(store, backend());
         let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(engine.backend().calls.iter().any(|call| call == "apply"));
     }
 
@@ -886,12 +895,25 @@ mod tests {
         };
         let mut engine = MutationEngine::new(store, backend());
         let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert_eq!(
             engine.backend().calls.join(","),
             "inspect,recovery_material"
         );
         assert_eq!(engine.store().intents.len(), 1);
+    }
+
+    #[test]
+    fn definite_pre_intent_storage_failure_keeps_its_stable_error() {
+        let plan = plan();
+        let store = FakeStore {
+            persist_error: Some(ErrorCode::StateUnavailable),
+            ..Default::default()
+        };
+        let mut engine = MutationEngine::new(store, backend());
+        let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateUnavailable);
+        assert!(!engine.backend().calls.iter().any(|call| call == "apply"));
     }
 
     #[test]
@@ -956,7 +978,7 @@ mod tests {
         );
         let mut engine = MutationEngine::new(FakeStore::default(), backend());
         let error = execute(&mut engine, &plan, &principal).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Authorization);
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
         assert!(!engine.store().locked);
         assert!(engine.backend().calls.is_empty());
     }

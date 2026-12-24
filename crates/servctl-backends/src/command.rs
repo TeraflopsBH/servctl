@@ -109,7 +109,7 @@ impl CommandRunner for NativeCommandRunner {
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
                     return Err(ServctlError::new(
-                        ErrorCode::Unknown,
+                        ErrorCode::PartialOrUncertain,
                         format!(
                             "unable to determine native command outcome for {}: {error}",
                             request.program.display()
@@ -123,7 +123,7 @@ impl CommandRunner for NativeCommandRunner {
                 let _ = stdout_handle.join();
                 let _ = stderr_handle.join();
                 return Err(ServctlError::new(
-                    ErrorCode::Interrupted,
+                    ErrorCode::PartialOrUncertain,
                     format!(
                         "native command timed out after {timeout_seconds} seconds; outcome is unknown"
                     ),
@@ -139,7 +139,7 @@ impl CommandRunner for NativeCommandRunner {
 
         if stdout.len() > max_output_bytes || stderr.len() > max_output_bytes {
             return Err(ServctlError::new(
-                ErrorCode::Unknown,
+                ErrorCode::PartialOrUncertain,
                 format!(
                     "native command output exceeded {} bytes; outcome is unknown",
                     max_output_bytes
@@ -171,11 +171,11 @@ fn reader_result(
     match result {
         Ok(Ok(bytes)) => Ok(bytes),
         Ok(Err(error)) => Err(ServctlError::new(
-            ErrorCode::Unknown,
+            ErrorCode::PartialOrUncertain,
             format!("unable to read native command {stream}; outcome is unknown: {error}"),
         )),
         Err(_) => Err(ServctlError::new(
-            ErrorCode::Unknown,
+            ErrorCode::PartialOrUncertain,
             format!("native command {stream} reader panicked; outcome is unknown"),
         )),
     }
@@ -238,7 +238,7 @@ mod tests {
             timeout_seconds: 5,
         };
         let error = NativeCommandRunner.run(request).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(error.message.contains("exceeded"));
     }
 
@@ -251,7 +251,7 @@ mod tests {
             timeout_seconds: 0,
         };
         let error = NativeCommandRunner.run(request).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Interrupted);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(error.message.contains("unknown"));
     }
 
@@ -265,7 +265,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let error = NativeCommandRunner.run(request).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Interrupted);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(3),
             "descendant process kept the command alive"

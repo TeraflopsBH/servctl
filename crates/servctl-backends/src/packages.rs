@@ -46,9 +46,9 @@ fn read_package_status_with<R: CommandRunner>(runner: &R) -> Result<PackageStatu
     let output = runner.run(NativeReadOperation::DpkgQueryStatus.request())?;
     if !output.success() {
         let (status, code) = match (output.code, output.signal) {
-            (_, Some(signal)) => (format!("signal {signal}"), ErrorCode::Unknown),
+            (_, Some(signal)) => (format!("signal {signal}"), ErrorCode::PartialOrUncertain),
             (Some(code), None) => (code.to_string(), ErrorCode::ExecutionFailed),
-            (None, None) => ("unknown".to_string(), ErrorCode::Unknown),
+            (None, None) => ("unknown".to_string(), ErrorCode::PartialOrUncertain),
         };
         return Err(ServctlError::new(
             code,
@@ -163,7 +163,7 @@ mod tests {
             stderr: String::new(),
         }));
         let error = read_package_status_with(&runner).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(error.message.contains("signal 15"));
     }
 
