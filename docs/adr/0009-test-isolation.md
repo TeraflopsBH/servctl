@@ -1,14 +1,15 @@
 # ADR-0009: Disposable VM, fixture, fault-injection, and release gates
 
-- Status: Proposed; owner approval pending
+- Status: **Accepted for bootstrap scope with limits** (owner decision 2026-12-24)
 - Date: 2026-12-24
 - Review: M0-09; implements the policy baseline in blueprint §15
+- Owner approval: 2026-12-24 (bootstrap scope; VM gates required before support claims)
 
 ## Context
 
 The blueprint and plan require disposable Debian VM isolation, restricted fixtures, fault injection, and release gates. A provider-neutral manifest validator and safety tests now exist, but no VM/CI execution harness or Debian evidence exists yet. Local tests are not release evidence. This ADR defines the required policy; it does not select a CI provider or declare a platform supported.
 
-## Proposed decision
+## Decision
 
 ### Disposable VM isolation
 
@@ -57,7 +58,7 @@ A test manifest records the command or failpoint, expected result, observed resu
 | Operation/backend support | For every advertised Debian release, architecture, operation, and backend, the applicable native read/write, failure, recovery, and reboot matrix passes in the named disposable VM configuration, or the unsupported case is explicitly refused and tested |
 | M2 first vertical slice | The complete hostname operation matrix in the development plan passes, including fault injection, recovery, reboot, and truthful unknown outcomes |
 | Packaging | Install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles, and signature rejection pass in disposable VMs; ADR-0007 remains deferred and no production workflow is invented |
-| M5 release/publication | Full approved support matrix, security and dependency/license review, artifact provenance/signature checks, and owner approval pass; ADR-0002 support approval remains pending and ADR-0008 licensing deferral blocks publication until resolved |
+| M5 release/publication | Full approved support matrix, security and dependency/license review, artifact provenance/signature checks, and owner approval pass; ADR-0002 final release support approval and ADR-0007 production infrastructure remain pending |
 
 No module is declared supported until its VM acceptance tests pass for the named backend/release. A container test does not establish real storage/network recovery. Release evidence must include the VM manifest and observed results, not merely a statement that tests exist.
 
@@ -78,7 +79,7 @@ When implemented, CI must retain the VM manifests and evidence for each advertis
 
 ## Owner approval
 
-Pending: approval or revision of this test-isolation policy. No proposed ADR is accepted by this revision.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The test-isolation policy is accepted as the bootstrap baseline. VM gates remain required before any support claim; actual VM/CI execution harness is still pending implementation. This acceptance does not select a CI provider or declare any platform supported.
 
 ## Supersedes
 

@@ -1,7 +1,8 @@
 # ADR-0001: Debian-native, terminal-first, no mandatory daemon
 
-- Status: Proposed for owner adoption; bootstrap principles documented
+- Status: **Accepted for bootstrap scope** (owner decision 2026-12-24)
 - Date: 2026-12-24
+- Owner approval: 2026-12-24
 
 ## Context
 
@@ -26,8 +27,8 @@ Review the workspace dependency graph and CLI smoke tests; confirm that no servi
 
 ## Owner approval
 
-Pending: explicit adoption or revision of the v0.2 baseline and this ADR. See `docs/development/owner-decisions.md`; this document does not record owner approval.
+**Approved by owner on 2026-12-24** as part of adopting the v0.2 blueprint with remediation ADRs as the bootstrap baseline. This acceptance is scoped to bootstrap principles only: it does not authorize privileged mutation implementation, does not claim Debian/VM support, and does not constitute release approval. M2 conformance and ADR-0009 VM gates remain required before any mutation or support claim.
 
 ## Supersedes
 
-None. The v0.1 blueprint remains historical context.
+None. The v0.1 blueprint remains historical context under `docs/architecture/history/`.

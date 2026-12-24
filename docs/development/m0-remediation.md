@@ -3,7 +3,7 @@
 - Date: 2026-12-24
 - Branch: `feat/bootstrap`
 - Scope: repository-controlled findings from the [M0 contract review](m0-review.md)
-- Status: read-side remediation implemented and verified; **M0 gate remains not passed pending owner decisions and later M2/VM work**
+- Status: read-side remediation implemented and verified; **owner decisions recorded 2026-12-24; M2/VM gates remain before mutation/support claims**
 
 ## Addressed findings
 
@@ -17,13 +17,13 @@
 | Generic command API | Removed public command-type exports, made command types crate-private, and limited the current native operation to fixed `/usr/bin/dpkg-query` read arguments. | `crates/servctl-backends/src/lib.rs`, `crates/servctl-backends/src/command.rs`, `crates/servctl-backends/src/packages.rs` |
 | Subprocess lifecycle | Added fixed cwd/stdin/environment handling, bounded output, process-group cleanup, native exit/signal preservation, and explicit interrupted/unknown outcomes. Sensitive mutation cancellation remains a separate M2 contract. | [backend contract](../architecture/backend-contract.md), backend unit tests |
 | Test isolation and release gates | Added a proposed disposable-VM, fixture, fault-injection, evidence-manifest, and release-gate policy. The VM/CI harness itself remains later implementation work. | [ADR-0009](../adr/0009-test-isolation.md) |
-| Owner-only decisions | Added a register that preserves v0.2 adoption, licensing/repository/contribution policy, final MSRV/release support, and packaging/trust infrastructure as pending owner decisions. | [owner decisions](../development/owner-decisions.md) |
+| Owner-only decisions | Owner decisions recorded on 2026-12-24: v0.2 blueprint adopted, MIT license selected, local owner-controlled repository with owner review, platform/toolchain approved for bootstrap, local packaging workflow approved, ADR-0001 through ADR-0006 and ADR-0009 accepted for bootstrap scope with limits. Deferred items remain explicit. | [owner decisions](../development/owner-decisions.md) |
 
 ## Implementation boundary
 
 The current code implements the **read-only** subset: registered read descriptors, capability-checked read dispatch, fixed read adapters, and hardened read command execution. It does not implement the concrete mutation `ExecutionContext`, mutation ports, journal/lock/recovery engine, full schema-1 error envelope, or VM harness. Those remain M2 or later work and are not represented as complete.
 
-The proposed operation contract's expanded schema-1 error and lifecycle requirements are therefore a target contract, not a claim of current output conformance. Owner approval of ADR-0003 through ADR-0006 and ADR-0009 remains pending.
+The proposed operation contract's expanded schema-1 error and lifecycle requirements are therefore a target contract, not a claim of current output conformance. Owner acceptance of ADR-0003 through ADR-0006 and ADR-0009 was recorded on 2026-12-24 for bootstrap scope with limits; M2 conformance implementation and ADR-0009 VM gates remain required before mutation or support claims.
 
 ## Verification actually run
 
@@ -56,6 +56,6 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 
 ## Remaining owner and milestone actions
 
-- Resolve or formally retain the pending items in [owner decisions](owner-decisions.md).
-- Obtain owner approval or revision of the proposed ADRs, including ADR-0001 through ADR-0006 and ADR-0009, before treating the contracts as accepted.
-- Implement and test the mutation engine and VM/CI harness only in their designated later milestones; M2 mutation work remains blocked until the required M0 contracts are accepted.
+- **Completed 2026-12-24:** Owner decisions recorded — v0.2 blueprint adopted, MIT license selected, local owner-controlled repository with owner review, platform/toolchain approved for bootstrap, local packaging workflow approved, ADR-0001 through ADR-0006 and ADR-0009 accepted for bootstrap scope with limits. See [owner decisions](owner-decisions.md).
+- **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix (requires VM evidence), repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.
+- Implement and test the mutation engine and VM/CI harness only in their designated later milestones; M2 mutation work requires conformance with the accepted ADR contracts and ADR-0009 VM gates before proceeding.

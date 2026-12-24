@@ -1,0 +1,51 @@
+# Change history
+
+This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
+
+## 2026-12-24 — Owner decisions recorded and documentation updated
+
+Owner-approved decisions recorded on 2026-12-24. Documentation and LICENSE files only; no source code changes.
+
+### Decisions recorded
+
+1. **v0.2 blueprint adopted** as bootstrap baseline with remediation ADRs; v0.1 blueprint and initial review preserved under `docs/architecture/history/`.
+2. **MIT license selected**; `LICENSE` file added with `Copyright (c) 2026 nedim`.
+3. **Local owner-controlled repository** established; owner review required for changes; publication blocked until ownership is specified.
+4. **Platform/toolchain approved for bootstrap**: Debian 13 amd64/arm64 initial development/validation targets, Debian 12 amd64 compatibility candidate, Rust 1.85 bootstrap MSRV, Rust 1.101.0 pinned for development. Debian VM evidence required before support claims.
+5. **Local debhelper development package and ephemeral test repository/key workflow approved**; production signing/publication/CI infrastructure deferred.
+6. **ADR-0001 through ADR-0006 and ADR-0009 accepted** for bootstrap scope with limits; M2 conformance and VM gates required before mutation/support claims.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `LICENSE` | **Created** — MIT license, Copyright (c) 2026 nedim |
+| `README.md` | Updated license, repository ownership, platform/toolchain, and ADR acceptance status |
+| `docs/adr/0001-debian-native-terminal-first.md` | Status changed to Accepted for bootstrap scope; owner approval recorded |
+| `docs/adr/0002-support-and-toolchain.md` | Status changed to Accepted for bootstrap scope with limits; platform matrix and MSRV decisions recorded |
+| `docs/adr/0003-local-privileges.md` | Status changed to Accepted for bootstrap scope with limits; owner approval section added |
+| `docs/adr/0004-operation-lifecycle.md` | Status changed to Accepted for bootstrap scope with limits; owner approval recorded |
+| `docs/adr/0005-file-state-and-locking.md` | Status changed to Accepted for bootstrap scope with limits; owner approval recorded |
+| `docs/adr/0006-backend-adapters.md` | Status changed to Accepted for bootstrap scope with limits; owner approval recorded |
+| `docs/adr/0007-packaging-deferred.md` | Updated: local debhelper development package and ephemeral test repository/key workflow approved; production infrastructure deferred |
+| `docs/adr/0008-license-deferred.md` | Updated: superseded — MIT license selected by owner |
+| `docs/adr/0009-test-isolation.md` | Status changed to Accepted for bootstrap scope with limits; owner approval recorded |
+| `docs/architecture/architecture.blueprint.v0.2.md` | Status changed to Adopted as bootstrap baseline; adoption record added |
+| `docs/development/owner-decisions.md` | Rewritten as decision record with approved decisions and deferred items |
+| `docs/development/bootstrap-status.md` | Updated owner decisions and open gates sections |
+| `docs/development/m0-remediation.md` | Updated status, owner decisions row, and remaining actions |
+| `docs/development/m0-review.md` | Added non-destructive owner decision addendum; original review preserved intact |
+| `docs/development/change-history.md` | **Created** — this file |
+
+### Deferred items (remain open)
+
+- Final release MSRV and toolchain policy
+- Per-operation/per-backend support matrix (requires Debian VM evidence)
+- Repository ownership specification for publication
+- Production signing, publication, and CI infrastructure
+- Production package identity and key provenance
+- Dependency-license compatibility review (release gate)
+
+### Boundary statement
+
+Bootstrap acceptance does not authorize unsafe host mutation and does not claim Debian/VM support. M2 conformance implementation and ADR-0009 VM gates remain required before any mutation or support claim.

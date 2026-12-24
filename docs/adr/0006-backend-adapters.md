@@ -1,16 +1,17 @@
 # ADR-0006: Backend adapters and native configuration ownership
 
-- Status: Proposed; owner approval pending; required before mutation implementation
+- Status: **Accepted for bootstrap scope with limits** (owner decision 2026-12-24)
 - Date: 2026-12-24
 - Review: M0-07 and implementation-contract findings 1–4
+- Owner approval: 2026-12-24 (bootstrap scope; M2 conformance and VM gates required before mutation)
 
 ## Context
 
 Modules must expose typed domain operations, while native Debian integrations have different APIs and failure modes. The M0 review found missing read/execution contexts, engine-owned execution boundaries, operation descriptors, typed mutation ports, and closed native operations. It also found that the original generic command runner accepted caller-selected programs/arguments and lacked complete descendant, cancellation, cwd/stdin, and native-status handling. The remediation has since closed the generic types to the backend crate, added fixed read descriptors and backend registration, and added read-side process controls; mutation-specific execution remains a proposed M2 boundary.
 
-## Proposed decision
+## Decision
 
-Use `docs/architecture/backend-contract.md` as the normative contract when this ADR is approved. The dependency direction is core contracts ← domain modules/adapters, with the CLI composition root wiring closed built-ins; core does not depend on frontends or concrete backends.
+Use `docs/architecture/backend-contract.md` as the normative contract. The dependency direction is core contracts ← domain modules/adapters, with the CLI composition root wiring closed built-ins; core does not depend on frontends or concrete backends.
 
 ### Implemented read-only baseline
 
@@ -38,7 +39,7 @@ Native configuration is observed by default. Only servctl-owned or explicitly su
 
 ## Consequences
 
-Independent crates are introduced only when justified. Every advertised backend needs fixture/contract tests and relevant disposable-VM evidence. The read-only baseline implements the closed read-side subset, but full descriptor/context/lifecycle conformance and mutation adapters remain blocked until the contracts are approved and the implementation is revised and tested.
+Independent crates are introduced only when justified. Every advertised backend needs fixture/contract tests and relevant disposable-VM evidence. The read-only baseline implements the closed read-side subset, but full descriptor/context/lifecycle conformance and mutation adapters require M2 implementation, revision, testing, and ADR-0009 VM gates.
 
 ## Verification
 
@@ -46,7 +47,7 @@ Review dependency direction and registration allowlists. Test descriptor conform
 
 ## Owner approval
 
-Pending: approval or revision of this ADR and the backend contract. No proposed ADR is accepted by this revision.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The backend contract (`docs/architecture/backend-contract.md`) is accepted as the normative target contract. M2 conformance and ADR-0009 VM gates are required before any mutation adapter is implemented or any support claim is made.
 
 ## Supersedes
 

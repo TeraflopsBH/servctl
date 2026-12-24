@@ -1,16 +1,17 @@
 # ADR-0004: Typed operation lifecycle and plan confirmation
 
-- Status: Proposed; owner approval pending; required before M2-01 and mutation implementation
+- Status: **Accepted for bootstrap scope with limits** (owner decision 2026-12-24)
 - Date: 2026-12-24
 - Review: M0-05
+- Owner approval: 2026-12-24 (bootstrap scope; M2 conformance required before implementation)
 
 ## Context
 
 All interfaces must share one engine, and a failed or interrupted apply may still have changed native state. The M0 review found that the existing read models and error envelopes do not yet provide the typed operation lifecycle, precise plan/error schemas, legal outcome transitions, or confirmation/idempotency/cancellation rules required before M2-01.
 
-## Proposed decision
+## Decision
 
-Use `docs/architecture/operation-contract.md` as the normative contract when this ADR is approved. It defines the typed descriptors, requests, normalized plans, outputs, and versioned error envelope; the engine alone owns the public lifecycle.
+Use `docs/architecture/operation-contract.md` as the normative contract. It defines the typed descriptors, requests, normalized plans, outputs, and versioned error envelope; the engine alone owns the public lifecycle.
 
 The contract requires:
 
@@ -38,7 +39,7 @@ Declarative idempotency is allowed only when the backend verifies it. Duplicate 
 
 ## Consequences
 
-The engine owns planning, authorization, confirmation, locking, journaling, orchestration, verification, reconciliation, recovery, and error mapping. Modules expose typed planning/apply/verify/recovery hooks but cannot bypass those controls. M2 mutation implementation remains blocked until this ADR and the operation/state/backend contracts are approved; this document does not assert that the current Rust code implements the lifecycle.
+The engine owns planning, authorization, confirmation, locking, journaling, orchestration, verification, reconciliation, recovery, and error mapping. Modules expose typed planning/apply/verify/recovery hooks but cannot bypass those controls. M2 mutation implementation requires conformance with this accepted contract and the operation/state/backend contracts; this document does not assert that the current Rust code implements the lifecycle.
 
 ## Verification
 
@@ -46,7 +47,7 @@ Before M2-01, add state-transition and illegal-transition tests, canonical diges
 
 ## Owner approval
 
-Pending: approval or revision of this ADR and the operation contract. No proposed ADR is accepted by this revision.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The operation contract (`docs/architecture/operation-contract.md`) is accepted as the normative target contract. M2 conformance implementation and testing are required before any mutation; this acceptance does not claim the current Rust code implements the lifecycle.
 
 ## Supersedes
 

@@ -1,14 +1,15 @@
 # ADR-0003: Local privilege and trusted computing base
 
-- Status: Proposed; owner approval pending; required before mutation implementation
+- Status: **Accepted for bootstrap scope with limits** (owner decision 2026-12-24)
 - Date: 2026-12-24
 - Review: M0-04
+- Owner approval: 2026-12-24 (bootstrap scope; M2 conformance and VM gates required before mutation)
 
 ## Context
 
 The blueprint requires explicit privilege separation and forbids silent escalation. API and untrusted extension boundaries are deferred. The M0 review requires an identity model and a concrete capability/authorization matrix before any privileged mutation.
 
-## Proposed decision
+## Decision
 
 ### Execution modes and identity
 
@@ -53,11 +54,15 @@ Future API and plugin execution remain deferred and require separate threat mode
 
 ## Consequences
 
-Mutation implementation remains blocked until this ADR and the operation, state, and backend contracts are approved. Read-only development may proceed only within the existing read-only scope and without privileged state writes. Future API/plugin work cannot inherit ambient root authority.
+Mutation implementation remains blocked until M2 conformance with the operation, state, and backend contracts is implemented and tested, and ADR-0009 VM gates pass. Read-only development may proceed only within the existing read-only scope and without privileged state writes. Future API/plugin work cannot inherit ambient root authority.
 
 ## Verification
 
 Add tests for the identity/capability matrix, unprivileged reads, denied mutations before any native call, validated versus unknown sudo attribution, and confirmation/requester binding. Inspect later package installation for unintended setuid, sudoers, polkit, SSH, or service changes. These are required future checks, not results claimed by this documentation revision.
+
+## Owner approval
+
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. This acceptance does not authorize privileged mutation implementation. M2 conformance (typed operation lifecycle, state/journal contract, backend contract) and ADR-0009 VM gates remain required before any mutation. Future API and plugin boundaries remain deferred.
 
 ## Supersedes
 

@@ -1,16 +1,17 @@
 # ADR-0005: File-based journal, audit, and host-wide locking
 
-- Status: Proposed; owner approval pending; required before mutation implementation
+- Status: **Accepted for bootstrap scope with limits** (owner decision 2026-12-24)
 - Date: 2026-12-24
 - Review: M0-06
+- Owner approval: 2026-12-24 (bootstrap scope; M2 conformance required before implementation)
 
 ## Context
 
 The blueprint initially favors versioned files and structured audit records over SQLite. The M0 review found that journal schema/versioning, secure lock/open semantics, atomic durability, reconciliation/quarantine, audit schema/permissions/retention, and failure behavior were not concrete enough. No lock, journal, recovery, or audit implementation is asserted by this ADR.
 
-## Proposed decision
+## Decision
 
-Use `docs/architecture/state-contract.md` as the normative contract when this ADR is approved. It specifies schema version 1 and the following concrete policy:
+Use `docs/architecture/state-contract.md` as the normative contract. It specifies schema version 1 and the following concrete policy:
 
 - operation state under `/var/lib/servctl/operations/<operation-uuid>/`, with immutable `intent.json`, atomically replaced `journal.json`, append-only `steps.jsonl`, and verified `recovery/manifest.json`/material;
 - quarantine records under `/var/lib/servctl/state/quarantine/` and structured JSON Lines audit under `/var/log/servctl/audit.log`;
@@ -34,7 +35,7 @@ SQLite is deferred until queries, concurrency, or retention demonstrate a need t
 
 ## Consequences
 
-Recovery and history commands are privileged and audited where required. Retention and package removal/purge must preserve unresolved recovery material. The file-based design accepts storage growth until a separately reviewed retention/rotation contract; it is not a tamper-proof audit system against hostile root. M2 mutation implementation remains blocked until this ADR and the related contracts are approved.
+Recovery and history commands are privileged and audited where required. Retention and package removal/purge must preserve unresolved recovery material. The file-based design accepts storage growth until a separately reviewed retention/rotation contract; it is not a tamper-proof audit system against hostile root. M2 mutation implementation requires conformance with this accepted contract and the related contracts.
 
 ## Verification
 
@@ -42,7 +43,7 @@ Required later tests cover cross-process contention, native lock coexistence, pe
 
 ## Owner approval
 
-Pending: approval or revision of this ADR and the state contract. No proposed ADR is accepted by this revision.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The state contract (`docs/architecture/state-contract.md`) is accepted as the normative target contract. M2 conformance implementation and testing are required before any mutation; no lock, journal, recovery, or audit implementation is claimed by this acceptance.
 
 ## Supersedes
 

@@ -1,16 +1,32 @@
 # Owner decisions
 
 - Date: 2026-12-24
-- Status: **Pending owner**; this register records no owner choice
+- Status: **Recorded** — owner decisions approved on 2026-12-24
 
-Only the following owner-only items are listed. Proposed contracts and ADRs do not make these decisions, and no item below is silently resolved by this documentation pass.
+This register records the owner-approved decisions from 2026-12-24 and the remaining deferred items. Each decision is scoped as stated; bootstrap acceptance does not authorize unsafe host mutation or claim Debian/VM support.
 
-| Owner-only item | Status | Required action and current boundary |
+## Approved decisions (2026-12-24)
+
+| # | Decision | Status | Scope and limits |
+|---|---|---|---|
+| 1 | **v0.2 blueprint adoption** | **Approved** | Adopt the [v0.2 blueprint](../architecture/architecture.blueprint.v0.2.md) with the remediation ADRs as the bootstrap baseline. v0.1 blueprint and initial review are preserved under `docs/architecture/history/`. Bootstrap scope only: does not authorize privileged mutation or claim Debian/VM support. |
+| 2 | **License** | **Approved** | MIT license. A `LICENSE` file has been added with `Copyright (c) 2026 nedim`. See [ADR-0008](../adr/0008-license-deferred.md) (superseded). |
+| 3 | **Repository ownership and contribution policy** | **Approved** | Local owner-controlled repository. Owner review is required for changes. Publication is blocked until repository ownership is specified. |
+| 4 | **Platform and toolchain (bootstrap scope)** | **Approved with limits** | Debian 13 amd64/arm64 as initial development/validation targets; Debian 12 amd64 as compatibility candidate; Rust 1.85 as bootstrap MSRV; Rust 1.101.0 pinned for development. **Debian VM evidence is still required before any support claim.** See [ADR-0002](../adr/0002-support-and-toolchain.md). |
+| 5 | **Packaging (local development)** | **Partially approved** | Local debhelper development package and ephemeral test repository/key workflow approved. Production signing, publication, and CI infrastructure remain deferred. See [ADR-0007](../adr/0007-packaging-deferred.md). |
+| 6 | **ADR acceptance (bootstrap scope)** | **Approved with limits** | ADR-0001 through ADR-0006 and ADR-0009 accepted for bootstrap scope with limits. M2 conformance and ADR-0009 VM gates are required before mutation implementation or support claims. |
+
+## Deferred items (remain open)
+
+| Item | Status | Required action |
 |---|---|---|
-| **v0.2 blueprint adoption** | **Pending** | The owner must explicitly adopt or revise [the v0.2 blueprint](../architecture/architecture.blueprint.v0.2.md), including formal supersession and detailed change history. Current record: v0.2 (12 December 2026) proposes superseding v0.1 for new development; v0.1 and the initial review remain under `docs/architecture/history/`. The blueprint remains marked “Proposed implementation baseline”; this pass does not adopt or revise it. |
-| **License, source-repository ownership, and contribution policy** | **Pending** | The owner must decide the license, source-repository ownership, contribution policy, and dependency-license compatibility policy. [ADR-0008](../adr/0008-license-deferred.md) remains **Deferred by project owner**: no license, `LICENSE` file, license metadata, repository ownership choice, or contribution policy is selected here. Publication and release packaging remain blocked until resolved. |
-| **Final MSRV, toolchain, and release support approval** | **Pending** | The owner must approve the final MSRV/toolchain policy and the release support matrix, including per-operation/per-backend support. [ADR-0002](../adr/0002-support-and-toolchain.md) remains proposed for release. The development toolchain is pinned to Rust 1.101.0 and `rust-version = "1.85"` remains provisional; final release metadata and Debian VM evidence are still required. |
-| **M0 safety and test-contract approval** | **Pending** | The owner must approve or revise ADR-0003 through ADR-0006 and ADR-0009. These documents are proposed contracts, not authorization for privileged mutation or a claim that the VM harness exists. |
-| **Packaging and trust infrastructure** | **Pending** | The owner must decide local-development versus production packaging/trust scope, build/package workflow, package identity, key provenance, package-repository/publication workflow, CI/release infrastructure, endpoints, and credentials. [ADR-0007](../adr/0007-packaging-deferred.md) remains **Deferred pending owner infrastructure decisions**. No workflow, endpoint, key, provider, or release policy is chosen here; production packaging and publication remain blocked. |
+| **Final release MSRV and toolchain policy** | Deferred | Owner must approve final release MSRV/toolchain before publication. Bootstrap MSRV (Rust 1.85) and development pin (Rust 1.101.0) are approved for bootstrap only. |
+| **Per-operation/per-backend support matrix** | Deferred | Requires Debian 13 amd64/arm64 VM evidence under ADR-0009 gates before any support claim. |
+| **Repository ownership for publication** | Deferred | Publication remains blocked until the owner specifies repository ownership, endpoints, and contribution policy for public distribution. |
+| **Production signing and publication infrastructure** | Deferred | Production signing keys, package repository, CI provider, and release endpoints remain deferred under ADR-0007. |
+| **Production package identity and key provenance** | Deferred | Package name, production key provenance, and release policy remain owner decisions under ADR-0007. |
+| **Dependency-license compatibility review** | Deferred | Required as a release gate; not yet performed. |
 
-The ADR-0007 and ADR-0008 deferrals remain explicit and unchanged by this register.
+## Boundary statement
+
+Bootstrap acceptance of the v0.2 blueprint and ADRs does **not** authorize unsafe host mutation, does **not** claim Debian or VM support, and does **not** constitute release approval. M2 conformance implementation and ADR-0009 VM gates remain required before any mutation or support claim.

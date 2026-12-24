@@ -4,10 +4,12 @@
 |---|---|
 | Version | 0.2 |
 | Date | 12 December 2026 |
-| Status | Proposed implementation baseline, incorporating the agreed architecture review |
+| Status | **Adopted as bootstrap baseline by owner on 2026-12-24**, incorporating the agreed architecture review and M0 remediation ADRs |
 | Platform | Debian GNU/Linux |
 | Primary language | Rust |
 | Companion | `plan.md` (v0.2 implementation plan) |
+
+**Adoption record (2026-12-24):** The project owner adopted this v0.2 blueprint together with the remediation ADRs (ADR-0001 through ADR-0006 and ADR-0009) as the bootstrap baseline. The original v0.1 blueprint and the initial architecture review are preserved as historical records under `docs/architecture/history/`. This adoption is scoped to bootstrap: it does not authorize privileged mutation implementation, does not claim Debian/VM support, and does not constitute release approval. M2 conformance and ADR-0009 VM gates remain required before any mutation or support claim.
 
 This revision supersedes the initial v0.1 blueprint for new development. Keep the original and the initial review in version control as historical records. This is an architectural specification, not a claim that the described components are already implemented.
 

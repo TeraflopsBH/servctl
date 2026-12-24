@@ -1,28 +1,33 @@
 # ADR-0007: Debian packaging and trust bootstrap
 
-- Status: Deferred pending owner infrastructure decisions
+- Status: **Partially approved by owner 2026-12-24** — local development approved; production infrastructure deferred
 - Date: 2026-12-24
+- Owner approval: 2026-12-24 (local debhelper development package and ephemeral test repository/key workflow only)
 
 ## Context
 
 The target distribution is Debian packages, with an APT repository and authenticated standalone artifacts eventually required. No repository domain, signing keys, CI provider, or publication infrastructure is assumed.
 
+On 2026-12-24 the owner approved a **local debhelper development package** workflow and an **ephemeral test repository/key workflow** for development and validation. Production signing, publication, and CI infrastructure remain deferred pending separate owner decisions.
+
 ## Decision
 
-Defer the concrete packaging workflow, package repository workflow, key provenance, release policy, and external service choices. M1 may prepare a local development `.deb` workflow and disposable VM tests, but must not invent production endpoints, credentials, or signing trust.
+**Approved for local development (2026-12-24):** Use a debhelper-based Debian source package workflow for local development `.deb` builds, with an ephemeral test APT repository and ephemeral test signing keys for development/validation only. These test keys and repositories are local, owner-controlled, and never used for production.
+
+**Deferred pending owner infrastructure decisions:** Production signing key provenance, production package repository workflow, external publication endpoints, CI provider selection, release policy, and package identity for public distribution. No production endpoint, credential, or signing trust is authorized by this ADR.
 
 ## Considered alternatives
 
-- debhelper/source-package workflow versus another justified workflow remains open.
-- Production signing and publication are separate from ephemeral development test keys.
+- debhelper/source-package workflow selected for local development; another justified workflow may be selected later through a reviewed ADR.
+- Production signing and publication remain separate from ephemeral development test keys and are deferred.
 
 ## Consequences
 
-Packaging and installer tasks remain blocked on explicit owner decisions and local evidence. No external publication is authorized by this ADR.
+Local development packaging and ephemeral test repository workflows may proceed. Production packaging, publication, and CI infrastructure remain blocked on explicit owner decisions. No external publication is authorized by this ADR.
 
 ## Verification
 
-Record the selected workflow and test install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles, and signature rejection in disposable Debian VMs.
+Record the selected local workflow and test install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles, and signature rejection in disposable Debian VMs under ADR-0009 gates. Production infrastructure verification remains deferred.
 
 ## Supersedes
 

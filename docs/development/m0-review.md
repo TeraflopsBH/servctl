@@ -56,3 +56,18 @@ This review grants no architectural approval. In particular, it does not authori
 4. Keep M2 mutation implementation blocked until M0-04 through M0-07 are accepted. Keep packaging and publication blocked on their respective decisions.
 
 No repository files were changed by the independent exploration pass; this report is the review deliverable.
+
+---
+
+## Owner decision addendum (2026-12-24)
+
+The original review findings above are preserved intact. The following owner decisions were recorded on 2026-12-24 and are documented in [owner decisions](owner-decisions.md):
+
+1. **v0.2 blueprint adopted** with the remediation ADRs as the bootstrap baseline; v0.1/review history preserved.
+2. **MIT license selected**; `LICENSE` file added with `Copyright (c) 2026 nedim` (ADR-0008 superseded).
+3. **Local owner-controlled repository** established; owner review required for changes; publication blocked until ownership is specified.
+4. **Platform/toolchain approved for bootstrap**: Debian 13 amd64/arm64 initial development/validation targets, Debian 12 amd64 compatibility candidate, Rust 1.85 bootstrap MSRV, Rust 1.101.0 pinned for development. Debian VM evidence remains required before support claims (ADR-0002).
+5. **Local debhelper development package and ephemeral test repository/key workflow approved**; production signing/publication/CI infrastructure remains deferred (ADR-0007).
+6. **ADR-0001 through ADR-0006 and ADR-0009 accepted** for bootstrap scope with limits. M2 conformance and ADR-0009 VM gates are required before mutation implementation or support claims.
+
+**Boundary:** Bootstrap acceptance does not authorize unsafe host mutation and does not claim Debian/VM support. The original gate classification above (blocking M2 mutation, blocking support claims, blocking M1 packaging, blocking publication) remains in effect for the items not explicitly resolved by the owner decisions above. Deferred items: final release MSRV/toolchain policy, per-operation/per-backend support matrix, repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.

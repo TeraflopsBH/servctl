@@ -6,7 +6,7 @@
 
 ## M0 contract review
 
-- [M0 contract review](m0-review.md) completed on 2026-12-24: **gate not passed**. The review identifies owner approvals and contract revisions required before M2 mutation work; it grants no approval.
+- [M0 contract review](m0-review.md) completed on 2026-12-24: **gate not passed** (original finding preserved). Owner decisions on 2026-12-24 subsequently accepted the v0.2 blueprint and ADR-0001 through ADR-0006/ADR-0009 for bootstrap scope with limits; see the [review addendum](m0-review.md#owner-decision-addendum-2026-12-24) and [owner decisions](owner-decisions.md).
 - [M0 remediation record](m0-remediation.md) documents the completed read-side fixes and the remaining owner/M2 boundaries.
 
 ## Completed in this slice
@@ -21,11 +21,15 @@
 
 ## Owner decisions and open gates
 
-- [ ] BOOT-02: license remains deferred by the owner (ADR-0008). Do not add license metadata or a LICENSE file until decided.
-- [ ] BOOT-02: Debian 13 stable Rust with amd64/arm64 development targets was selected. Release MSRV and per-operation support still require review and VM evidence (ADR-0002).
-- [ ] ADR-0003 through ADR-0006 and ADR-0009 remain proposed; owner acceptance is required before treating the contracts as accepted or implementing privileged mutations (see [M0 remediation](m0-remediation.md)).
-- [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and disposable Debian VM runner are not implemented.
+Owner decisions recorded on 2026-12-24; see [owner decisions](owner-decisions.md) for the full register.
+
+- [x] BOOT-02: **License resolved** — MIT license selected by owner; `LICENSE` file added with `Copyright (c) 2026 nedim` (ADR-0008 superseded).
+- [x] BOOT-02: **Platform/toolchain approved for bootstrap** — Debian 13 amd64/arm64 initial development/validation targets, Debian 12 amd64 compatibility candidate, Rust 1.85 bootstrap MSRV, Rust 1.101.0 pinned for development (ADR-0002). Debian VM evidence still required before support claims.
+- [x] **ADR-0001 through ADR-0006 and ADR-0009 accepted** for bootstrap scope with limits (owner decision 2026-12-24). M2 conformance and ADR-0009 VM gates remain required before mutation implementation or support claims.
+- [x] **v0.2 blueprint adopted** as bootstrap baseline with remediation ADRs; v0.1/review history preserved.
+- [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and disposable Debian VM runner are not implemented. Local debhelper development package workflow approved; production infrastructure deferred (ADR-0007).
 - [ ] BOOT-07: CI provider, package lifecycle tests, and VM smoke tests remain pending. Local Rust checks are not release evidence.
+- [ ] **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix, repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.
 
 ## Verification actually run
 
