@@ -171,6 +171,8 @@ pub struct EnvelopeContext {
     pub correlation_id: Option<CorrelationId>,
     pub plan_digest: Option<String>,
     pub outcome: Option<OperationOutcome>,
+    /// Original operation referenced by a linked recovery result.
+    pub recovery_of: Option<OperationId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -189,6 +191,8 @@ pub struct Envelope<T> {
     pub plan_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<OperationOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_of: Option<OperationId>,
 }
 
 impl<T> Envelope<T> {
@@ -206,6 +210,7 @@ impl<T> Envelope<T> {
             correlation_id: context.correlation_id,
             plan_digest: context.plan_digest,
             outcome: context.outcome,
+            recovery_of: context.recovery_of,
         }
     }
 
@@ -223,6 +228,7 @@ impl<T> Envelope<T> {
             correlation_id: context.correlation_id,
             plan_digest: context.plan_digest,
             outcome: context.outcome,
+            recovery_of: context.recovery_of,
         }
     }
 }
@@ -338,6 +344,7 @@ mod tests {
             ),
             plan_digest: Some("a".repeat(64)),
             outcome: Some(OperationOutcome::RecoveryRequired),
+            recovery_of: None,
         };
         let error = ServctlError::new(ErrorCode::PartialOrUncertain, "uncertain");
         assert_eq!(error.exit_code_for_outcome(context.outcome), 7);

@@ -153,6 +153,17 @@ pub trait OperationStore {
             "explicit recovery is not supported by this store",
         ))
     }
+    /// Clear quarantine only after a linked recovery has verified restoration.
+    fn clear_quarantine(
+        &mut self,
+        operation_id: &OperationId,
+        recovery_id: &OperationId,
+    ) -> Result<(), ServctlError> {
+        let _ = (operation_id, recovery_id);
+        Err(ServctlError::unsupported(
+            "quarantine clearing is not supported by this store",
+        ))
+    }
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError>;
 }
 

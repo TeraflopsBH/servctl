@@ -300,6 +300,17 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             plan.capabilities.iter().copied().collect(),
         );
         let (outcome, recovery_error) = self.recover_operation(&plan, &mut execution);
+        if outcome == OperationOutcome::RolledBack {
+            if let Err(error) = self
+                .store
+                .clear_quarantine(&original_id, &plan.operation_id)
+            {
+                return Err(uncertain(
+                    "recovery verified but quarantine could not be cleared; reconciliation is required",
+                    &error,
+                ));
+            }
+        }
         let report = OperationReport {
             operation_id: plan.operation_id.clone(),
             outcome,
@@ -1087,6 +1098,19 @@ mod tests {
             Ok(())
         }
 
+        fn clear_quarantine(
+            &mut self,
+            operation_id: &OperationId,
+            _recovery_id: &OperationId,
+        ) -> Result<(), ServctlError> {
+            if let Some(record) = self.existing.as_mut() {
+                if &record.operation_id == operation_id {
+                    record.quarantined = false;
+                }
+            }
+            Ok(())
+        }
+
         fn record_step(
             &mut self,
             _operation_id: &OperationId,
@@ -1843,6 +1867,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(original_record.phase, OperationState::RecoveryRequired);
+        assert!(!original_record.quarantined);
         let recovery_record = engine
             .store_mut()
             .get(&recovery_plan.operation_id)

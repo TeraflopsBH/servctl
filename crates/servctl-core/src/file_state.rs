@@ -1069,6 +1069,68 @@ impl OperationStore for FileOperationStore {
         Ok(())
     }
 
+    fn clear_quarantine(
+        &mut self,
+        operation_id: &OperationId,
+        recovery_id: &OperationId,
+    ) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        let recovery_plan = self.intent(recovery_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "quarantine clearing requires a recovery intent",
+            )
+        })?;
+        if recovery_plan.recovery_of.as_ref() != Some(operation_id) {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery intent does not reference the quarantined operation",
+            ));
+        }
+        let recovery_record = self.get(recovery_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "quarantine clearing requires a recovery journal",
+            )
+        })?;
+        if recovery_record.plan_digest != recovery_plan.plan_digest
+            || !matches!(
+                recovery_record.phase,
+                OperationState::Recovering | OperationState::RolledBack
+            )
+        {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery journal is not in a verified recovery state",
+            ));
+        }
+        let original_plan = self.intent(operation_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "quarantine clearing requires the original intent",
+            )
+        })?;
+        let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "quarantine clearing requires the original journal",
+            )
+        })?;
+        if journal.plan_digest != original_plan.plan_digest || !journal.phase.is_unresolved() {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "original journal is not an unresolved operation bound to the recovery",
+            ));
+        }
+        if !journal.quarantined {
+            return Ok(());
+        }
+        journal.quarantined = false;
+        journal.updated_at_unix = now_unix();
+        self.write_json_atomic(&self.journal_path(operation_id), &journal)?;
+        Ok(())
+    }
+
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError> {
         self.validate_paths()?;
         let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
