@@ -7,6 +7,8 @@
 
 This review grants no architectural approval. In particular, it does not authorize privileged mutation implementation, and it does not mark any proposed ADR as accepted.
 
+> **Remediation addendum:** see the [M0 remediation record](m0-remediation.md) for the implemented read-side fixes and the remaining owner/M2 boundaries. This document preserves the original review findings.
+
 ## Task assessment
 
 | ID | Assessment | Evidence and gap | Required action |

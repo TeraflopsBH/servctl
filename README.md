@@ -4,13 +4,13 @@ servctl is a Debian-native, terminal-first server administration tool under deve
 
 ## Bootstrap status
 
-This checkout currently contains the minimal Rust workspace and read-only diagnostics. It does **not** implement privileged mutations, network/storage writes, an HTTP API, a database, plugins, or a web UI. See [the bootstrap status](docs/development/bootstrap-status.md) for verified checks and open gates.
+This checkout currently contains the minimal Rust workspace and read-only diagnostics. It does **not** implement privileged mutations, network/storage writes, an HTTP API, a database, plugins, or a web UI. See [the bootstrap status](docs/development/bootstrap-status.md) and [M0 remediation record](docs/development/m0-remediation.md) for verified checks and open gates.
 
-The project license is intentionally undecided; see `docs/adr/0008-license-deferred.md`. Debian 13 with stable Rust is the initial development target, with amd64 and arm64 VM validation required before support claims.
+The project license is intentionally undecided; see `docs/adr/0008-license-deferred.md`. Debian 13 with stable Rust is the initial development target, with amd64 and arm64 VM validation required before support claims. The development toolchain is pinned to Rust 1.101.0; final MSRV and release support remain owner decisions.
 
 ## Development
 
-Install a stable Rust toolchain with rustfmt and Clippy, then run:
+Install Rust through rustup; the repository pins Rust 1.101.0 with rustfmt and Clippy. Then run:
 
 ```sh
 cargo fmt --all -- --check

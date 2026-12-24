@@ -1,6 +1,6 @@
 # ADR-0001: Debian-native, terminal-first, no mandatory daemon
 
-- Status: Accepted for the bootstrap baseline
+- Status: Proposed for owner adoption; bootstrap principles documented
 - Date: 2026-12-24
 
 ## Context
@@ -23,6 +23,10 @@ The initial executable is standalone. Optional transports and persistent stores 
 ## Verification
 
 Review the workspace dependency graph and CLI smoke tests; confirm that no service or database is introduced in M1.
+
+## Owner approval
+
+Pending: explicit adoption or revision of the v0.2 baseline and this ADR. See `docs/development/owner-decisions.md`; this document does not record owner approval.
 
 ## Supersedes
 

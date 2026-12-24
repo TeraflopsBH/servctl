@@ -51,7 +51,7 @@ M7 and M8 may be sequenced independently after their prerequisites. M5 may omit 
 |---|---|---|
 | M0-01 | Adopt v0.2 blueprint; archive v0.1 and initial review | Versioned files, explicit approval and change history |
 | M0-02 | Choose license, repository ownership and contribution policy | License selected by project owner; LICENSE and dependency compatibility recorded |
-| M0-03 | Confirm platform matrix and MSRV | Debian 13 amd64 proposed first; Debian 12 amd64/arm64 candidates; tested build toolchain and runtime prerequisites documented |
+| M0-03 | Confirm platform matrix and MSRV | Debian 13 amd64/arm64 development and validation targets; Debian 12 amd64 compatibility candidate; tested build toolchain and runtime prerequisites documented |
 | M0-04 | Approve trust model | Root/sudo local execution; unprivileged permitted reads; no automatic escalation; API/plugin boundaries deferred |
 | M0-05 | Specify operation/plan/error contracts | Typed plan, risk, authorization, confirmation binding, preconditions and legal outcome transitions |
 | M0-06 | Specify state/recovery/locking contract | Host-wide lock, journal format and permissions, durable intent, reconciliation, audit failure behavior |
@@ -338,7 +338,7 @@ Use the following as the initial implementation instruction:
 
 At project initialization create a milestone tracker (Git issues or a versioned Markdown tracker) referencing the task IDs above. Each issue should identify milestone, dependencies, risk, expected result, tests and acceptance evidence. Status values: proposed, ready, in progress, blocked, review, verified/done. A checked task links to a commit/test result, not a prediction.
 
-Provisional choices needing explicit owner review: license, Debian 13 amd64 initial target, MSRV/edition, packaging workflow, VM/CI tooling, repository domain and signing/trust management. Future decisions: backend ordering, supported network/firewall/storage scope, API and broker protocol, plugin runtime, frontend and database justification. Do not invent endpoints, credentials, publication domains or decisions not yet made.
+Provisional choices needing explicit owner review: license, Debian 13 amd64/arm64 development targets, final MSRV/edition/release support, packaging workflow, VM/CI tooling, repository domain and signing/trust management. Future decisions: backend ordering, supported network/firewall/storage scope, API and broker protocol, plugin runtime, frontend and database justification. Do not invent endpoints, credentials, publication domains or decisions not yet made.
 
 ## 15. Final acceptance principle
 

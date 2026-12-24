@@ -1,0 +1,51 @@
+# M0 remediation record
+
+- Date: 2026-12-24
+- Branch: `feat/bootstrap`
+- Scope: repository-controlled findings from the [M0 contract review](m0-review.md)
+- Status: read-side remediation implemented and verified; **M0 gate remains not passed pending owner decisions and later M2/VM work**
+
+## Addressed findings
+
+| Review area | Remediation | Evidence |
+|---|---|---|
+| Toolchain and platform wording | Pinned the development toolchain to Rust 1.101.0, retained `rust-version = "1.85"` as a provisional lower bound, documented the distinction in ADR-0002, and aligned the development-plan target wording. | `rust-toolchain.toml`, `Cargo.toml`, [ADR-0002](../adr/0002-support-and-toolchain.md), [development plan](../development/plan.md) |
+| Trust and identity contract | Expanded ADR-0003 with execution modes, identity attribution, a capability/authorization matrix, and explicit read-versus-mutation boundaries. | [ADR-0003](../adr/0003-local-privileges.md) |
+| Operation contract | Added a proposed typed descriptor/plan/lifecycle contract with confirmation binding, legal transitions, risk, idempotency, cancellation, unknown outcomes, and error requirements. The current read-only implementation boundary is explicitly distinguished from the proposed M2 mutation schema. | [ADR-0004](../adr/0004-operation-lifecycle.md), [operation contract](../architecture/operation-contract.md) |
+| State, locking, audit, and recovery contract | Added proposed schema-versioned journal, secure lock, atomic durability, recovery/quarantine, audit, retention, and failure contracts. No host state or mutation implementation is claimed. | [ADR-0005](../adr/0005-file-state-and-locking.md), [state contract](../architecture/state-contract.md) |
+| Module/backend contracts | Added capability-aware contexts, a core read engine, module and backend descriptors/registries, duplicate-ID checks, and backend-support validation. The CLI and `doctor` now dispatch through the engine. | `crates/servctl-core/src/engine.rs`, `crates/servctl-core/src/backend.rs`, `crates/servctl-cli/src/main.rs` |
+| Generic command API | Removed public command-type exports, made command types crate-private, and limited the current native operation to fixed `/usr/bin/dpkg-query` read arguments. | `crates/servctl-backends/src/lib.rs`, `crates/servctl-backends/src/command.rs`, `crates/servctl-backends/src/packages.rs` |
+| Subprocess lifecycle | Added fixed cwd/stdin/environment handling, bounded output, process-group cleanup, native exit/signal preservation, and explicit interrupted/unknown outcomes. Sensitive mutation cancellation remains a separate M2 contract. | [backend contract](../architecture/backend-contract.md), backend unit tests |
+| Test isolation and release gates | Added a proposed disposable-VM, fixture, fault-injection, evidence-manifest, and release-gate policy. The VM/CI harness itself remains later implementation work. | [ADR-0009](../adr/0009-test-isolation.md) |
+| Owner-only decisions | Added a register that preserves v0.2 adoption, licensing/repository/contribution policy, final MSRV/release support, and packaging/trust infrastructure as pending owner decisions. | [owner decisions](../development/owner-decisions.md) |
+
+## Implementation boundary
+
+The current code implements the **read-only** subset: registered read descriptors, capability-checked read dispatch, fixed read adapters, and hardened read command execution. It does not implement the concrete mutation `ExecutionContext`, mutation ports, journal/lock/recovery engine, full schema-1 error envelope, or VM harness. Those remain M2 or later work and are not represented as complete.
+
+The proposed operation contract's expanded schema-1 error and lifecycle requirements are therefore a target contract, not a claim of current output conformance. Owner approval of ADR-0003 through ADR-0006 and ADR-0009 remains pending.
+
+## Verification actually run
+
+With the pinned Rust 1.101.0 toolchain, from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+target/release/servctl --version
+target/release/servctl system info --json
+target/release/servctl packages status --json
+target/release/servctl doctor --json
+```
+
+All commands passed. The workspace has **29 passing unit/fixture tests**, including descendant process-group cleanup. Release JSON smoke assertions passed for system information, package status, and doctor. The missing-subcommand JSON error path returned a valid `invalid_input` envelope with exit code `2`.
+
+No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.
+
+## Remaining owner and milestone actions
+
+- Resolve or formally retain the pending items in [owner decisions](owner-decisions.md).
+- Obtain owner approval or revision of the proposed ADRs, including ADR-0001 through ADR-0006 and ADR-0009, before treating the contracts as accepted.
+- Implement and test the mutation engine and VM/CI harness only in their designated later milestones; M2 mutation work remains blocked until the required M0 contracts are accepted.
