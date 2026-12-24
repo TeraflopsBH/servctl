@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use servctl_core::{ServctlError, SystemInfo, SystemInfoReader};
+use servctl_core::{BackendDescriptor, ServctlError, SystemInfo, SystemInfoReader};
 
 #[derive(Debug, Clone)]
 pub struct SystemInfoBackend {
@@ -18,6 +18,20 @@ impl SystemInfoBackend {
     pub fn new() -> Self {
         Self {
             root: PathBuf::from("/"),
+        }
+    }
+
+    pub fn descriptor() -> BackendDescriptor {
+        BackendDescriptor {
+            id: "system-native-read",
+            version: "0.1.0",
+            description: "Read-only procfs and os-release system inspection",
+            operations: vec!["system.info"],
+            resource_ownership: vec!["system"],
+            native_prerequisites: vec!["procfs", "/etc/os-release"],
+            lock_scope: "none-read-only",
+            recovery: "not-applicable",
+            interrupt_policy: "not-applicable-read-only",
         }
     }
 

@@ -5,8 +5,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{PackageStatusBackend, SystemInfoBackend};
 use servctl_core::{
-    DoctorCheck, DoctorReport, DoctorStatus, Envelope, ErrorCode, ModuleRegistry, PackageStatus,
-    PackageStatusReader, ServctlError, SystemInfo, SystemInfoReader,
+    BackendRegistry, Capability, DoctorCheck, DoctorReport, DoctorStatus, Envelope, ErrorCode,
+    LocalReadContext, ModuleRegistry, PackageStatus, ReadContext, ReadEngine, ReadOperation,
+    ReadOutput, ServctlError, SystemInfo,
 };
 use servctl_modules::{PackagesModule, SystemModule};
 
@@ -81,21 +82,18 @@ fn main() {
 }
 
 fn execute(cli: Cli) -> Result<(), ServctlError> {
-    let registry = built_in_registry()?;
-    if registry.get("system").is_none() || registry.get("packages").is_none() {
-        return Err(ServctlError::internal(
-            "built-in module registry is incomplete",
-        ));
-    }
-
+    let engine = ReadEngine::new(built_in_registry()?, built_in_backend_registry()?);
     let system_backend = SystemInfoBackend::new();
     let package_backend = PackageStatusBackend::new();
-    let system_module = SystemModule;
-    let packages_module = PackagesModule;
+    let context = LocalReadContext::new(
+        &system_backend,
+        &package_backend,
+        [Capability::SystemRead, Capability::PackagesRead],
+    );
 
     match cli.command {
         Some(Commands::System(SystemCommands::Info)) => {
-            let info = system_module.info(&system_backend)?;
+            let info = read_system_info(&engine, &context)?;
             if cli.json {
                 print_json(&Envelope::ok(info))?;
             } else {
@@ -103,7 +101,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
             }
         }
         Some(Commands::Packages(PackagesCommands::Status)) => {
-            let status = packages_module.status(&package_backend)?;
+            let status = read_package_status(&engine, &context)?;
             if cli.json {
                 print_json(&Envelope::ok(status))?;
             } else {
@@ -111,12 +109,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
             }
         }
         Some(Commands::Doctor) => {
-            let report = doctor(
-                &system_module,
-                &packages_module,
-                &system_backend,
-                &package_backend,
-            );
+            let report = doctor(&engine, &context);
             if cli.json {
                 print_json(&Envelope::ok(report))?;
             } else {
@@ -135,20 +128,46 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
 
 fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     let mut registry = ModuleRegistry::new();
-    registry.register(SystemModule::DESCRIPTOR)?;
-    registry.register(PackagesModule::DESCRIPTOR)?;
+    registry.register(SystemModule::descriptor())?;
+    registry.register(PackagesModule::descriptor())?;
     Ok(registry)
 }
 
-fn doctor(
-    system_module: &SystemModule,
-    packages_module: &PackagesModule,
-    system: &dyn SystemInfoReader,
-    packages: &dyn PackageStatusReader,
-) -> DoctorReport {
+fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
+    let mut registry = BackendRegistry::new();
+    registry.register(SystemInfoBackend::descriptor())?;
+    registry.register(PackageStatusBackend::descriptor())?;
+    Ok(registry)
+}
+
+fn read_system_info(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<SystemInfo, ServctlError> {
+    match engine.execute(ReadOperation::SystemInfo, context)? {
+        ReadOutput::SystemInfo(info) => Ok(info),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong system-info output type",
+        )),
+    }
+}
+
+fn read_package_status(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<PackageStatus, ServctlError> {
+    match engine.execute(ReadOperation::PackagesStatus, context)? {
+        ReadOutput::PackagesStatus(status) => Ok(status),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong package-status output type",
+        )),
+    }
+}
+
+fn doctor(engine: &ReadEngine, context: &dyn ReadContext) -> DoctorReport {
     let mut checks = Vec::new();
 
-    match system_module.info(system) {
+    match read_system_info(engine, context) {
         Ok(info) => {
             let supported = info.os_id == "debian" && info.os_version == "13";
             checks.push(DoctorCheck {
@@ -180,7 +199,7 @@ fn doctor(
         }),
     }
 
-    match packages_module.status(packages) {
+    match read_package_status(engine, context) {
         Ok(status) => checks.push(DoctorCheck {
             name: "package-status".to_string(),
             status: DoctorStatus::Ok,

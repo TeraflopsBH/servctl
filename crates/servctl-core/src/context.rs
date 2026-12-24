@@ -1,0 +1,103 @@
+use std::collections::BTreeSet;
+
+use crate::{Capability, PackageStatusReader, ServctlError, SystemInfoReader};
+
+pub trait ReadContext {
+    fn system_info(&self) -> &dyn SystemInfoReader;
+    fn package_status(&self) -> &dyn PackageStatusReader;
+    fn require(&self, capability: Capability) -> Result<(), ServctlError>;
+}
+
+pub struct LocalReadContext<'a> {
+    system: &'a dyn SystemInfoReader,
+    packages: &'a dyn PackageStatusReader,
+    capabilities: BTreeSet<Capability>,
+}
+
+impl<'a> LocalReadContext<'a> {
+    pub fn new(
+        system: &'a dyn SystemInfoReader,
+        packages: &'a dyn PackageStatusReader,
+        capabilities: impl IntoIterator<Item = Capability>,
+    ) -> Self {
+        Self {
+            system,
+            packages,
+            capabilities: capabilities.into_iter().collect(),
+        }
+    }
+}
+
+impl ReadContext for LocalReadContext<'_> {
+    fn system_info(&self) -> &dyn SystemInfoReader {
+        self.system
+    }
+
+    fn package_status(&self) -> &dyn PackageStatusReader {
+        self.packages
+    }
+
+    fn require(&self, capability: Capability) -> Result<(), ServctlError> {
+        if self.capabilities.contains(&capability) {
+            Ok(())
+        } else {
+            Err(ServctlError::new(
+                crate::ErrorCode::Authorization,
+                format!("capability required: {}", capability.as_str()),
+            ))
+        }
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Execution contexts are sealed so only the core engine can implement them.
+/// Mutation ports are deliberately absent from the read-only bootstrap.
+pub trait ExecutionContext: sealed::Sealed {
+    fn require(&self, capability: Capability) -> Result<(), ServctlError>;
+    fn plan_digest(&self) -> &str;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PackageStatus, SystemInfo};
+
+    struct FakeSystem;
+    struct FakePackages;
+
+    impl SystemInfoReader for FakeSystem {
+        fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
+            Ok(SystemInfo {
+                hostname: "test".to_string(),
+                os: "Debian".to_string(),
+                os_id: "debian".to_string(),
+                os_version: "13".to_string(),
+                kernel: "6.12".to_string(),
+                architecture: "amd64".to_string(),
+            })
+        }
+    }
+
+    impl PackageStatusReader for FakePackages {
+        fn read_package_status(&self) -> Result<PackageStatus, ServctlError> {
+            Ok(PackageStatus {
+                total: 0,
+                installed: 0,
+                not_installed: 0,
+                config_files: 0,
+                other: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn read_context_enforces_capabilities() {
+        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
+        assert!(context.require(Capability::SystemRead).is_ok());
+        let error = context.require(Capability::PackagesRead).unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Authorization);
+    }
+}

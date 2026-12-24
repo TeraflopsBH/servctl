@@ -1,33 +1,50 @@
-use servctl_core::{
-    ModuleDescriptor, PackageStatus, PackageStatusReader, ServctlError, SystemInfo,
-    SystemInfoReader,
-};
+use servctl_core::{Capability, ModuleDescriptor, OperationDescriptor, RiskClass};
 
 pub struct SystemModule;
 
 impl SystemModule {
-    pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
-        id: "system",
-        name: "System",
-        version: "0.1.0",
-    };
-
-    pub fn info(&self, reader: &dyn SystemInfoReader) -> Result<SystemInfo, ServctlError> {
-        reader.read_system_info()
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "system",
+            name: "System",
+            description: "OS and hostname inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemRead],
+            operations: vec![OperationDescriptor {
+                id: "system.info",
+                operation_type: "read",
+                request_schema: "system.info.request.v1",
+                plan_schema: "system.info.plan.v1",
+                output_schema: "system.info.output.v1",
+                resources: vec!["system"],
+                risk: RiskClass::ReadOnly,
+                capabilities: vec![Capability::SystemRead],
+            }],
+        }
     }
 }
 
 pub struct PackagesModule;
 
 impl PackagesModule {
-    pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
-        id: "packages",
-        name: "Packages",
-        version: "0.1.0",
-    };
-
-    pub fn status(&self, reader: &dyn PackageStatusReader) -> Result<PackageStatus, ServctlError> {
-        reader.read_package_status()
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "packages",
+            name: "Packages",
+            description: "Read-only APT and dpkg status inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::PackagesRead],
+            operations: vec![OperationDescriptor {
+                id: "packages.status",
+                operation_type: "read",
+                request_schema: "packages.status.request.v1",
+                plan_schema: "packages.status.plan.v1",
+                output_schema: "packages.status.output.v1",
+                resources: vec!["packages"],
+                risk: RiskClass::ReadOnly,
+                capabilities: vec![Capability::PackagesRead],
+            }],
+        }
     }
 }
 
@@ -35,50 +52,25 @@ impl PackagesModule {
 mod tests {
     use super::*;
 
-    struct FakeSystemReader;
-
-    impl SystemInfoReader for FakeSystemReader {
-        fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
-            Ok(SystemInfo {
-                hostname: "test-host".to_string(),
-                os: "Debian GNU/Linux 13".to_string(),
-                os_id: "debian".to_string(),
-                os_version: "13".to_string(),
-                kernel: "6.12.0-test".to_string(),
-                architecture: "amd64".to_string(),
-            })
-        }
-    }
-
-    struct FakePackageReader;
-
-    impl PackageStatusReader for FakePackageReader {
-        fn read_package_status(&self) -> Result<PackageStatus, ServctlError> {
-            Ok(PackageStatus {
-                total: 1,
-                installed: 1,
-                not_installed: 0,
-                config_files: 0,
-                other: 0,
-            })
-        }
+    #[test]
+    fn descriptors_expose_stable_read_operations() {
+        let system = SystemModule::descriptor();
+        let packages = PackagesModule::descriptor();
+        assert_eq!(system.id, "system");
+        assert_eq!(system.operations[0].id, "system.info");
+        assert_eq!(system.operations[0].risk, RiskClass::ReadOnly);
+        assert_eq!(packages.id, "packages");
+        assert_eq!(packages.operations[0].id, "packages.status");
+        assert_eq!(packages.operations[0].risk, RiskClass::ReadOnly);
     }
 
     #[test]
-    fn system_module_uses_the_read_port() {
-        let info = SystemModule.info(&FakeSystemReader).unwrap();
-        assert_eq!(info.hostname, "test-host");
-    }
-
-    #[test]
-    fn packages_module_uses_the_read_port() {
-        let status = PackagesModule.status(&FakePackageReader).unwrap();
-        assert_eq!(status.total, 1);
-    }
-
-    #[test]
-    fn descriptors_have_stable_ids() {
-        assert_eq!(SystemModule::DESCRIPTOR.id, "system");
-        assert_eq!(PackagesModule::DESCRIPTOR.id, "packages");
+    fn descriptors_include_capability_metadata() {
+        let system = SystemModule::descriptor();
+        assert_eq!(system.capabilities, vec![Capability::SystemRead]);
+        assert_eq!(
+            system.operations[0].capabilities,
+            vec![Capability::SystemRead]
+        );
     }
 }

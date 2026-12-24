@@ -11,6 +11,8 @@ pub enum ErrorCode {
     Busy,
     ExecutionFailed,
     RecoveryRequired,
+    Interrupted,
+    Unknown,
     Cancelled,
     Internal,
 }
@@ -25,6 +27,8 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::ExecutionFailed => "execution_failed",
             Self::RecoveryRequired => "recovery_required",
+            Self::Interrupted => "interrupted",
+            Self::Unknown => "unknown",
             Self::Cancelled => "cancelled",
             Self::Internal => "internal",
         }
@@ -37,7 +41,7 @@ impl ErrorCode {
             Self::UnsupportedBackend => 4,
             Self::StalePlan | Self::Busy => 5,
             Self::ExecutionFailed => 6,
-            Self::RecoveryRequired => 7,
+            Self::RecoveryRequired | Self::Interrupted | Self::Unknown => 7,
             Self::Cancelled => 8,
             Self::Internal => 1,
         }
@@ -200,6 +204,8 @@ mod tests {
         assert_eq!(ErrorCode::Busy.exit_code(), 5);
         assert_eq!(ErrorCode::ExecutionFailed.exit_code(), 6);
         assert_eq!(ErrorCode::RecoveryRequired.exit_code(), 7);
+        assert_eq!(ErrorCode::Interrupted.exit_code(), 7);
+        assert_eq!(ErrorCode::Unknown.exit_code(), 7);
         assert_eq!(ErrorCode::Cancelled.exit_code(), 8);
     }
 
