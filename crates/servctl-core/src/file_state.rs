@@ -23,6 +23,14 @@ use crate::{
 pub const FILE_STATE_SCHEMA_VERSION: u32 = 1;
 const MAX_STATE_FILE_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_RECOVERY_FILE_SIZE: u64 = 16 * 1024 * 1024;
+const STICKY_LOCK_PARENT: &str = "/run/lock";
+
+// Debian's standard /run/lock is root-owned and sticky (1777). It is safe
+// only as an ancestor of servctl's own root-owned 0700 directory; never
+// exempt servctl's runtime directory or any other writable ancestor.
+fn is_sticky_root_owned_lock_parent(path: &Path, uid: u32, mode: u32) -> bool {
+    path == Path::new(STICKY_LOCK_PARENT) && uid == 0 && mode & 0o1000 != 0
+}
 
 #[derive(Debug, Clone)]
 pub struct FileStatePaths {
@@ -166,7 +174,9 @@ impl FileOperationStore {
                 format!("state directory is not root-owned: {}", path.display()),
             ));
         }
-        if self.paths.require_root && metadata.permissions().mode() & 0o022 != 0 {
+        let mode = metadata.permissions().mode();
+        let sticky_lock_parent = is_sticky_root_owned_lock_parent(path, metadata.uid(), mode);
+        if self.paths.require_root && mode & 0o022 != 0 && !sticky_lock_parent {
             return Err(ServctlError::new(
                 ErrorCode::StateCorrupt,
                 format!(
@@ -1013,6 +1023,30 @@ mod tests {
         OperationId, PlannedChange, PrivilegeLevel, RecoveryPolicy, VerificationPolicy,
     };
     use crate::{Capability, ConfirmationPolicy, CorrelationId, RiskClass};
+
+    #[test]
+    fn sticky_lock_parent_exception_is_narrow() {
+        assert!(is_sticky_root_owned_lock_parent(
+            Path::new("/run/lock"),
+            0,
+            0o1777
+        ));
+        assert!(!is_sticky_root_owned_lock_parent(
+            Path::new("/run/lock"),
+            1000,
+            0o1777
+        ));
+        assert!(!is_sticky_root_owned_lock_parent(
+            Path::new("/tmp"),
+            0,
+            0o1777
+        ));
+        assert!(!is_sticky_root_owned_lock_parent(
+            Path::new("/run/lock/servctl"),
+            0,
+            0o1777
+        ));
+    }
 
     struct TestDir {
         path: PathBuf,
