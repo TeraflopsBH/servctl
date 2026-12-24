@@ -19,7 +19,7 @@
 - [x] M0-09/M1-07 (provider-neutral portion): add a VM run-manifest validator, safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` targets.
 - [x] M2-01/M2-02 (core portion): add typed plans, outcomes, canonical IDs/digests, exact confirmation binding, root/capability authorization, legal lifecycle transitions, and stable schema-1 error/envelope models.
 - [x] M2-03/M2-04 (core portion): add a file-backed state adapter with secure no-follow/ownership/permission checks, atomic journals, immutable intent and verified recovery material, redacted audit records, and a kernel-backed `flock` mutation lock. Temporary-directory tests include real cross-process lock contention and file-store engine success/audit-failure cases.
-- [x] M2-05 (fake-backend portion): add engine orchestration with precondition revalidation, mandatory readback, one verified recovery path, duplicate/unresolved-operation handling, and deterministic failure-injection tests.
+- [x] M2-05 (fake-backend portion): add engine orchestration with precondition revalidation, mandatory readback, one verified recovery path, duplicate/unresolved-operation handling, deterministic failure-injection tests, and read-only reconciliation that never replays writes.
 - [x] Add unit/fixture tests for error envelopes, redaction, registry behavior, OS-release parsing, package-status parsing, native failures, output limits, process timeouts, interrupted/uncertain outcomes, configuration/logging, and the M2 safety kernel.
 
 ## Open gates and explicit non-claims
@@ -44,6 +44,6 @@ target/release/servctl packages status --json
 target/release/servctl doctor --json
 ```
 
-`make check` passed formatting, Clippy with warnings denied, **81 Rust tests** (14 backend, 65 core, 2 module), the locked release build, and **6 Python VM-manifest safety tests**. CLI smoke checks returned valid versioned JSON success envelopes and a valid `invalid_input` error envelope with exit code 2. `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest.
+`make check` passed formatting, Clippy with warnings denied, **90 Rust tests** (14 backend, 74 core, 2 module), the locked release build, and **6 Python VM-manifest safety tests**. CLI smoke checks returned valid versioned JSON success envelopes and a valid `invalid_input` error envelope with exit code 2. `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest.
 
 The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.
