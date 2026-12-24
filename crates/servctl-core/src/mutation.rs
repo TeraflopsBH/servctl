@@ -7,7 +7,7 @@ use crate::state::{
 };
 use crate::{
     ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationOutcome, OperationPlan,
-    ServctlError, StateFingerprint,
+    RecoveryPolicy, ServctlError, StateFingerprint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +296,22 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         };
 
         let mut recovery_error = None;
+        if should_recover
+            && !matches!(
+                plan.recovery,
+                RecoveryPolicy::RestorePreviousState | RecoveryPolicy::NativeRepair
+            )
+        {
+            should_recover = false;
+            outcome = OperationOutcome::RecoveryRequired;
+            recovery_error = Some(
+                ServctlError::new(
+                    ErrorCode::RecoveryFailed,
+                    "the approved plan does not permit automatic recovery",
+                )
+                .record(),
+            );
+        }
         if should_recover {
             let recovered = self.recover_operation(plan, &mut execution);
             outcome = recovered.0;
@@ -934,6 +950,27 @@ mod tests {
         assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
         assert!(report.recovery_error.is_some());
         assert!(!engine.backend().calls.iter().any(|call| call == "recover"));
+    }
+
+    #[test]
+    fn manual_recovery_plan_never_calls_native_recovery() {
+        let mut plan = plan();
+        plan.recovery = RecoveryPolicy::ManualIntervention;
+        plan = plan.bind().unwrap();
+        let mut backend = backend();
+        backend.apply_result = Some(Err(ServctlError::execution("native apply failed")));
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Mismatch,
+            fingerprints: vec![fingerprint(&"d".repeat(64))],
+        })]);
+        let mut engine = MutationEngine::new(FakeStore::default(), backend);
+        let report = execute(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
+        assert!(!engine.backend().calls.iter().any(|call| call == "recover"));
+        assert_eq!(
+            report.recovery_error.unwrap().code,
+            ErrorCode::RecoveryFailed
+        );
     }
 
     #[test]

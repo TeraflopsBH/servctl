@@ -211,6 +211,19 @@ impl OperationPlan {
                 "plan contains an invalid or undeclared structured change",
             ));
         }
+        if self.risk == RiskClass::Irreversible
+            && self.confirmation != ConfirmationPolicy::Destructive
+        {
+            return Err(ServctlError::invalid_input(
+                "irreversible plans require destructive confirmation",
+            ));
+        }
+        if self.risk == RiskClass::ReadOnly && self.confirmation == ConfirmationPolicy::Destructive
+        {
+            return Err(ServctlError::invalid_input(
+                "read-only plans cannot require destructive confirmation",
+            ));
+        }
         match self.risk {
             RiskClass::ReadOnly if self.required_privileges != PrivilegeLevel::Unprivileged => {
                 return Err(ServctlError::invalid_input(
@@ -401,6 +414,15 @@ mod tests {
         let mut plan = sample_plan();
         plan.required_privileges = PrivilegeLevel::Unprivileged;
         assert!(plan.validate_mutation().is_err());
+    }
+
+    #[test]
+    fn irreversible_plans_require_destructive_confirmation() {
+        let mut plan = sample_plan();
+        plan.risk = RiskClass::Irreversible;
+        assert!(plan.validate_mutation().is_err());
+        plan.confirmation = ConfirmationPolicy::Destructive;
+        assert!(plan.validate_mutation().is_ok());
     }
 
     #[test]

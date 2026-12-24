@@ -60,6 +60,7 @@ pub struct ConfirmationToken {
     pub issued_at_unix: u64,
     pub expires_at_unix: u64,
     pub used: bool,
+    pub destructive_confirmed: bool,
 }
 
 impl ConfirmationToken {
@@ -68,6 +69,43 @@ impl ConfirmationToken {
         requester: impl Into<String>,
         now_unix: u64,
         ttl_seconds: u64,
+    ) -> Result<Self, ServctlError> {
+        if plan.confirmation == ConfirmationPolicy::Destructive {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "destructive plans require explicit destructive confirmation",
+            ));
+        }
+        Self::issue_inner(plan, requester, now_unix, ttl_seconds, false)
+    }
+
+    pub fn issue_destructive(
+        plan: &OperationPlan,
+        requester: impl Into<String>,
+        now_unix: u64,
+        ttl_seconds: u64,
+        confirmed: bool,
+    ) -> Result<Self, ServctlError> {
+        if plan.confirmation != ConfirmationPolicy::Destructive {
+            return Err(ServctlError::invalid_input(
+                "destructive confirmation requires a destructive plan",
+            ));
+        }
+        if !confirmed {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "explicit destructive confirmation is required",
+            ));
+        }
+        Self::issue_inner(plan, requester, now_unix, ttl_seconds, true)
+    }
+
+    fn issue_inner(
+        plan: &OperationPlan,
+        requester: impl Into<String>,
+        now_unix: u64,
+        ttl_seconds: u64,
+        destructive_confirmed: bool,
     ) -> Result<Self, ServctlError> {
         plan.validate_mutation()?;
         plan.verify_digest()?;
@@ -91,6 +129,7 @@ impl ConfirmationToken {
             issued_at_unix: now_unix,
             expires_at_unix: now_unix.saturating_add(ttl_seconds),
             used: false,
+            destructive_confirmed,
         };
         token.binding_digest = token.compute_binding()?;
         Ok(token)
@@ -117,6 +156,8 @@ impl ConfirmationToken {
             && self.plan_digest == plan.plan_digest
             && self.requester == requester
             && self.policy == plan.confirmation
+            && (plan.confirmation != ConfirmationPolicy::Destructive || self.destructive_confirmed)
+            && now_unix >= self.issued_at_unix
             && now_unix < self.expires_at_unix
             && binding_matches;
         if !valid || plan.verify_digest().is_err() {
@@ -258,5 +299,31 @@ mod tests {
         let principal = Principal::new(0, IdentityAttribution::Attributed("alice".to_string()), []);
         let error = authorize_mutation_request(&principal, &plan()).unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthorizationDenied);
+    }
+
+    #[test]
+    fn confirmation_is_not_valid_before_issuance() {
+        let plan = plan();
+        let mut token = ConfirmationToken::issue(&plan, "alice", 100, 50).unwrap();
+        let error = authorize_execution(&root_principal(), &plan, &mut token, 99).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
+        assert!(!token.used);
+    }
+
+    #[test]
+    fn destructive_confirmation_requires_an_explicit_opt_in() {
+        let mut destructive = plan();
+        destructive.risk = RiskClass::Irreversible;
+        destructive.confirmation = ConfirmationPolicy::Destructive;
+        destructive = destructive.bind().unwrap();
+
+        assert!(ConfirmationToken::issue(&destructive, "alice", 100, 50).is_err());
+        assert!(
+            ConfirmationToken::issue_destructive(&destructive, "alice", 100, 50, false).is_err()
+        );
+        let mut token =
+            ConfirmationToken::issue_destructive(&destructive, "alice", 100, 50, true).unwrap();
+        authorize_execution(&root_principal(), &destructive, &mut token, 110).unwrap();
+        assert!(token.destructive_confirmed);
     }
 }
