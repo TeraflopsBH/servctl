@@ -1,14 +1,24 @@
+pub mod authorization;
 pub mod backend;
 pub mod capability;
 pub mod config;
 pub mod context;
 pub mod engine;
 pub mod error;
+pub mod file_state;
 pub mod model;
+pub mod mutation;
 pub mod operation;
+pub mod outcome;
+pub mod plan;
 pub mod port;
 pub mod registry;
+pub mod state;
 
+pub use authorization::{
+    ConfirmationToken, IdentityAttribution, Principal, authorize_execution,
+    authorize_mutation_request,
+};
 pub use backend::{BackendDescriptor, BackendRegistry};
 pub use capability::Capability;
 pub use config::{
@@ -17,8 +27,25 @@ pub use config::{
 };
 pub use context::{ExecutionContext, LocalReadContext, ReadContext};
 pub use engine::ReadEngine;
-pub use error::{ApiError, Envelope, ErrorCode, ServctlError, redact_sensitive_values};
+pub use error::{
+    ApiError, Envelope, ErrorCode, ErrorRecord, ServctlError, redact_sensitive_values,
+};
+pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{DoctorCheck, DoctorReport, DoctorStatus, PackageStatus, SystemInfo};
+pub use mutation::{
+    ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
+    VerificationStatus,
+};
 pub use operation::{OperationDescriptor, ReadOperation, ReadOutput, RiskClass};
+pub use outcome::{OperationOutcome, OperationState, can_transition, legal_transitions};
+pub use plan::{
+    ConfirmationPolicy, CorrelationId, OperationId, OperationPlan, PLAN_SCHEMA_VERSION,
+    PlannedChange, PrivilegeLevel, RecoveryPolicy, StateFingerprint, VerificationPolicy,
+    canonical_json, digest_json, is_sha256,
+};
 pub use port::{PackageStatusReader, SystemInfoReader};
 pub use registry::{ModuleDescriptor, ModuleRegistry};
+pub use state::{
+    AuditEvent, NativeStatus, OperationRecord, OperationReport, OperationStore, RecoveryMaterial,
+    RecoveryResource, STATE_SCHEMA_VERSION, StepEvent,
+};

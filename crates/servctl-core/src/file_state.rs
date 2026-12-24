@@ -1,0 +1,1197 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::state::{
+    AuditEvent, NativeStatus, OperationRecord, OperationStore, RecoveryMaterial, RecoveryResource,
+    StepEvent,
+};
+use crate::{
+    ErrorCode, ErrorRecord, OperationId, OperationOutcome, OperationPlan, OperationState,
+    ServctlError, can_transition, is_sha256, redact_sensitive_values,
+};
+
+pub const FILE_STATE_SCHEMA_VERSION: u32 = 1;
+const MAX_STATE_FILE_SIZE: u64 = 16 * 1024 * 1024;
+const MAX_RECOVERY_FILE_SIZE: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct FileStatePaths {
+    pub operations_root: PathBuf,
+    pub quarantine_root: PathBuf,
+    pub audit_path: PathBuf,
+    pub lock_path: PathBuf,
+    require_root: bool,
+}
+
+impl Default for FileStatePaths {
+    fn default() -> Self {
+        Self {
+            operations_root: PathBuf::from("/var/lib/servctl/operations"),
+            quarantine_root: PathBuf::from("/var/lib/servctl/state/quarantine"),
+            audit_path: PathBuf::from("/var/log/servctl/audit.log"),
+            lock_path: PathBuf::from("/run/lock/servctl/mutation.lock"),
+            require_root: true,
+        }
+    }
+}
+
+impl FileStatePaths {
+    pub fn new(
+        operations_root: impl Into<PathBuf>,
+        quarantine_root: impl Into<PathBuf>,
+        audit_path: impl Into<PathBuf>,
+        lock_path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            operations_root: operations_root.into(),
+            quarantine_root: quarantine_root.into(),
+            audit_path: audit_path.into(),
+            lock_path: lock_path.into(),
+            require_root: true,
+        }
+    }
+}
+
+pub struct FileOperationStore {
+    paths: FileStatePaths,
+    lock_file: Option<File>,
+}
+
+impl FileOperationStore {
+    pub fn new(paths: FileStatePaths) -> Self {
+        Self {
+            paths,
+            lock_file: None,
+        }
+    }
+
+    pub fn paths(&self) -> &FileStatePaths {
+        &self.paths
+    }
+
+    fn validate_paths(&self) -> Result<(), ServctlError> {
+        for path in [
+            &self.paths.operations_root,
+            &self.paths.quarantine_root,
+            &self.paths.audit_path,
+            &self.paths.lock_path,
+        ] {
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+            {
+                return Err(ServctlError::new(
+                    ErrorCode::Unknown,
+                    "state paths must be absolute and contain no traversal components",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn operation_dir(&self, operation_id: &OperationId) -> PathBuf {
+        self.paths.operations_root.join(operation_id.as_str())
+    }
+
+    fn intent_path(&self, operation_id: &OperationId) -> PathBuf {
+        self.operation_dir(operation_id).join("intent.json")
+    }
+
+    fn journal_path(&self, operation_id: &OperationId) -> PathBuf {
+        self.operation_dir(operation_id).join("journal.json")
+    }
+
+    fn steps_path(&self, operation_id: &OperationId) -> PathBuf {
+        self.operation_dir(operation_id).join("steps.jsonl")
+    }
+
+    fn recovery_dir(&self, operation_id: &OperationId) -> PathBuf {
+        self.operation_dir(operation_id).join("recovery")
+    }
+
+    fn ensure_directory(&self, path: &Path) -> Result<(), ServctlError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && parent != path {
+                self.ensure_directory(parent)?;
+            }
+        }
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => self.check_directory(path, &metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+                    .create(path)
+                    .map_err(|error| state_io("unable to create secure state directory", error))?;
+                let metadata = fs::symlink_metadata(path)
+                    .map_err(|error| state_io("unable to inspect new state directory", error))?;
+                self.check_directory(path, &metadata)
+            }
+            Err(error) => Err(state_io("unable to inspect state directory", error)),
+        }
+    }
+
+    fn check_directory(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
+        if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("state path is not a real directory: {}", path.display()),
+            ));
+        }
+        if self.paths.require_root && metadata.uid() != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("state directory is not root-owned: {}", path.display()),
+            ));
+        }
+        if self.paths.require_root && metadata.permissions().mode() & 0o022 != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!(
+                    "state directory is group/other writable: {}",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_private_file(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("state path is not a regular file: {}", path.display()),
+            ));
+        }
+        if self.paths.require_root && metadata.uid() != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("state file is not root-owned: {}", path.display()),
+            ));
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("state file has unsafe permissions: {}", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_source_file(&self, path: &Path, metadata: &fs::Metadata) -> Result<(), ServctlError> {
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("recovery source is not a regular file: {}", path.display()),
+            ));
+        }
+        if self.paths.require_root && metadata.uid() != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                format!("recovery source is not root-owned: {}", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn open_read_state(&self, path: &Path) -> Result<File, ServctlError> {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| state_io("unable to inspect state file", error))?;
+        self.check_private_file(path, &metadata)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| state_io("unable to open state file", error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect opened state file", error))?;
+        self.check_private_file(path, &opened)?;
+        Ok(file)
+    }
+
+    fn open_append_state(&self, path: &Path) -> Result<File, ServctlError> {
+        if let Some(parent) = path.parent() {
+            self.ensure_directory(parent)?;
+        }
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => self.check_private_file(path, &metadata)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(state_io("unable to inspect append file", error)),
+        }
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| state_io("unable to open append file", error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect opened append file", error))?;
+        self.check_private_file(path, &opened)?;
+        Ok(file)
+    }
+
+    fn create_new_state(&self, path: &Path) -> Result<File, ServctlError> {
+        if let Some(parent) = path.parent() {
+            self.ensure_directory(parent)?;
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| state_io("unable to create state file", error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect new state file", error))?;
+        self.check_private_file(path, &opened)?;
+        Ok(file)
+    }
+
+    fn open_lock_file(&self) -> Result<File, ServctlError> {
+        if let Some(parent) = self.paths.lock_path.parent() {
+            self.ensure_directory(parent)?;
+        }
+        match fs::symlink_metadata(&self.paths.lock_path) {
+            Ok(metadata) => self.check_private_file(&self.paths.lock_path, &metadata)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(state_io("unable to inspect lock file", error)),
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&self.paths.lock_path)
+            .map_err(|error| state_io("unable to open mutation lock", error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect opened mutation lock", error))?;
+        self.check_private_file(&self.paths.lock_path, &opened)?;
+        Ok(file)
+    }
+
+    fn read_recovery_source(&self, resource: &RecoveryResource) -> Result<Vec<u8>, ServctlError> {
+        let path = Path::new(&resource.native_reference);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        {
+            return Err(ServctlError::invalid_input(
+                "recovery source must be an absolute path without traversal",
+            ));
+        }
+        if let Some(parent) = path.parent() {
+            self.ensure_directory(parent)?;
+        }
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| state_io("unable to inspect recovery source", error))?;
+        self.check_source_file(path, &metadata)?;
+        if metadata.len() > MAX_RECOVERY_FILE_SIZE {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "recovery source exceeds the safe size limit",
+            ));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| state_io("unable to open recovery source", error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect opened recovery source", error))?;
+        self.check_source_file(path, &opened)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_RECOVERY_FILE_SIZE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| state_io("unable to read recovery source", error))?;
+        if bytes.len() as u64 > MAX_RECOVERY_FILE_SIZE {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "recovery source exceeds the safe size limit",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn read_json<T: DeserializeOwned>(&self, path: &Path) -> Result<T, ServctlError> {
+        let file = self.open_read_state(path)?;
+        let length = file
+            .metadata()
+            .map_err(|error| state_io("unable to inspect state file length", error))?
+            .len();
+        if length > MAX_STATE_FILE_SIZE {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "state file exceeds the safe size limit",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_STATE_FILE_SIZE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| state_io("unable to read state file", error))?;
+        if bytes.len() as u64 > MAX_STATE_FILE_SIZE {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "state file exceeds the safe size limit",
+            ));
+        }
+        serde_json::from_slice(&bytes).map_err(|error| {
+            ServctlError::new(
+                ErrorCode::Unknown,
+                format!("corrupt state JSON in {}: {error}", path.display()),
+            )
+        })
+    }
+
+    fn read_json_if_exists<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+    ) -> Result<Option<T>, ServctlError> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => self.read_json(path).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(state_io("unable to inspect optional state file", error)),
+        }
+    }
+
+    fn write_temp(&self, path: &Path, bytes: &[u8]) -> Result<PathBuf, ServctlError> {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                ServctlError::new(ErrorCode::Unknown, "state path has no valid file name")
+            })?;
+        let temporary = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+        let result = (|| {
+            let mut file = self.create_new_state(&temporary)?;
+            file.write_all(bytes)
+                .map_err(|error| state_io("unable to write temporary state", error))?;
+            file.sync_all()
+                .map_err(|error| state_io("unable to fsync temporary state", error))?;
+            Ok(temporary.clone())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    fn write_new_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), ServctlError> {
+        let temporary = self.write_temp(path, bytes)?;
+        if let Err(error) = fs::hard_link(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(state_io("unable to publish new state file", error));
+        }
+        fs::remove_file(&temporary)
+            .map_err(|error| state_io("unable to remove temporary state", error))?;
+        if let Some(parent) = path.parent() {
+            self.fsync_directory(parent)?;
+        }
+        Ok(())
+    }
+
+    fn write_json_new<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), ServctlError> {
+        let bytes = serde_json::to_vec(value).map_err(|error| {
+            ServctlError::internal(format!("unable to serialize state JSON: {error}"))
+        })?;
+        self.write_new_bytes(path, &bytes)
+    }
+
+    fn write_json_atomic<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), ServctlError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => self.check_private_file(path, &metadata)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(state_io("unable to inspect atomic target", error)),
+        }
+        let bytes = serde_json::to_vec(value).map_err(|error| {
+            ServctlError::internal(format!("unable to serialize state JSON: {error}"))
+        })?;
+        let temporary = self.write_temp(path, &bytes)?;
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(state_io("unable to atomically replace state file", error));
+        }
+        if let Some(parent) = path.parent() {
+            self.fsync_directory(parent)?;
+        }
+        Ok(())
+    }
+
+    fn fsync_directory(&self, path: &Path) -> Result<(), ServctlError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| state_io("unable to open state directory for fsync", error))?;
+        file.sync_all()
+            .map_err(|error| state_io("unable to fsync state directory", error))
+    }
+
+    fn append_jsonl<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), ServctlError> {
+        let mut bytes = serde_json::to_vec(value).map_err(|error| {
+            ServctlError::internal(format!("unable to serialize JSONL record: {error}"))
+        })?;
+        bytes.push(b'\n');
+        let mut file = self.open_append_state(path)?;
+        file.write_all(&bytes)
+            .map_err(|error| state_io("unable to append JSONL record", error))?;
+        file.sync_all()
+            .map_err(|error| state_io("unable to fsync JSONL record", error))
+    }
+
+    fn read_journal(
+        &self,
+        operation_id: &OperationId,
+    ) -> Result<Option<JournalFile>, ServctlError> {
+        let journal = self.read_json_if_exists(&self.journal_path(operation_id))?;
+        if let Some(journal) = &journal {
+            self.validate_journal(journal, operation_id)?;
+        }
+        Ok(journal)
+    }
+
+    fn validate_journal(
+        &self,
+        journal: &JournalFile,
+        operation_id: &OperationId,
+    ) -> Result<(), ServctlError> {
+        if journal.schema_version != FILE_STATE_SCHEMA_VERSION
+            || journal.operation_id != *operation_id
+            || !is_sha256(&journal.plan_digest)
+            || journal.phase.outcome().is_some() != journal.outcome.is_some()
+            || journal
+                .phase
+                .outcome()
+                .is_some_and(|outcome| Some(outcome) != journal.outcome)
+        {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "journal schema, identity, digest, or outcome is inconsistent",
+            ));
+        }
+        Ok(())
+    }
+
+    fn transition_journal(
+        &self,
+        path: &Path,
+        mut journal: JournalFile,
+        target: OperationState,
+    ) -> Result<JournalFile, ServctlError> {
+        if journal.phase != target {
+            if !can_transition(journal.phase, target) {
+                if can_transition(journal.phase, OperationState::Reconciling)
+                    && can_transition(OperationState::Reconciling, target)
+                {
+                    journal.phase = OperationState::Reconciling;
+                    journal.outcome = None;
+                    journal.updated_at_unix = now_unix();
+                    self.write_json_atomic(path, &journal)?;
+                } else {
+                    return Err(ServctlError::new(
+                        ErrorCode::Unknown,
+                        format!(
+                            "illegal journal transition from {} to {}",
+                            journal.phase.as_str(),
+                            target.as_str()
+                        ),
+                    ));
+                }
+            }
+            journal.phase = target;
+            journal.outcome = target.outcome();
+            journal.updated_at_unix = now_unix();
+        }
+        self.write_json_atomic(path, &journal)?;
+        Ok(journal)
+    }
+
+    fn record_from_journal(journal: &JournalFile) -> OperationRecord {
+        OperationRecord {
+            operation_id: journal.operation_id.clone(),
+            plan_digest: journal.plan_digest.clone(),
+            phase: journal.phase,
+            outcome: journal.outcome,
+            original_error: journal.original_error.clone(),
+            recovery_error: journal.recovery_error.clone(),
+            quarantined: journal.quarantined,
+        }
+    }
+}
+
+impl OperationStore for FileOperationStore {
+    fn acquire_lock(&mut self) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        if self.lock_file.is_some() {
+            return Err(ServctlError::new(
+                ErrorCode::Busy,
+                "mutation lock is already held",
+            ));
+        }
+        let file = self.open_lock_file()?;
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                return Err(ServctlError::new(
+                    ErrorCode::Busy,
+                    "another servctl mutation holds the host lock",
+                ));
+            }
+            return Err(state_io("unable to acquire mutation lock", error));
+        }
+        self.lock_file = Some(file);
+        Ok(())
+    }
+
+    fn persist_intent(
+        &mut self,
+        plan: &OperationPlan,
+        recovery: &RecoveryMaterial,
+    ) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        recovery.validate()?;
+        if recovery.operation_id != plan.operation_id {
+            return Err(ServctlError::invalid_input(
+                "recovery material is bound to a different operation",
+            ));
+        }
+        if self
+            .read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?
+            .is_some()
+            || self.read_journal(&plan.operation_id)?.is_some()
+        {
+            return Err(ServctlError::new(
+                ErrorCode::Busy,
+                "operation ID already has durable state; reconciliation is required",
+            ));
+        }
+        let operation_dir = self.operation_dir(&plan.operation_id);
+        self.ensure_directory(&operation_dir)?;
+        let recovery_dir = self.recovery_dir(&plan.operation_id);
+        let material_dir = recovery_dir.join("material");
+        self.ensure_directory(&material_dir)?;
+        for (index, resource) in recovery.resources.iter().enumerate() {
+            let bytes = self.read_recovery_source(resource)?;
+            let actual_digest = sha256_hex(&bytes);
+            if actual_digest != resource.content_digest {
+                return Err(ServctlError::new(
+                    ErrorCode::Unknown,
+                    "recovery source digest does not match the approved material",
+                ));
+            }
+            self.write_new_bytes(&material_dir.join(format!("{index:04}.bin")), &bytes)?;
+        }
+        self.write_json_new(&recovery_dir.join("manifest.json"), recovery)?;
+        self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
+        let journal = JournalFile::new(plan, OperationState::IntentPersisted);
+        self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
+        Ok(())
+    }
+
+    fn record_step(
+        &mut self,
+        operation_id: &OperationId,
+        event: StepEvent,
+        native_operation: &str,
+        status: Option<NativeStatus>,
+        error: Option<ErrorRecord>,
+    ) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        if native_operation.trim().is_empty()
+            || !native_operation.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+            })
+        {
+            return Err(ServctlError::invalid_input(
+                "invalid native operation label",
+            ));
+        }
+        let intent: OperationPlan = self
+            .read_json_if_exists(&self.intent_path(operation_id))?
+            .ok_or_else(|| {
+                ServctlError::new(ErrorCode::Unknown, "step requires a durable intent")
+            })?;
+        intent.verify_digest()?;
+        if intent.operation_id != *operation_id {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "intent operation identity does not match the step",
+            ));
+        }
+        let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
+            ServctlError::new(ErrorCode::Unknown, "step requires a durable journal")
+        })?;
+        if journal.phase.is_terminal() {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "terminal operation cannot receive another step",
+            ));
+        }
+        let next_phase = match (event, native_operation) {
+            (StepEvent::StepStarted, "apply") => OperationState::Applying,
+            (StepEvent::StepFinished, "apply") => OperationState::Verifying,
+            (StepEvent::Recovery, "recover") => OperationState::Recovering,
+            (StepEvent::Reconcile, _) => OperationState::Reconciling,
+            _ => journal.phase,
+        };
+        if next_phase != journal.phase && !can_transition(journal.phase, next_phase) {
+            return Err(ServctlError::new(
+                ErrorCode::Unknown,
+                "step would create an illegal journal transition",
+            ));
+        }
+        let record = StepRecord {
+            schema_version: FILE_STATE_SCHEMA_VERSION,
+            operation_id: operation_id.clone(),
+            event,
+            native_operation: native_operation.to_string(),
+            status,
+            error: error.map(|mut error| {
+                error.message = redact_sensitive_values(&error.message);
+                error
+            }),
+            recorded_at_unix: now_unix(),
+        };
+        self.append_jsonl(&self.steps_path(operation_id), &record)?;
+        if next_phase != journal.phase {
+            journal.phase = next_phase;
+            journal.outcome = next_phase.outcome();
+            journal.updated_at_unix = now_unix();
+            self.write_json_atomic(&self.journal_path(operation_id), &journal)?;
+        }
+        Ok(())
+    }
+
+    fn record_audit(&mut self, event: AuditEvent) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        let event = AuditEvent {
+            actor: redact_sensitive_values(&event.actor),
+            operation_type: redact_sensitive_values(&event.operation_type),
+            authorization: redact_sensitive_values(&event.authorization),
+            error: event.error.map(|mut error| {
+                error.message = redact_sensitive_values(&error.message);
+                error
+            }),
+            ..event
+        };
+        let record = AuditRecord {
+            schema_version: FILE_STATE_SCHEMA_VERSION,
+            recorded_at_unix: now_unix(),
+            event,
+        };
+        self.append_jsonl(&self.paths.audit_path, &record)
+    }
+
+    fn finish(
+        &mut self,
+        plan: &OperationPlan,
+        outcome: OperationOutcome,
+        original_error: Option<ErrorRecord>,
+        recovery_error: Option<ErrorRecord>,
+    ) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        let operation_id = &plan.operation_id;
+        let path = self.journal_path(operation_id);
+        let target = state_for_outcome(outcome);
+        let existing = self.read_journal(operation_id)?;
+        let mut journal = match existing {
+            Some(journal) => {
+                if journal.phase.is_terminal() {
+                    return Err(ServctlError::new(
+                        ErrorCode::Unknown,
+                        "terminal operation history cannot be rewritten",
+                    ));
+                }
+                journal
+            }
+            None => {
+                if !matches!(
+                    outcome,
+                    OperationOutcome::Rejected
+                        | OperationOutcome::Cancelled
+                        | OperationOutcome::Failed
+                ) {
+                    return Err(ServctlError::new(
+                        ErrorCode::Unknown,
+                        "post-intent outcome requires an existing journal",
+                    ));
+                }
+                JournalFile::new(plan, target)
+            }
+        };
+        journal.original_error = original_error.map(|mut error| {
+            error.message = redact_sensitive_values(&error.message);
+            error
+        });
+        journal.recovery_error = recovery_error.map(|mut error| {
+            error.message = redact_sensitive_values(&error.message);
+            error
+        });
+        journal.quarantined |= matches!(
+            outcome,
+            OperationOutcome::PartiallyApplied
+                | OperationOutcome::RollbackFailed
+                | OperationOutcome::RecoveryRequired
+                | OperationOutcome::Interrupted
+                | OperationOutcome::Unknown
+        );
+        self.transition_journal(&path, journal, target)?;
+        Ok(())
+    }
+
+    fn release_lock(&mut self) -> Result<(), ServctlError> {
+        let Some(file) = self.lock_file.as_ref() else {
+            return Ok(());
+        };
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        if result != 0 {
+            return Err(state_io(
+                "unable to release mutation lock",
+                io::Error::last_os_error(),
+            ));
+        }
+        self.lock_file = None;
+        Ok(())
+    }
+
+    fn get(&mut self, operation_id: &OperationId) -> Result<Option<OperationRecord>, ServctlError> {
+        self.validate_paths()?;
+        Ok(self
+            .read_journal(operation_id)?
+            .as_ref()
+            .map(Self::record_from_journal))
+    }
+
+    fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError> {
+        self.validate_paths()?;
+        let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
+            ServctlError::new(ErrorCode::Unknown, "cannot reconcile a missing journal")
+        })?;
+        if journal.phase.is_terminal() {
+            return Ok(Self::record_from_journal(&journal));
+        }
+        let intent = self.read_json_if_exists::<OperationPlan>(&self.intent_path(operation_id))?;
+        if let Some(intent) = &intent {
+            intent.verify_digest()?;
+            if intent.operation_id != *operation_id {
+                return Err(ServctlError::new(
+                    ErrorCode::Unknown,
+                    "intent operation identity does not match reconciliation",
+                ));
+            }
+        }
+        let has_intent = intent.is_some();
+        if has_intent && !journal.phase.is_terminal() {
+            journal.recovery_error = journal.recovery_error.or_else(|| {
+                Some(
+                    ServctlError::new(
+                        ErrorCode::RecoveryRequired,
+                        "startup reconciliation requires native readback; no write was replayed",
+                    )
+                    .record(),
+                )
+            });
+            journal.quarantined = true;
+            journal = self.transition_journal(
+                &self.journal_path(operation_id),
+                journal,
+                OperationState::RecoveryRequired,
+            )?;
+        }
+        Ok(Self::record_from_journal(&journal))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JournalFile {
+    schema_version: u32,
+    operation_id: OperationId,
+    phase: OperationState,
+    outcome: Option<OperationOutcome>,
+    original_error: Option<ErrorRecord>,
+    recovery_error: Option<ErrorRecord>,
+    quarantined: bool,
+    plan_digest: String,
+    updated_at_unix: u64,
+}
+
+impl JournalFile {
+    fn new(plan: &OperationPlan, phase: OperationState) -> Self {
+        Self {
+            schema_version: FILE_STATE_SCHEMA_VERSION,
+            operation_id: plan.operation_id.clone(),
+            phase,
+            outcome: phase.outcome(),
+            original_error: None,
+            recovery_error: None,
+            quarantined: false,
+            plan_digest: plan.plan_digest.clone(),
+            updated_at_unix: now_unix(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StepRecord {
+    schema_version: u32,
+    operation_id: OperationId,
+    event: StepEvent,
+    native_operation: String,
+    status: Option<NativeStatus>,
+    error: Option<ErrorRecord>,
+    recorded_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AuditRecord {
+    schema_version: u32,
+    recorded_at_unix: u64,
+    event: AuditEvent,
+}
+
+fn state_for_outcome(outcome: OperationOutcome) -> OperationState {
+    match outcome {
+        OperationOutcome::Succeeded => OperationState::Succeeded,
+        OperationOutcome::NoChange => OperationState::NoChange,
+        OperationOutcome::Failed => OperationState::Failed,
+        OperationOutcome::PartiallyApplied => OperationState::PartiallyApplied,
+        OperationOutcome::RolledBack => OperationState::RolledBack,
+        OperationOutcome::RollbackFailed => OperationState::RollbackFailed,
+        OperationOutcome::RecoveryRequired => OperationState::RecoveryRequired,
+        OperationOutcome::Interrupted => OperationState::Interrupted,
+        OperationOutcome::Rejected => OperationState::Rejected,
+        OperationOutcome::Cancelled => OperationState::Cancelled,
+        OperationOutcome::Unknown => OperationState::Unknown,
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn state_io(context: &str, error: io::Error) -> ServctlError {
+    ServctlError::new(ErrorCode::Unknown, format!("{context}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{
+        OperationId, PlannedChange, PrivilegeLevel, RecoveryPolicy, VerificationPolicy,
+    };
+    use crate::{Capability, ConfirmationPolicy, CorrelationId, RiskClass};
+
+    struct TestDir {
+        path: PathBuf,
+    }
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("servctl-file-state-test-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self { path }
+        }
+
+        fn paths(&self) -> FileStatePaths {
+            FileStatePaths {
+                operations_root: self.path.join("operations"),
+                quarantine_root: self.path.join("quarantine"),
+                audit_path: self.path.join("audit.log"),
+                lock_path: self.path.join("mutation.lock"),
+                require_root: false,
+            }
+        }
+
+        fn source(&self, contents: &[u8]) -> PathBuf {
+            let path = self.path.join("source.hostname");
+            fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn plan(source_digest: &str) -> OperationPlan {
+        OperationPlan {
+            schema_version: 1,
+            operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            changes: vec![PlannedChange {
+                resource_key: "hostname".to_string(),
+                action: "set".to_string(),
+                before_digest: source_digest.to_string(),
+                after_digest: "c".repeat(64),
+                summary: "set hostname".to_string(),
+            }],
+            resource_keys: vec!["hostname".to_string()],
+            preconditions: vec![crate::StateFingerprint {
+                resource_key: "hostname".to_string(),
+                digest: source_digest.to_string(),
+            }],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Reversible,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Standard,
+            summary: "set hostname".to_string(),
+            plan_digest: String::new(),
+        }
+        .bind()
+        .unwrap()
+    }
+
+    fn recovery(plan: &OperationPlan, source: &Path, digest: &str) -> RecoveryMaterial {
+        RecoveryMaterial::new(
+            plan.operation_id.clone(),
+            vec![RecoveryResource {
+                resource_key: "hostname".to_string(),
+                native_reference: source.to_string_lossy().into_owned(),
+                content_digest: digest.to_string(),
+            }],
+        )
+        .unwrap()
+    }
+
+    fn audit_event(plan: &OperationPlan) -> AuditEvent {
+        AuditEvent {
+            operation_id: plan.operation_id.clone(),
+            correlation_id: CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            actor: "alice password=hunter2".to_string(),
+            operation_type: plan.operation_type.clone(),
+            authorization: "granted".to_string(),
+            outcome: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn persists_verified_intent_and_finalizes_legal_recovery_transition() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.acquire_lock().unwrap();
+        store.persist_intent(&plan, &material).unwrap();
+        assert!(store.intent_path(&plan.operation_id).is_file());
+        assert!(
+            store
+                .recovery_dir(&plan.operation_id)
+                .join("manifest.json")
+                .is_file()
+        );
+        assert!(
+            store
+                .recovery_dir(&plan.operation_id)
+                .join("material/0000.bin")
+                .is_file()
+        );
+        store.record_audit(audit_event(&plan)).unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepStarted,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepFinished,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .finish(
+                &plan,
+                OperationOutcome::RecoveryRequired,
+                Some(ServctlError::execution("original failure").record()),
+                None,
+            )
+            .unwrap();
+        let journal = store.read_journal(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(journal.phase, OperationState::RecoveryRequired);
+        assert_eq!(journal.outcome, Some(OperationOutcome::RecoveryRequired));
+        assert!(journal.quarantined);
+        assert!(store.steps_path(&plan.operation_id).is_file());
+        store.release_lock().unwrap();
+    }
+
+    #[test]
+    fn lock_is_exclusive_between_store_handles() {
+        let directory = TestDir::new();
+        let paths = directory.paths();
+        let mut first = FileOperationStore::new(paths.clone());
+        let mut second = FileOperationStore::new(paths);
+        first.acquire_lock().unwrap();
+        let error = second.acquire_lock().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        first.release_lock().unwrap();
+        second.acquire_lock().unwrap();
+        second.release_lock().unwrap();
+    }
+
+    #[test]
+    fn symlink_intent_is_refused_without_overwriting_target() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        let operation_dir = store.operation_dir(&plan.operation_id);
+        fs::create_dir_all(&operation_dir).unwrap();
+        let outside = directory.path.join("outside.json");
+        fs::write(&outside, b"{\"safe\":true}").unwrap();
+        std::os::unix::fs::symlink(&outside, store.intent_path(&plan.operation_id)).unwrap();
+        let error = store.persist_intent(&plan, &material).unwrap_err();
+        assert!(error.code == ErrorCode::Unknown || error.code == ErrorCode::Busy);
+        assert_eq!(fs::read(&outside).unwrap(), b"{\"safe\":true}");
+    }
+
+    #[test]
+    fn corrupt_journal_fails_closed() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_intent(&plan, &material).unwrap();
+        let path = store.journal_path(&plan.operation_id);
+        fs::write(&path, b"not json").unwrap();
+        let error = store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepStarted,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unknown);
+        assert_eq!(fs::read(&path).unwrap(), b"not json");
+    }
+
+    #[test]
+    fn recovery_digest_mismatch_blocks_intent() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &"0".repeat(64));
+        let mut store = FileOperationStore::new(directory.paths());
+        let error = store.persist_intent(&plan, &material).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unknown);
+        assert!(!store.intent_path(&plan.operation_id).exists());
+    }
+
+    #[test]
+    fn pre_intent_rejection_can_be_journaled() {
+        let directory = TestDir::new();
+        let plan = plan(&"b".repeat(64));
+        let mut store = FileOperationStore::new(directory.paths());
+        store
+            .finish(
+                &plan,
+                OperationOutcome::Rejected,
+                Some(ServctlError::new(ErrorCode::StalePlan, "stale").record()),
+                None,
+            )
+            .unwrap();
+        let journal = store.read_journal(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(journal.phase, OperationState::Rejected);
+        assert!(!store.intent_path(&plan.operation_id).exists());
+    }
+
+    #[test]
+    fn reconciliation_marks_unresolved_state_without_replaying() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_intent(&plan, &material).unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepStarted,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepFinished,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap();
+        let before = fs::read(store.steps_path(&plan.operation_id)).unwrap();
+        let record = store.reconcile(&plan.operation_id).unwrap();
+        assert_eq!(record.phase, OperationState::RecoveryRequired);
+        assert!(record.quarantined);
+        assert_eq!(
+            fs::read(store.steps_path(&plan.operation_id)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn audit_records_redact_sensitive_assignments() {
+        let directory = TestDir::new();
+        let plan = plan(&"b".repeat(64));
+        let mut store = FileOperationStore::new(directory.paths());
+        store.record_audit(audit_event(&plan)).unwrap();
+        let audit = fs::read_to_string(&store.paths.audit_path).unwrap();
+        assert!(!audit.contains("hunter2"));
+        assert!(audit.contains("<redacted>"));
+    }
+}

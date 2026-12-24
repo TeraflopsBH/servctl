@@ -1,0 +1,362 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::{Capability, ErrorCode, RiskClass, ServctlError, redact_sensitive_values};
+
+pub const PLAN_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OperationId(String);
+
+impl OperationId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4().to_string())
+    }
+
+    pub fn parse(value: impl Into<String>) -> Result<Self, ServctlError> {
+        let value = value.into();
+        let parsed = Uuid::parse_str(&value)
+            .map_err(|_| ServctlError::invalid_input("operation ID must be a canonical UUID"))?;
+        if parsed.to_string() != value {
+            return Err(ServctlError::invalid_input(
+                "operation ID must be a canonical UUID",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for OperationId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CorrelationId(String);
+
+impl CorrelationId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4().to_string())
+    }
+
+    pub fn parse(value: impl Into<String>) -> Result<Self, ServctlError> {
+        let value = value.into();
+        let parsed = Uuid::parse_str(&value)
+            .map_err(|_| ServctlError::invalid_input("correlation ID must be a canonical UUID"))?;
+        if parsed.to_string() != value {
+            return Err(ServctlError::invalid_input(
+                "correlation ID must be a canonical UUID",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for CorrelationId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivilegeLevel {
+    Unprivileged,
+    RootOrSudo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationPolicy {
+    NativeReadback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryPolicy {
+    RestorePreviousState,
+    NativeRepair,
+    ManualIntervention,
+    NotReversible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationPolicy {
+    Standard,
+    Destructive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedChange {
+    pub resource_key: String,
+    pub action: String,
+    pub before_digest: String,
+    pub after_digest: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateFingerprint {
+    pub resource_key: String,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationPlan {
+    pub schema_version: u32,
+    pub operation_id: OperationId,
+    pub operation_type: String,
+    pub request_digest: String,
+    pub changes: Vec<PlannedChange>,
+    pub resource_keys: Vec<String>,
+    pub preconditions: Vec<StateFingerprint>,
+    pub capabilities: Vec<Capability>,
+    pub required_privileges: PrivilegeLevel,
+    pub risk: RiskClass,
+    pub verification: VerificationPolicy,
+    pub recovery: RecoveryPolicy,
+    pub confirmation: ConfirmationPolicy,
+    pub summary: String,
+    pub plan_digest: String,
+}
+
+impl OperationPlan {
+    pub fn validate_shape(&self) -> Result<(), ServctlError> {
+        if self.schema_version != PLAN_SCHEMA_VERSION {
+            return Err(ServctlError::invalid_input(format!(
+                "unsupported plan schema version {}; expected {}",
+                self.schema_version, PLAN_SCHEMA_VERSION
+            )));
+        }
+        if self.operation_type.trim().is_empty() {
+            return Err(ServctlError::invalid_input("plan operation type is empty"));
+        }
+        if !is_sha256(&self.request_digest) {
+            return Err(ServctlError::invalid_input(
+                "plan request digest must be lowercase SHA-256",
+            ));
+        }
+        if self.resource_keys.is_empty()
+            || self
+                .resource_keys
+                .iter()
+                .any(|resource| resource.trim().is_empty())
+        {
+            return Err(ServctlError::invalid_input(
+                "plan must declare non-empty resource keys",
+            ));
+        }
+        if self.preconditions.is_empty()
+            || self.preconditions.iter().any(|precondition| {
+                precondition.resource_key.trim().is_empty() || !is_sha256(&precondition.digest)
+            })
+        {
+            return Err(ServctlError::invalid_input(
+                "plan must declare valid state preconditions",
+            ));
+        }
+        if self.capabilities.is_empty() {
+            return Err(ServctlError::invalid_input(
+                "plan must declare required capabilities",
+            ));
+        }
+        if self.changes.iter().any(|change| {
+            change.resource_key.trim().is_empty()
+                || change.action.trim().is_empty()
+                || !is_sha256(&change.before_digest)
+                || !is_sha256(&change.after_digest)
+        }) {
+            return Err(ServctlError::invalid_input(
+                "plan contains an invalid structured change",
+            ));
+        }
+        match self.risk {
+            RiskClass::ReadOnly if self.required_privileges != PrivilegeLevel::Unprivileged => {
+                return Err(ServctlError::invalid_input(
+                    "read-only plans cannot require privileged execution",
+                ));
+            }
+            risk if risk != RiskClass::ReadOnly
+                && self.required_privileges != PrivilegeLevel::RootOrSudo =>
+            {
+                return Err(ServctlError::invalid_input(
+                    "mutation plans must require root or sudo execution",
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn validate_mutation(&self) -> Result<(), ServctlError> {
+        self.validate_shape()?;
+        if self.risk == RiskClass::ReadOnly {
+            return Err(ServctlError::invalid_input(
+                "a mutation plan cannot be read-only",
+            ));
+        }
+        if self.changes.is_empty() {
+            return Err(ServctlError::invalid_input(
+                "mutation plan must contain at least one change",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn bind(mut self) -> Result<Self, ServctlError> {
+        self.validate_mutation()?;
+        self.summary = redact_sensitive_values(&self.summary);
+        for change in &mut self.changes {
+            change.summary = redact_sensitive_values(&change.summary);
+        }
+        self.plan_digest = self.digest()?;
+        Ok(self)
+    }
+
+    pub fn digest(&self) -> Result<String, ServctlError> {
+        let mut value = serde_json::to_value(self).map_err(|error| {
+            ServctlError::internal(format!("unable to serialize operation plan: {error}"))
+        })?;
+        if let Some(object) = value.as_object_mut() {
+            object.remove("plan_digest");
+            object.remove("summary");
+            if let Some(changes) = object.get_mut("changes").and_then(Value::as_array_mut) {
+                for change in changes {
+                    if let Some(change) = change.as_object_mut() {
+                        change.remove("summary");
+                    }
+                }
+            }
+        }
+        digest_json(&value)
+    }
+
+    pub fn verify_digest(&self) -> Result<(), ServctlError> {
+        if !is_sha256(&self.plan_digest) || self.plan_digest != self.digest()? {
+            return Err(ServctlError::new(
+                ErrorCode::StalePlan,
+                "plan digest does not match the normalized plan",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn is_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+}
+
+pub fn canonical_json(value: &Value) -> Result<String, ServctlError> {
+    serde_json::to_string(&canonicalize(value))
+        .map_err(|error| ServctlError::internal(format!("unable to canonicalize JSON: {error}")))
+}
+
+pub fn digest_json(value: &Value) -> Result<String, ServctlError> {
+    let canonical = canonical_json(value)?;
+    Ok(format!("{:x}", Sha256::digest(canonical.as_bytes())))
+}
+
+fn canonicalize(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut entries: Vec<_> = object.iter().collect();
+            entries.sort_by_key(|(left, _)| left.to_string());
+            let mut sorted = serde_json::Map::new();
+            for (key, value) in entries {
+                sorted.insert(key.clone(), canonicalize(value));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(values) => Value::Array(values.iter().map(canonicalize).collect()),
+        _ => value.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_plan() -> OperationPlan {
+        OperationPlan {
+            schema_version: PLAN_SCHEMA_VERSION,
+            operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            changes: vec![PlannedChange {
+                resource_key: "hostname".to_string(),
+                action: "set".to_string(),
+                before_digest: "b".repeat(64),
+                after_digest: "c".repeat(64),
+                summary: "set hostname".to_string(),
+            }],
+            resource_keys: vec!["hostname".to_string()],
+            preconditions: vec![StateFingerprint {
+                resource_key: "hostname".to_string(),
+                digest: "b".repeat(64),
+            }],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Reversible,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Standard,
+            summary: "set hostname".to_string(),
+            plan_digest: String::new(),
+        }
+    }
+
+    #[test]
+    fn canonical_json_sorts_object_keys() {
+        let value = serde_json::json!({"b": 1, "a": {"d": 2, "c": 3}});
+        assert_eq!(
+            canonical_json(&value).unwrap(),
+            r#"{"a":{"c":3,"d":2},"b":1}"#
+        );
+    }
+
+    #[test]
+    fn bound_plan_digest_covers_changes_but_not_summaries() {
+        let plan = sample_plan().bind().unwrap();
+        assert!(is_sha256(&plan.plan_digest));
+        plan.verify_digest().unwrap();
+
+        let mut changed_summary = plan.clone();
+        changed_summary.summary = "different human text".to_string();
+        changed_summary.verify_digest().unwrap();
+
+        let mut changed_state = plan;
+        changed_state.changes[0].after_digest = "d".repeat(64);
+        assert_eq!(
+            changed_state.verify_digest().unwrap_err().code,
+            ErrorCode::StalePlan
+        );
+    }
+
+    #[test]
+    fn mutation_plan_requires_changes_and_privileges() {
+        let mut plan = sample_plan();
+        plan.changes.clear();
+        assert!(plan.validate_mutation().is_err());
+
+        let mut plan = sample_plan();
+        plan.required_privileges = PrivilegeLevel::Unprivileged;
+        assert!(plan.validate_mutation().is_err());
+    }
+}

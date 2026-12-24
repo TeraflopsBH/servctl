@@ -1,7 +1,7 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     InvalidInput,
@@ -46,6 +46,24 @@ impl ErrorCode {
             Self::Internal => 1,
         }
     }
+
+    pub const fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::StalePlan
+                | Self::Busy
+                | Self::ExecutionFailed
+                | Self::Interrupted
+                | Self::Unknown
+        )
+    }
+
+    pub const fn recovery_required(self) -> bool {
+        matches!(
+            self,
+            Self::RecoveryRequired | Self::Interrupted | Self::Unknown
+        )
+    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -89,12 +107,29 @@ impl ServctlError {
             message: self.message.clone(),
         }
     }
+
+    pub fn record(&self) -> ErrorRecord {
+        ErrorRecord {
+            code: self.code,
+            message: self.message.clone(),
+            retryable: self.code.retryable(),
+            recovery_required: self.code.recovery_required(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorRecord {
+    pub code: ErrorCode,
+    pub message: String,
+    pub retryable: bool,
+    pub recovery_required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

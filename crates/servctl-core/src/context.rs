@@ -61,15 +61,44 @@ impl ReadContext for LocalReadContext<'_> {
     }
 }
 
-mod sealed {
-    pub trait Sealed {}
+#[derive(Debug, Clone)]
+pub struct ExecutionContext {
+    principal: crate::Principal,
+    plan_digest: String,
+    capabilities: BTreeSet<Capability>,
 }
 
-/// Execution contexts are sealed so only the core engine can implement them.
-/// Mutation ports are deliberately absent from the read-only bootstrap.
-pub trait ExecutionContext: sealed::Sealed {
-    fn require(&self, capability: Capability) -> Result<(), ServctlError>;
-    fn plan_digest(&self) -> &str;
+impl ExecutionContext {
+    pub(crate) fn new(
+        principal: crate::Principal,
+        plan_digest: String,
+        capabilities: BTreeSet<Capability>,
+    ) -> Self {
+        Self {
+            principal,
+            plan_digest,
+            capabilities,
+        }
+    }
+
+    pub fn require(&self, capability: Capability) -> Result<(), ServctlError> {
+        if self.capabilities.contains(&capability) {
+            Ok(())
+        } else {
+            Err(ServctlError::new(
+                crate::ErrorCode::Authorization,
+                format!("capability required: {}", capability.as_str()),
+            ))
+        }
+    }
+
+    pub fn plan_digest(&self) -> &str {
+        &self.plan_digest
+    }
+
+    pub fn principal(&self) -> &crate::Principal {
+        &self.principal
+    }
 }
 
 #[cfg(test)]
