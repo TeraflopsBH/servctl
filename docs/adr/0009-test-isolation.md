@@ -7,7 +7,7 @@
 
 ## Context
 
-The blueprint and plan require disposable Debian VM isolation, restricted fixtures, fault injection, and release gates. A provider-neutral manifest validator, run harness, and safety tests now exist, but no provider-specific VM/CI execution adapter or Debian evidence exists yet. Local tests are not release evidence. This ADR defines the required policy; it does not select a CI provider or declare a platform supported.
+The blueprint and plan require disposable Debian VM isolation, restricted fixtures, fault injection, and release gates. A provider-neutral manifest validator, run harness, and safety tests exist, but no generic provider-specific VM/CI execution adapter is integrated. A one-off QEMU/KVM Debian lifecycle run is recorded in the bootstrap status; it is development evidence for one configuration, not complete release evidence. Local tests are not release evidence. This ADR defines the required policy; it does not select a CI provider or declare a platform supported.
 
 ## Decision
 
@@ -71,7 +71,7 @@ No module is declared supported until its VM acceptance tests pass for the named
 
 ## Consequences
 
-The provider-neutral manifest validator, run harness, example manifest, fake-adapter safety tests, and deterministic fake-backend fault-injection tests are implemented. Actual provider-specific VM/CI execution, snapshot orchestration, independent control-channel integration, native fault injection, and the complete VM fault-injection harness remain later implementation work. ADR-0007 packaging/trust deferral remains explicit; ADR-0008 was superseded by the owner-approved MIT decision. No privileged or mutating test is run by this documentation revision.
+The provider-neutral manifest validator, run harness, example manifest, fake-adapter safety tests, and deterministic fake-backend fault-injection tests are implemented. A one-off QEMU/KVM Debian package lifecycle run is recorded in the bootstrap status. Generic provider-specific VM/CI execution, reusable snapshot orchestration, independent control-channel integration, native fault injection, and the complete VM fault-injection harness remain later implementation work. ADR-0007 packaging/trust deferral remains explicit; ADR-0008 was superseded by the owner-approved MIT decision. No privileged or mutating test is run by this documentation revision.
 
 ## Verification
 

@@ -64,8 +64,27 @@ created only inside the disposable container and are not committed.
 
 Results are written as `target/lifecycle-evidence/results-<run-id>.json`.
 These are **container-only development results**, not ADR-0009 VM evidence or
-release acceptance. Native systemd/service behavior and the complete VM
-installation/lifecycle matrix remain required in a disposable Debian VM.
+release acceptance.
+
+## Disposable VM lifecycle tests
+
+`packaging/lifecycle_test.py` also provides an explicit `--environment vm` mode.
+It requires `SERVCTL_ALLOW_VM_LIFECYCLE=1` and the expected `--vm-name`,
+`--vm-uuid`, and `--virtualization`; it refuses containers and verifies the
+hostname, DMI UUID, and virtualization before any package mutation. VM results
+set `vm_evidence: true` and `container_only: false` only after that preflight
+succeeds. A trusted host runner must still provide the disposable-VM snapshot,
+isolated-network, independent-control-channel, identity, and external-timeout
+checks required by ADR-0009; the generic provider adapter is not implemented by
+this script.
+
+A QEMU/KVM Debian 13.8 amd64 run passed all 13 steps with the clean snapshot
+`clean-pre-lifecycle`. Its manifest and observed evidence are retained under
+`target/vm-evidence/qemu-debian-13/runs/fd726061-8738-4fe6-bcd2-dd1514afab18/`.
+The final test boot used QEMU user networking with `restrict=on` and SSH bound
+to `127.0.0.1:2222`; outbound connectivity was verified blocked. This is one
+configuration's development evidence, not full VM/release acceptance. Broader
+native service, fault-injection, recovery, and provider-adapter work remains open.
 
 ## Verification boundary
 
@@ -73,9 +92,9 @@ installation/lifecycle matrix remain required in a disposable Debian VM.
 amd64 container build has produced an unsigned package and passed payload and
 extracted-binary read-only smoke checks. The container lifecycle matrix has also
 passed; see `docs/development/bootstrap-status.md` for exact evidence and
-non-fatal build warnings. Debian VM installation, lifecycle, signature, and
-acceptance tests remain required under ADR-0009. The current development host is
-not a supported Debian mutation target.
+non-fatal build warnings. A QEMU/KVM Debian 13.8 VM lifecycle matrix has also
+passed, but broader VM acceptance and release gates remain required under
+ADR-0009. The current development host is not a supported Debian mutation target.
 
 Run the packaging contract tests and the complete local checks with:
 
