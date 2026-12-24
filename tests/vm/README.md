@@ -1,6 +1,8 @@
 # Disposable VM test foundation
 
-This directory contains a provider-neutral manifest validator and safety tests. It does **not** start a VM, execute a test command, select a hypervisor, or select a CI provider.
+This directory contains a provider-neutral manifest validator and a fail-closed VM
+run harness with fake-adapter safety tests. It does **not** start a VM, execute a
+test command, select a hypervisor, or select a CI provider.
 
 ## Commands
 
@@ -10,11 +12,18 @@ make vm-test
 make vm-validate MANIFEST=tests/vm/example-manifest.json
 ```
 
-`make check` runs the Rust formatting, Clippy, locked test/build checks and the Python manifest tests. It uses `$(HOME)/.cargo/bin/cargo` by default; override with `make CARGO=/path/to/cargo check` if needed. `make vm-validate` validates a manifest and exits with status 2 if any required safety property is missing or invalid.
+`make check` runs the Rust formatting, Clippy, locked test/build checks and the
+Python VM tests. It uses `$(HOME)/.cargo/bin/cargo` by default; override with
+`make CARGO=/path/to/cargo check` if needed. `make vm-validate` validates a
+manifest and exits with status 2 if any required safety property is missing or
+invalid. `make vm-test` discovers both manifest and runner tests.
 
 ## Manifest safety contract
 
-A valid manifest records a canonical VM/run UUID, hypervisor, clean snapshot, Debian release/architecture, backend, clean source revision, test case, expected result, UTC creation time, positive external timeout, and relative evidence paths. It must explicitly declare:
+A valid manifest records a canonical VM/run UUID, hypervisor, clean snapshot,
+Debian release/architecture, backend, clean source revision, test case, expected
+result, UTC creation time, positive external timeout, and relative evidence paths.
+It must explicitly declare:
 
 - `disposable: true`
 - `physical_disks: false`
@@ -25,6 +34,39 @@ A valid manifest records a canonical VM/run UUID, hypervisor, clean snapshot, De
 - `production_endpoints: false`
 - `dirty: false`
 
-The validator rejects absolute/traversing evidence paths, missing target verification, unsafe flags, invalid timestamps/revisions, and missing timeouts. A dirty-source run requires a separately reviewed process; this validator does not provide an override.
+The validator rejects absolute/traversing evidence paths, missing target
+verification, unsafe flags, invalid timestamps/revisions, and missing timeouts. A
+dirty-source run requires a separately reviewed process; this validator does not
+provide an override.
 
-The actual disposable VM runner, snapshot orchestration, independent control channel, CI provider, and native VM evidence remain later implementation work under ADR-0009. No destructive or privileged test is run by these tools.
+## Runner harness and adapter boundary
+
+`vm_runner.py` provides `VmRunner.run(manifest_path, adapter)`. The caller must
+supply a trusted, picklable `VmAdapter` implementing:
+
+```text
+verify_target(manifest) -> dict
+run_test(manifest, timeout_seconds, evidence_dir: Path) -> dict
+```
+
+Before `run_test` is called, the runner validates the manifest and requires the
+adapter to confirm the exact VM name/UUID, snapshot, source revision, Debian
+release, and architecture, plus a clean disposable target with no physical disks,
+isolated networking, an independent control channel, and verified identity. Any
+mismatch refuses the run before adapter execution.
+
+The adapter runs in a separate spawned process and session. The runner enforces
+the manifest's external timeout, terminates the adapter process group with
+SIGTERM followed by SIGKILL, and records a timeout as an uncertain/timeout
+outcome—never as clean success. Adapter output is size-bounded, evidence paths
+must be unique safe relative files below `evidence_dir`, and `result.json` is
+created with exclusive no-follow semantics and mode `0600`; existing evidence is
+refused during preflight, before target verification or adapter execution, and is
+never overwritten. Recorded target metadata is restricted to known identity and
+safety fields.
+
+The command-line entry point intentionally has no adapter configuration and
+refuses execution with status 2. The tests use only picklable fake adapters; no
+real hypervisor, VM, snapshot, network, or host mutation is configured. A
+provider-specific adapter, snapshot orchestration, independent control channel,
+and real disposable Debian VM acceptance tests remain later work under ADR-0009.

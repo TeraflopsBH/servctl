@@ -2,6 +2,12 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — Provider-neutral VM harness prepared
+
+Added `tests/vm/vm_runner.py` and `tests/vm/test_vm_runner.py`, and updated the VM harness documentation and bootstrap status. The harness validates target identity and safety properties before adapter execution, isolates adapters in spawned process sessions, enforces an external process-group timeout, bounds results, validates evidence paths, and refuses to overwrite evidence. Fake-adapter tests cover success, identity refusal, timeout, failure, and unsafe evidence handling. The CLI still refuses execution because no real adapter is configured; no VM, hypervisor, network, or host mutation was run.
+
+The latest `make check` passed formatting, Clippy with warnings denied, **90 Rust tests**, the locked release build, and **15 Python VM tests** (6 manifest and 9 runner tests). Provider-specific adapters, snapshot orchestration, independent control-channel integration, and real disposable Debian VM acceptance tests remain open ADR-0009 gates.
+
 ## 2026-12-24 — Owner decisions recorded and documentation updated
 
 Owner-approved decisions recorded on 2026-12-24. Documentation and LICENSE files only; no source code changes.
