@@ -4,6 +4,10 @@
 - Branch: `feat/bootstrap`
 - Scope: M0 documentation and the M1 read-only foundation only
 
+## M0 contract review
+
+- [M0 contract review](m0-review.md) completed on 2026-12-24: **gate not passed**. The review identifies owner approvals and contract revisions required before M2 mutation work; it grants no approval.
+
 ## Completed in this slice
 
 - [x] BOOT-01: organize the v0.2 specifications and retain v0.1/review documents as history.
@@ -16,7 +20,7 @@
 
 - [ ] BOOT-02: license remains deferred by the owner (ADR-0008). Do not add license metadata or a LICENSE file until decided.
 - [ ] BOOT-02: Debian 13 stable Rust with amd64/arm64 development targets was selected. Release MSRV and per-operation support still require review and VM evidence (ADR-0002).
-- [ ] ADR-0003 through ADR-0006 require M0 review before any privileged mutation implementation.
+- [ ] ADR-0003 through ADR-0006 were reviewed but remain proposed; owner acceptance is required before any privileged mutation implementation (see [M0 review](m0-review.md)).
 - [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and disposable Debian VM runner are not implemented.
 - [ ] BOOT-07: CI provider, package lifecycle tests, and VM smoke tests remain pending. Local Rust checks are not release evidence.
 
