@@ -472,6 +472,10 @@ fn verification_covers_plan(plan: &OperationPlan, verification: &Verification) -
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use sha2::{Digest, Sha256};
 
     use super::*;
     use crate::plan::{
@@ -479,8 +483,8 @@ mod tests {
     };
     use crate::state::{OperationRecord, RecoveryResource};
     use crate::{
-        Capability, Config, OperationState, PackageStatus, PackageStatusReader, RiskClass,
-        SystemInfo, SystemInfoReader,
+        Capability, Config, FileOperationStore, FileStatePaths, OperationState, PackageStatus,
+        PackageStatusReader, RiskClass, SystemInfo, SystemInfoReader,
     };
 
     struct FakeSystem;
@@ -551,6 +555,7 @@ mod tests {
         apply_result: Option<Result<ApplyOutcome, ServctlError>>,
         verify_results: VecDeque<Result<Verification, ServctlError>>,
         recover_result: Option<Result<RecoveryOutcome, ServctlError>>,
+        recovery_source: Option<PathBuf>,
         calls: Vec<String>,
     }
 
@@ -570,12 +575,16 @@ mod tests {
             _context: &dyn ReadContext,
         ) -> Result<RecoveryMaterial, ServctlError> {
             self.calls.push("recovery_material".to_string());
+            let recovery_source = self.recovery_source.clone();
             let resources = plan
                 .preconditions
                 .iter()
                 .map(|fingerprint| RecoveryResource {
                     resource_key: fingerprint.resource_key.clone(),
-                    native_reference: format!("/fake/{}", fingerprint.resource_key),
+                    native_reference: recovery_source
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| format!("/fake/{}", fingerprint.resource_key)),
                     content_digest: fingerprint.digest.clone(),
                 })
                 .collect();
@@ -754,6 +763,10 @@ mod tests {
     }
 
     fn plan() -> OperationPlan {
+        plan_with_before(&before())
+    }
+
+    fn plan_with_before(before_digest: &str) -> OperationPlan {
         OperationPlan {
             schema_version: 1,
             operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
@@ -762,12 +775,12 @@ mod tests {
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),
-                before_digest: before(),
+                before_digest: before_digest.to_string(),
                 after_digest: after(),
                 summary: "set hostname".to_string(),
             }],
             resource_keys: vec!["hostname".to_string()],
-            preconditions: vec![fingerprint(&before())],
+            preconditions: vec![fingerprint(before_digest)],
             capabilities: vec![Capability::SystemHostnameSet],
             required_privileges: PrivilegeLevel::RootOrSudo,
             risk: RiskClass::Reversible,
@@ -802,8 +815,8 @@ mod tests {
         }
     }
 
-    fn execute(
-        engine: &mut MutationEngine<FakeStore, FakeBackend>,
+    fn execute<S: OperationStore>(
+        engine: &mut MutationEngine<S, FakeBackend>,
         plan: &OperationPlan,
         principal: &Principal,
     ) -> Result<OperationReport, ServctlError> {
@@ -817,6 +830,40 @@ mod tests {
             110,
             CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
         )
+    }
+
+    struct TestDir {
+        path: PathBuf,
+    }
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "servctl-mutation-integration-test-{}",
+                uuid::Uuid::new_v4()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self { path }
+        }
+
+        fn source(&self, contents: &[u8]) -> PathBuf {
+            let path = self.path.join("source.hostname");
+            fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn content_digest(contents: &[u8]) -> String {
+        Sha256::digest(contents)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     #[test]
@@ -1087,5 +1134,53 @@ mod tests {
         let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
         assert_eq!(error.code, ErrorCode::StalePlan);
         assert!(engine.backend().calls.is_empty());
+    }
+
+    #[test]
+    fn file_store_engine_persists_successful_apply() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recovery_source = Some(source);
+        let store = FileOperationStore::new(FileStatePaths::for_testing(&directory.path));
+        let mut engine = MutationEngine::new(store, backend);
+
+        let report = execute(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::Succeeded);
+        assert!(
+            directory
+                .path
+                .join("operations")
+                .join(plan.operation_id.as_str())
+                .join("intent.json")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn file_store_audit_failure_blocks_native_apply() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recovery_source = Some(source);
+        let paths = FileStatePaths::for_testing(&directory.path);
+        fs::create_dir(&paths.audit_path).unwrap();
+        let store = FileOperationStore::new(paths);
+        let mut engine = MutationEngine::new(store, backend);
+
+        let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        assert!(!engine.backend().calls.iter().any(|call| call == "apply"));
+        let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::IntentPersisted);
+        assert!(record.outcome.is_none());
     }
 }

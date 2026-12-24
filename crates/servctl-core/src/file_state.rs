@@ -58,6 +58,17 @@ impl FileStatePaths {
             require_root: true,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_testing(root: &Path) -> Self {
+        Self {
+            operations_root: root.join("operations"),
+            quarantine_root: root.join("quarantine"),
+            audit_path: root.join("audit.log"),
+            lock_path: root.join("mutation.lock"),
+            require_root: false,
+        }
+    }
 }
 
 pub struct FileOperationStore {
@@ -920,6 +931,9 @@ fn state_io(context: &str, error: io::Error) -> ServctlError {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::plan::{
         OperationId, PlannedChange, PrivilegeLevel, RecoveryPolicy, VerificationPolicy,
@@ -958,6 +972,15 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
 
@@ -1217,5 +1240,67 @@ mod tests {
         let audit = fs::read_to_string(&store.paths.audit_path).unwrap();
         assert!(!audit.contains("hunter2"));
         assert!(audit.contains("<redacted>"));
+    }
+
+    #[test]
+    fn lock_helper_child() {
+        let Ok(directory) = std::env::var("SERVCTL_LOCK_HELPER_DIR") else {
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        let mut store = FileOperationStore::new(FileStatePaths::for_testing(&directory));
+        store.acquire_lock().unwrap();
+        fs::write(directory.join("ready"), b"ready").unwrap();
+        let release = directory.join("release");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !release.exists() {
+            assert!(Instant::now() < deadline, "lock helper timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        store.release_lock().unwrap();
+    }
+
+    #[test]
+    fn lock_is_exclusive_across_processes() {
+        let directory = TestDir::new();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "file_state::tests::lock_helper_child",
+                "--nocapture",
+            ])
+            .env("SERVCTL_LOCK_HELPER_DIR", &directory.path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = ChildGuard(child);
+        let ready = directory.path.join("ready");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                panic!("lock helper exited before readiness: {status}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "lock helper did not become ready"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let mut store = FileOperationStore::new(directory.paths());
+        let error = store.acquire_lock().unwrap_err();
+        assert_eq!(error.code, ErrorCode::LockBusy);
+
+        fs::write(directory.path.join("release"), b"release").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success(), "lock helper failed: {status}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "lock helper did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
