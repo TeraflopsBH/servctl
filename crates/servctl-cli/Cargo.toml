@@ -1,0 +1,17 @@
+[package]
+name = "servctl-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "servctl"
+path = "src/main.rs"
+
+[dependencies]
+servctl-core = { path = "../servctl-core" }
+servctl-backends = { path = "../servctl-backends" }
+servctl-modules = { path = "../servctl-modules" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

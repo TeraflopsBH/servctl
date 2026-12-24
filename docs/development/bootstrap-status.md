@@ -1,0 +1,40 @@
+# Bootstrap status
+
+- Date: 2026-12-24
+- Branch: `feat/bootstrap`
+- Scope: M0 documentation and the M1 read-only foundation only
+
+## Completed in this slice
+
+- [x] BOOT-01: organize the v0.2 specifications and retain v0.1/review documents as history.
+- [x] BOOT-03 (local portion): initialize Git, create the four-crate Rust workspace, and install a user-local stable Rust toolchain with rustfmt and Clippy.
+- [x] BOOT-04 (draft portion): record ADR-0001 through ADR-0008. Safety ADRs 0003–0006 remain proposed and are not approval for mutations.
+- [x] BOOT-05: implement `servctl --help`, `--version`, `system info`, minimal `doctor`, and read-only `packages status` through shared core ports and domain modules.
+- [x] Add unit/fixture tests for error envelopes, redaction, registry behavior, OS-release parsing, package-status parsing, native failures, output limits, and command timeouts.
+
+## Owner decisions and open gates
+
+- [ ] BOOT-02: license remains deferred by the owner (ADR-0008). Do not add license metadata or a LICENSE file until decided.
+- [ ] BOOT-02: Debian 13 stable Rust with amd64/arm64 development targets was selected. Release MSRV and per-operation support still require review and VM evidence (ADR-0002).
+- [ ] ADR-0003 through ADR-0006 require M0 review before any privileged mutation implementation.
+- [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and disposable Debian VM runner are not implemented.
+- [ ] BOOT-07: CI provider, package lifecycle tests, and VM smoke tests remain pending. Local Rust checks are not release evidence.
+
+## Verification actually run
+
+From `/home/nedim/Development/servctl`, with `$HOME/.cargo/env` sourced:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+target/release/servctl --version
+target/release/servctl system info --json
+target/release/servctl packages status --json
+target/release/servctl doctor --json
+```
+
+All commands passed. The workspace contains 17 passing unit/fixture tests. The release binary also returned a valid `invalid_input` JSON envelope with exit code 2 when invoked with `--json` and no subcommand.
+
+The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run.

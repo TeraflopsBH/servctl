@@ -1,0 +1,8 @@
+[package]
+name = "servctl-modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+servctl-core = { path = "../servctl-core" }

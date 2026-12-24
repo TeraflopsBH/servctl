@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+*.deb
+*.dsc
+*.tar.*
+*.buildinfo
+*.changes
+/local-signing/
+/tests/vm/images/
+/tests/vm/work/
