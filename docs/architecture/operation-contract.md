@@ -6,7 +6,7 @@
 
 This document specifies a contract, not an implementation or an approval to mutate a host. All interfaces must use the engine; module methods and adapters are not alternative public mutation entry points.
 
-**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core now implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. Native hostname adapters, mutation CLI commands, full native reconciliation, and disposable-VM acceptance remain pending; no mutation support is claimed.
+**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. A fixture-tested hostname adapter is implemented, but mutation CLI commands, full native reconciliation, and disposable-VM acceptance remain pending; no native mutation support is claimed.
 
 ## 1. Registry and typed descriptors
 
@@ -38,7 +38,7 @@ Requests are typed and validated before planning. A client-supplied serialized p
 A plan must contain:
 
 - operation ID/type and schema version;
-- a digest of the typed request;
+- a digest of the typed request and any non-secret typed `parameters` needed by the backend;
 - structured, non-secret changes and a redacted human-readable summary;
 - target identity and stable resource keys;
 - current-state fingerprints/preconditions;
@@ -50,6 +50,8 @@ A plan must contain:
 Secrets are never included in public plan output, JSON results, logs, or audit records. A secret needed by a native operation is handled only by the approved backend and is redacted from diagnostics.
 
 The plan digest is lowercase hexadecimal SHA-256 over the RFC 8785 JSON Canonicalization Scheme (JCS) encoding of a versioned `plan_body` containing the operation ID/type/schema, request digest, structured changes, resource keys, preconditions, capabilities/privileges, risk/side effects, verification/recovery strategy, and confirmation policy. Object keys are canonicalized by JCS; array order is significant. The canonicalization test vectors are part of the contract tests. The human-readable summary is not an authority for the digest.
+
+Schema-1 plans may carry an optional string-to-string `parameters` map for non-secret typed request data required by an adapter. Empty maps are omitted so existing plans remain compatible; non-empty parameters are included in the digest and must have non-empty keys and values. Secrets must never be placed in parameters or public plan output. The hostname adapter's typed parameter and recovery boundary are specified in [hostname-adapter.md](hostname-adapter.md).
 
 Confirmation is engine-issued, single-use, time-limited, and bound to the operation ID, exact `plan_digest`, requester identity, and confirmation policy. Its binding digest is SHA-256 over JCS of those four fields. An expired, reused, wrong-requester, or different-plan token is `authorization_denied`. The engine revalidates native preconditions after confirmation; a token never authorizes a stale or silently replanned operation.
 
