@@ -39,15 +39,15 @@ Declarative idempotency is allowed only when the backend verifies it. Duplicate 
 
 ## Consequences
 
-The engine owns planning, authorization, confirmation, locking, journaling, orchestration, verification, reconciliation, recovery, and error mapping. Modules expose typed planning/apply/verify/recovery hooks but cannot bypass those controls. M2 mutation implementation requires conformance with this accepted contract and the operation/state/backend contracts; this document does not assert that the current Rust code implements the lifecycle.
+The engine owns planning, authorization, confirmation, locking, journaling, orchestration, verification, reconciliation, recovery, and error mapping. Modules expose typed planning/apply/verify/recovery hooks but cannot bypass those controls. The M2 core implements the typed lifecycle, confirmation, authorization, duplicate/stale handling, and fake-backend orchestration; native mutation adapters and full native reconciliation remain gated.
 
 ## Verification
 
-Before M2-01, add state-transition and illegal-transition tests, canonical digest/confirmation vectors, stale-plan and redaction tests, duplicate ID/idempotency tests, dry-run side-effect tests, failure-boundary tests, and error/envelope/exit-code tests. Representative failure and interruption cases must later pass in disposable Debian VMs under ADR-0009. No such implementation tests are claimed by this documentation revision.
+Core tests now cover state-transition and illegal-transition rules, canonical digest/confirmation vectors, stale plans, redaction, duplicate IDs, failure boundaries, and error/envelope/exit-code mappings. Dry-run side-effect tests and representative failure/interruption cases must still pass in disposable Debian VMs under ADR-0009 before any native support claim.
 
 ## Owner approval
 
-**Approved by owner on 2026-12-24** for bootstrap scope with limits. The operation contract (`docs/architecture/operation-contract.md`) is accepted as the normative target contract. M2 conformance implementation and testing are required before any mutation; this acceptance does not claim the current Rust code implements the lifecycle.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The operation contract (`docs/architecture/operation-contract.md`) is accepted as the normative contract. The M2 core has local contract tests; native mutation conformance and ADR-0009 VM gates remain required before any native mutation or support claim.
 
 ## Supersedes
 

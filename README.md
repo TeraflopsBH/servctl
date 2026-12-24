@@ -4,13 +4,13 @@ servctl is a Debian-native, terminal-first server administration tool under deve
 
 ## Bootstrap status
 
-This checkout currently contains the minimal Rust workspace and read-only diagnostics. It does **not** implement privileged mutations, network/storage writes, an HTTP API, a database, plugins, or a web UI. See [the bootstrap status](docs/development/bootstrap-status.md) and [M0 remediation record](docs/development/m0-remediation.md) for verified checks and open gates.
+This checkout contains the Rust workspace, read-only diagnostics, and an M2 safety-kernel core: typed operation contracts, authorization, fake-backend orchestration, and file-backed journal/lock/audit/recovery primitives. It does **not** implement a native hostname adapter or mutation CLI commands, privileged mutations, network/storage writes, an HTTP API, a database, plugins, or a web UI. See [the bootstrap status](docs/development/bootstrap-status.md) and [M0 remediation record](docs/development/m0-remediation.md) for verified checks and open gates.
 
 The project is licensed under the **MIT license**; see the `LICENSE` file. The repository is a local owner-controlled repository; owner review is required for changes, and publication is blocked until repository ownership is specified. See [owner decisions](docs/development/owner-decisions.md) for the full decision record.
 
 Debian 13 with amd64/arm64 is the initial development/validation target, with Debian 12 amd64 as a compatibility candidate. Debian VM evidence is required before any support claim. The bootstrap MSRV is Rust 1.85; the development toolchain is pinned to Rust 1.101.0. Final release MSRV and support matrix remain owner decisions.
 
-ADR-0001 through ADR-0006 and ADR-0009 are accepted for bootstrap scope with limits (owner decision 2026-12-24). M2 conformance and VM gates remain required before mutation implementation or support claims.
+ADR-0001 through ADR-0006 and ADR-0009 are accepted for bootstrap scope with limits (owner decision 2026-12-24). The M2 core is implemented with local tests; native mutation conformance and ADR-0009 VM gates remain required before native mutation or support claims.
 
 ## Development
 

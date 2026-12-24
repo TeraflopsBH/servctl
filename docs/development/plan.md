@@ -161,6 +161,8 @@ CI must also run the documented Debian VM suite and package lifecycle tests, usi
 
 **Goal:** exercise the operation model with a bounded but real native write before expanding functionality.
 
+**Current implementation note (2026-12-24):** the M2-01–M2-05 core contracts, fake-backend failure matrix, and temporary-directory file-state/lock/journal/audit/recovery primitives are implemented with local tests. The checkboxes below remain open until their native integration and ADR-0009 VM acceptance evidence exists; no native hostname mutation is authorized by this note.
+
 ### 6.1 Implementation order (dependencies are strict)
 
 | ID | Task | Depends on | Acceptance evidence |

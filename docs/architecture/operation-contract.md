@@ -1,12 +1,12 @@
 # Operation contract
 
-- Status: Proposed contract; owner approval pending under ADR-0004
-- Schema version: 1 (proposed)
+- Status: Accepted for bootstrap scope with limits under ADR-0004 (owner decision 2026-12-24)
+- Schema version: 1
 - Scope: the shared operation engine used by CLI, TUI, and any future interface
 
 This document specifies a contract, not an implementation or an approval to mutate a host. All interfaces must use the engine; module methods and adapters are not alternative public mutation entry points.
 
-**Bootstrap conformance boundary:** the current read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The full mutation lifecycle, JCS/SHA-256 confirmation tokens, journal integration, and expanded schema-1 error envelope/codes in §5 are proposed M2 requirements. Current read-only JSON uses the existing `Envelope`/`ErrorCode` subset and is not claimed to implement §5; M2 must align the implementation and contract tests before any mutation.
+**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core now implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. Native hostname adapters, mutation CLI commands, full native reconciliation, and disposable-VM acceptance remain pending; no mutation support is claimed.
 
 ## 1. Registry and typed descriptors
 

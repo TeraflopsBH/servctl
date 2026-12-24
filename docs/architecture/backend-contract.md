@@ -1,11 +1,11 @@
 # Backend and native execution contract
 
-- Status: Proposed contract; owner approval pending under ADR-0006
+- Status: Accepted for bootstrap scope with limits under ADR-0006 (owner decision 2026-12-24)
 - Scope: built-in domain modules and concrete Debian backend adapters
 
 This document specifies proposed ports and safety rules. It does not approve an adapter, advertise support, or authorize a mutation.
 
-**Implementation status:** the current read-only slice implements closed read adapters, module/backend registration, capability-checked read dispatch with validated TOML configuration, fixed dpkg arguments, safe cwd/stdin/environment settings, bounded output, process-group cleanup, and separate exit/signal and interrupted/unknown outcomes. The concrete mutation `ExecutionContext`, mutation ports, journal integration, and sensitive-operation cancellation policy remain proposed M2 work; this document does not claim their implementation.
+**Implementation status:** the read-only slice implements closed read adapters, module/backend registration, capability-checked read dispatch with validated TOML configuration, fixed dpkg arguments, safe cwd/stdin/environment settings, bounded output, process-group cleanup, and separate exit/signal and interrupted/uncertain outcomes. The M2 core now has an engine-owned `ExecutionContext`, typed mutation ports, fake-backend orchestration, and file-backed journal/lock/audit/recovery primitives. Native mutation adapters, sensitive-operation cancellation, full native reconciliation, and VM evidence remain pending; no native mutation is claimed.
 
 ## 1. Dependency direction and registration
 
@@ -25,7 +25,7 @@ Registration rejects duplicate IDs, unknown operation types, missing capabilitie
 
 ## 2. Read and execution contexts
 
-`ReadContext` contains validated configuration, actor/read-authorization information, and read-only ports only. It can inspect native state and discover availability; it cannot mutate configuration, acquire a persistent mutation lock, or write privileged state. The current bootstrap implements the configuration and read-capability portions; actor attribution and the concrete mutation execution context remain M2 work. See the [configuration contract](configuration-contract.md).
+`ReadContext` contains validated configuration, actor/read-authorization information, and read-only ports only. It can inspect native state and discover availability; it cannot mutate configuration, acquire a persistent mutation lock, or write privileged state. The bootstrap implements the configuration and read-capability portions; the M2 core now has an engine-owned mutation `ExecutionContext`, while native actor attribution and adapters remain gated. See the [configuration contract](configuration-contract.md).
 
 `ExecutionContext` is created only by the operation engine after exact plan confirmation, authorization, revalidation, locking, and durable intent/recovery/audit setup. It contains the approved plan digest, operation/resource scope, required capabilities, lock/journal/audit handles, and only the mutation ports approved for that plan. Modules receive it through the engine; they cannot construct an unrestricted execution context or invoke an alternative authorization path.
 

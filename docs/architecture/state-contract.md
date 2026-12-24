@@ -1,10 +1,10 @@
 # State, locking, audit, and recovery contract
 
-- Status: Proposed contract; owner approval pending under ADR-0005
-- Schema version: 1 (proposed)
+- Status: Accepted for bootstrap scope with limits under ADR-0005 (owner decision 2026-12-24)
+- Schema version: 1
 - Scope: local file-based state for the operation engine
 
-This is a proposed contract, not evidence that the state implementation exists. It uses versioned files rather than a database. SQLite requires a separate justified ADR.
+The M2 core includes a file-backed implementation of this contract, tested only in temporary directories. It uses versioned files rather than a database. SQLite requires a separate justified ADR. Production-path use, native lock coexistence, crash/reboot recovery, and disposable-VM acceptance remain pending; this is not evidence of native mutation safety.
 
 ## 1. Paths, identities, and secure file handling
 

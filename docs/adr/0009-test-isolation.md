@@ -71,7 +71,7 @@ No module is declared supported until its VM acceptance tests pass for the named
 
 ## Consequences
 
-The provider-neutral manifest validator, example manifest, and safety tests are implemented. Actual VM/CI execution, snapshot orchestration, independent control-channel integration, and the complete fault-injection harness remain later implementation work. ADR-0007 packaging/trust deferral and ADR-0008 license deferral remain explicit; this ADR does not resolve either. No privileged or mutating test is run by this documentation revision.
+The provider-neutral manifest validator, example manifest, safety tests, and deterministic fake-backend fault-injection tests are implemented. Actual VM/CI execution, snapshot orchestration, independent control-channel integration, native fault injection, and the complete VM fault-injection harness remain later implementation work. ADR-0007 packaging/trust deferral remains explicit; ADR-0008 was superseded by the owner-approved MIT decision. No privileged or mutating test is run by this documentation revision.
 
 ## Verification
 

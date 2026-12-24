@@ -48,4 +48,16 @@ Owner-approved decisions recorded on 2026-12-24. Documentation and LICENSE files
 
 ### Boundary statement
 
-Bootstrap acceptance does not authorize unsafe host mutation and does not claim Debian/VM support. M2 conformance implementation and ADR-0009 VM gates remain required before any mutation or support claim.
+Bootstrap acceptance does not authorize unsafe host mutation and does not claim Debian/VM support. M2 native conformance and ADR-0009 VM gates remain required before native mutation or support claims.
+
+## 2026-12-24 — M2 safety-kernel core and contract alignment
+
+Source changes are recorded in Git commits `94f365b`, `8fb7069`, and `13017d6`.
+
+- Added typed operation plans/outcomes, exact confirmation and root/capability authorization, legal lifecycle transitions, duplicate/stale handling, and fake-backend mutation/recovery orchestration.
+- Added temporary-directory file-state tests for secure no-follow/permission handling, atomic journals, immutable intent and verified recovery material, redacted audit, kernel-backed locking, and conservative reconciliation.
+- Aligned the implementation with the accepted schema-1 stable error names and versioned envelopes, including operation/correlation/plan context and retry/recovery flags.
+- Recorded the owner-approved MIT license in workspace and crate Cargo metadata.
+- Updated the operation, state, backend, and test-isolation contracts and ADR verification sections to distinguish implemented core evidence from pending native/VM gates.
+
+The latest `make check` passed **73 Rust tests** and **6 Python VM-manifest safety tests**, formatting, Clippy with warnings denied, and the locked release build. No native hostname adapter, mutation CLI command, privileged mutation, Debian VM, package lifecycle, or destructive test was implemented or run by this documentation update.

@@ -39,15 +39,15 @@ Native configuration is observed by default. Only servctl-owned or explicitly su
 
 ## Consequences
 
-Independent crates are introduced only when justified. Every advertised backend needs fixture/contract tests and relevant disposable-VM evidence. The read-only baseline implements the closed read-side subset, but full descriptor/context/lifecycle conformance and mutation adapters require M2 implementation, revision, testing, and ADR-0009 VM gates.
+Independent crates are introduced only when justified. Every advertised backend needs fixture/contract tests and relevant disposable-VM evidence. The read-only baseline and M2 core execution/mutation ports are implemented with local tests; native mutation adapters and full lifecycle conformance still require M2 completion, revision, testing, and ADR-0009 VM gates.
 
 ## Verification
 
-Review dependency direction and registration allowlists. Test descriptor conformance, exact argument construction/parsing, environment/cwd/stdin, output limits, process groups/descendants, timeout/signals/native status, authorization/plan binding, locking/journaling, drift, symlinks, atomic file handling, and recovery. Every advertised backend requires the relevant ADR-0009 VM evidence; no such tests are run or claimed by this documentation revision.
+Dependency direction and registration allowlists have local tests, along with read command controls, authorization/plan binding, fake mutation orchestration, locking/journaling, symlinks, atomic file handling, and recovery contracts. Native adapter argument/parsing, drift, process, external-edit, and recovery tests still require the relevant ADR-0009 VM evidence before any backend is advertised as supported.
 
 ## Owner approval
 
-**Approved by owner on 2026-12-24** for bootstrap scope with limits. The backend contract (`docs/architecture/backend-contract.md`) is accepted as the normative target contract. M2 conformance and ADR-0009 VM gates are required before any mutation adapter is implemented or any support claim is made.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The backend contract (`docs/architecture/backend-contract.md`) is accepted as the normative contract. The M2 core ports and fake tests are implemented; native mutation adapters and ADR-0009 VM gates remain required before any native mutation or support claim.
 
 ## Supersedes
 

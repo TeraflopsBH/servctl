@@ -21,9 +21,9 @@
 
 ## Implementation boundary
 
-The current code implements the **read-only** subset: registered read descriptors, capability-checked read dispatch, fixed read adapters, and hardened read command execution. It does not implement the concrete mutation `ExecutionContext`, mutation ports, journal/lock/recovery engine, full schema-1 error envelope, or VM harness. Those remain M2 or later work and are not represented as complete.
+The current code implements the **read-only CLI** subset and the **M2 safety-kernel core**: registered read descriptors, capability-checked read dispatch, fixed read adapters, hardened read command execution, typed plans/outcomes, exact confirmation and authorization, legal lifecycle transitions, stable schema-1 error envelopes, fake-backend mutation orchestration, and file-backed journal/lock/audit/recovery primitives. The file-store tests use temporary directories only.
 
-The proposed operation contract's expanded schema-1 error and lifecycle requirements are therefore a target contract, not a claim of current output conformance. Owner acceptance of ADR-0003 through ADR-0006 and ADR-0009 was recorded on 2026-12-24 for bootstrap scope with limits; M2 conformance implementation and ADR-0009 VM gates remain required before mutation or support claims.
+Native hostname mutation adapters, mutation CLI commands, full native reconciliation, and the VM harness are not implemented. Owner acceptance of ADR-0003 through ADR-0006 and ADR-0009 was recorded on 2026-12-24 for bootstrap scope with limits; native M2 conformance and ADR-0009 VM gates remain required before native mutation or support claims.
 
 ## Verification actually run
 
@@ -40,14 +40,14 @@ target/release/servctl packages status --json
 target/release/servctl doctor --json
 ```
 
-All commands passed. The workspace has **29 passing unit/fixture tests**, including descendant process-group cleanup. Release JSON smoke assertions passed for system information, package status, and doctor. The missing-subcommand JSON error path returned a valid `invalid_input` envelope with exit code `2`.
+All commands passed at that revision. The workspace then had **29 passing unit/fixture tests**, including descendant process-group cleanup. Release JSON smoke assertions passed for system information, package status, and doctor. The missing-subcommand JSON error path returned a valid `invalid_input` envelope with exit code `2`.
 
 No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.
 
 ## Subsequent M1 configuration slice
 
 - Added schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, redacted stderr diagnostics, and validated configuration in `LocalReadContext`. See the [configuration contract](../architecture/configuration-contract.md).
-- The follow-up workspace has **35 passing tests**; custom debug-config and invalid-config CLI checks also passed.
+- The follow-up M1 workspace had **35 passing tests** at that revision; custom debug-config and invalid-config CLI checks also passed.
 
 ## Provider-neutral VM test foundation
 
@@ -58,4 +58,5 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 
 - **Completed 2026-12-24:** Owner decisions recorded — v0.2 blueprint adopted, MIT license selected, local owner-controlled repository with owner review, platform/toolchain approved for bootstrap, local packaging workflow approved, ADR-0001 through ADR-0006 and ADR-0009 accepted for bootstrap scope with limits. See [owner decisions](owner-decisions.md).
 - **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix (requires VM evidence), repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.
-- Implement and test the mutation engine and VM/CI harness only in their designated later milestones; M2 mutation work requires conformance with the accepted ADR contracts and ADR-0009 VM gates before proceeding.
+- **M2 safety-kernel core completed locally:** typed contracts, authorization, fake-backend failure tests, and temporary-directory file-state/lock/journal/audit/recovery primitives. The latest `make check` passed **73 Rust tests** and **6 Python VM-manifest tests**, plus the locked release build.
+- **Still required:** native hostname adapter and mutation CLI commands (M2-06/M2-07), native integration and disposable-VM fault/recovery/reboot tests (M2-08), and the actual VM/CI harness. Do not run privileged mutation tests on the development host or claim Debian support from local tests.

@@ -7,7 +7,7 @@
 
 ## Context
 
-The blueprint initially favors versioned files and structured audit records over SQLite. The M0 review found that journal schema/versioning, secure lock/open semantics, atomic durability, reconciliation/quarantine, audit schema/permissions/retention, and failure behavior were not concrete enough. No lock, journal, recovery, or audit implementation is asserted by this ADR.
+The blueprint initially favors versioned files and structured audit records over SQLite. The M0 review found that journal schema/versioning, secure lock/open semantics, atomic durability, reconciliation/quarantine, audit schema/permissions/retention, and failure behavior were not concrete enough. The original ADR did not assert an implementation; the current core implementation and its limits are recorded under Verification.
 
 ## Decision
 
@@ -39,11 +39,11 @@ Recovery and history commands are privileged and audited where required. Retenti
 
 ## Verification
 
-Required later tests cover cross-process contention, native lock coexistence, permissions, symlinks, corrupt/unknown state, crash/interruption boundaries, reboot reconciliation, full-disk/unwritable audit, post-mutation audit failure, external edits, recovery failure, and quarantine clearing. Integration and disposable-VM tests must prove that required pre-mutation failures do not reach native mutation and that uncertain outcomes are never reported as clean success. No tests are run or claimed by this documentation revision.
+Temporary-directory core tests cover lock exclusion between handles, permissions and symlink refusal, corrupt state, durable intent/recovery material, audit redaction/failure, legal transitions, and conservative reconciliation. Cross-process native lock coexistence, crash/interruption boundaries, reboot reconciliation, full-disk/unwritable audit, external edits, recovery failure, and quarantine clearing still require integration and disposable-VM tests. Those tests must prove that required pre-mutation failures do not reach native mutation and that uncertain outcomes are never reported as clean success.
 
 ## Owner approval
 
-**Approved by owner on 2026-12-24** for bootstrap scope with limits. The state contract (`docs/architecture/state-contract.md`) is accepted as the normative target contract. M2 conformance implementation and testing are required before any mutation; no lock, journal, recovery, or audit implementation is claimed by this acceptance.
+**Approved by owner on 2026-12-24** for bootstrap scope with limits. The state contract (`docs/architecture/state-contract.md`) is accepted as the normative contract. The file-backed core and its temporary-directory tests are implemented; native lock/journal/recovery integration and ADR-0009 VM gates remain required before any mutation or support claim.
 
 ## Supersedes
 

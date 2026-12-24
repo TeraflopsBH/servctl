@@ -2,7 +2,7 @@
 
 - Date: 2026-12-24
 - Branch: `feat/bootstrap`
-- Scope: M0 remediation and the M1 read-only foundation
+- Scope: M0/M1 read-only foundation and the M2 safety-kernel core
 
 ## M0 contract review
 
@@ -13,39 +13,37 @@
 
 - [x] BOOT-01: organize the v0.2 specifications and retain v0.1/review documents as history.
 - [x] BOOT-03 (local portion): initialize Git, create the four-crate Rust workspace, and install a user-local Rust 1.101.0 toolchain with rustfmt and Clippy.
-- [x] BOOT-04 (draft portion): record ADR-0001 through ADR-0009 and focused operation/state/backend/test-isolation contracts. Safety ADRs remain proposed and are not approval for mutations.
+- [x] BOOT-04 (draft portion): record ADR-0001 through ADR-0009 and focused operation/state/backend/test-isolation contracts.
 - [x] BOOT-05: implement `servctl --help`, `--version`, `system info`, minimal `doctor`, and read-only `packages status` through capability-checked core engine dispatch and registered backends.
 - [x] M1-03: add schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, and redacted stderr diagnostic logging through `LocalReadContext`.
-- [x] M0-09/M1-07 (provider-neutral portion): add a VM run-manifest validator, safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` targets. Actual VM/CI execution remains pending.
-- [x] Add unit/fixture tests for error envelopes, redaction, registry behavior, OS-release parsing, package-status parsing, native failures, output limits, process timeouts, interrupted/unknown outcomes, and configuration/logging.
+- [x] M0-09/M1-07 (provider-neutral portion): add a VM run-manifest validator, safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` targets.
+- [x] M2-01/M2-02 (core portion): add typed plans, outcomes, canonical IDs/digests, exact confirmation binding, root/capability authorization, legal lifecycle transitions, and stable schema-1 error/envelope models.
+- [x] M2-03/M2-04 (core portion): add a file-backed state adapter with secure no-follow/ownership/permission checks, atomic journals, immutable intent and verified recovery material, redacted audit records, and a kernel-backed `flock` mutation lock. Tests use temporary directories only.
+- [x] M2-05 (fake-backend portion): add engine orchestration with precondition revalidation, mandatory readback, one verified recovery path, duplicate/unresolved-operation handling, and deterministic failure-injection tests.
+- [x] Add unit/fixture tests for error envelopes, redaction, registry behavior, OS-release parsing, package-status parsing, native failures, output limits, process timeouts, interrupted/uncertain outcomes, configuration/logging, and the M2 safety kernel.
 
-## Owner decisions and open gates
+## Open gates and explicit non-claims
 
-Owner decisions recorded on 2026-12-24; see [owner decisions](owner-decisions.md) for the full register.
-
-- [x] BOOT-02: **License resolved** — MIT license selected by owner; `LICENSE` file added with `Copyright (c) 2026 nedim` (ADR-0008 superseded).
-- [x] BOOT-02: **Platform/toolchain approved for bootstrap** — Debian 13 amd64/arm64 initial development/validation targets, Debian 12 amd64 compatibility candidate, Rust 1.85 bootstrap MSRV, Rust 1.101.0 pinned for development (ADR-0002). Debian VM evidence still required before support claims.
-- [x] **ADR-0001 through ADR-0006 and ADR-0009 accepted** for bootstrap scope with limits (owner decision 2026-12-24). M2 conformance and ADR-0009 VM gates remain required before mutation implementation or support claims.
-- [x] **v0.2 blueprint adopted** as bootstrap baseline with remediation ADRs; v0.1/review history preserved.
 - [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and disposable Debian VM runner are not implemented. Local debhelper development package workflow approved; production infrastructure deferred (ADR-0007).
 - [ ] BOOT-07: CI provider, package lifecycle tests, and VM smoke tests remain pending. Local Rust checks are not release evidence.
-- [ ] **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix, repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.
+- [ ] M2-06/M2-07: no native hostname adapter or mutation CLI commands are implemented. No privileged hostname, network, storage, package-lifecycle, or other host mutation has been run.
+- [ ] Native lock coexistence, crash/power interruption, reboot reconciliation, external-edit recovery, full-disk/unwritable audit, and the complete M2 acceptance matrix still require integration and disposable-VM evidence under ADR-0009.
+- [ ] **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix, repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance, and dependency-license compatibility review.
+
+Owner decisions recorded on 2026-12-24; see [owner decisions](owner-decisions.md) for the full register. The v0.2 blueprint and ADR-0001 through ADR-0006/ADR-0009 are accepted for bootstrap scope with limits. This does not authorize unsafe host mutation or claim Debian/VM support.
 
 ## Verification actually run
 
 From `/home/nedim/Development/servctl`, with `$HOME/.cargo/env` sourced:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --workspace --release --locked
+make check
 target/release/servctl --version
 target/release/servctl system info --json
 target/release/servctl packages status --json
 target/release/servctl doctor --json
 ```
 
-All commands passed with the pinned Rust 1.101.0 toolchain. The workspace contains 35 passing unit/fixture tests, including descendant process-group cleanup and configuration/logging. Additional CLI checks passed for a custom debug configuration with stderr diagnostics and valid JSON stdout, and for an invalid schema returning a valid `invalid_input` JSON envelope with exit code 2. The release binary also returned a valid `invalid_input` JSON envelope with exit code 2 when invoked with `--json` and no subcommand. `make vm-test` passed six Python safety tests, and `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest.
+`make check` passed formatting, Clippy with warnings denied, **73 Rust tests** (14 backend, 57 core, 2 module), the locked release build, and **6 Python VM-manifest safety tests**. CLI smoke checks returned valid versioned JSON success envelopes and a valid `invalid_input` error envelope with exit code 2. `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest.
 
-The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run.
+The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.
