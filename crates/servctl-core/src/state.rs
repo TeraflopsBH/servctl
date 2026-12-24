@@ -97,6 +97,13 @@ pub struct OperationRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationDetails {
+    pub record: OperationRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<OperationPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationReport {
     pub operation_id: OperationId,
     pub outcome: OperationOutcome,
@@ -131,6 +138,21 @@ pub trait OperationStore {
     fn intent(&mut self, operation_id: &OperationId)
     -> Result<Option<OperationPlan>, ServctlError>;
     fn get(&mut self, operation_id: &OperationId) -> Result<Option<OperationRecord>, ServctlError>;
+    /// List durable operation records without reconciling or writing them.
+    fn list_operations(&mut self) -> Result<Vec<OperationRecord>, ServctlError> {
+        let _ = self;
+        Err(ServctlError::unsupported(
+            "operation history is not supported by this store",
+        ))
+    }
+    /// Persist a linked recovery intent and copies of the original recovery material.
+    /// The default is fail-closed for stores without explicit recovery support.
+    fn persist_recovery_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        let _ = plan;
+        Err(ServctlError::unsupported(
+            "explicit recovery is not supported by this store",
+        ))
+    }
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError>;
 }
 

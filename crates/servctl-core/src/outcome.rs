@@ -43,6 +43,24 @@ pub enum OperationOutcome {
     Unknown,
 }
 
+impl OperationOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::NoChange => "no_change",
+            Self::Failed => "failed",
+            Self::PartiallyApplied => "partially_applied",
+            Self::RolledBack => "rolled_back",
+            Self::RollbackFailed => "rollback_failed",
+            Self::RecoveryRequired => "recovery_required",
+            Self::Interrupted => "interrupted",
+            Self::Rejected => "rejected",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 impl OperationState {
     pub const fn as_str(self) -> &'static str {
         match self {

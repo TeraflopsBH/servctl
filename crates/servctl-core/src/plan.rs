@@ -127,6 +127,10 @@ pub struct OperationPlan {
     /// Empty maps are omitted so existing schema-1 plans remain compatible.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
+    /// Original operation referenced by an explicit recovery operation.
+    /// Normal mutation plans leave this empty for schema-1 compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_of: Option<OperationId>,
     pub changes: Vec<PlannedChange>,
     pub resource_keys: Vec<String>,
     pub preconditions: Vec<StateFingerprint>,
@@ -150,6 +154,11 @@ impl OperationPlan {
         }
         if self.operation_type.trim().is_empty() {
             return Err(ServctlError::invalid_input("plan operation type is empty"));
+        }
+        if self.recovery_of.as_ref() == Some(&self.operation_id) {
+            return Err(ServctlError::invalid_input(
+                "a recovery plan must reference a different operation",
+            ));
         }
         if !is_sha256(&self.request_digest) {
             return Err(ServctlError::invalid_input(
@@ -367,6 +376,7 @@ mod tests {
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
             parameters: Default::default(),
+            recovery_of: None,
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),
@@ -414,6 +424,24 @@ mod tests {
         bound.verify_digest().unwrap();
         let encoded = serde_json::to_value(&bound).unwrap();
         assert_eq!(encoded["parameters"]["hostname"], "servctl-test");
+    }
+
+    #[test]
+    fn recovery_reference_is_digest_bound_and_self_reference_is_rejected() {
+        let original = sample_plan().bind().unwrap();
+        let mut recovery = original.clone();
+        recovery.operation_id = OperationId::new();
+        recovery.recovery_of = Some(original.operation_id.clone());
+        recovery.plan_digest = String::new();
+        let recovery = recovery.bind().unwrap();
+        assert_ne!(recovery.plan_digest, original.plan_digest);
+        recovery.verify_digest().unwrap();
+        let encoded = serde_json::to_value(&recovery).unwrap();
+        assert_eq!(encoded["recovery_of"], original.operation_id.as_str());
+
+        let mut invalid = original;
+        invalid.recovery_of = Some(invalid.operation_id.clone());
+        assert!(invalid.validate_mutation().is_err());
     }
 
     #[test]

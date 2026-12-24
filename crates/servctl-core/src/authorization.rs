@@ -225,6 +225,7 @@ mod tests {
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
             parameters: Default::default(),
+            recovery_of: None,
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),

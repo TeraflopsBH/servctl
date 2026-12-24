@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -553,6 +553,101 @@ impl FileOperationStore {
             quarantined: journal.quarantined,
         }
     }
+
+    fn operation_ids(&self) -> Result<Vec<OperationId>, ServctlError> {
+        self.validate_paths()?;
+        let metadata = match fs::symlink_metadata(&self.paths.operations_root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(state_io("unable to inspect operations root", error)),
+        };
+        self.check_directory(&self.paths.operations_root, &metadata)?;
+        let entries = fs::read_dir(&self.paths.operations_root)
+            .map_err(|error| state_io("unable to read operations root", error))?;
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| state_io("unable to read operation entry", error))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| state_io("unable to inspect operation entry", error))?;
+            if !file_type.is_dir() || file_type.is_symlink() {
+                return Err(ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "operations root contains a non-directory or symlink entry",
+                ));
+            }
+            let name = entry.file_name();
+            let name = name.to_str().ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "operation directory name is not valid UTF-8",
+                )
+            })?;
+            let id = OperationId::parse(name.to_string()).map_err(|_| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "operations root contains an invalid operation ID",
+                )
+            })?;
+            ids.push(id);
+        }
+        ids.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        Ok(ids)
+    }
+
+    fn validate_recovery_material(
+        &self,
+        original_plan: &OperationPlan,
+        recovery: &RecoveryMaterial,
+    ) -> Result<(), ServctlError> {
+        recovery.validate()?;
+        if recovery.operation_id != original_plan.operation_id {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery manifest is bound to a different operation",
+            ));
+        }
+        let expected: BTreeMap<_, _> = original_plan
+            .preconditions
+            .iter()
+            .map(|fingerprint| {
+                (
+                    fingerprint.resource_key.as_str(),
+                    fingerprint.digest.as_str(),
+                )
+            })
+            .collect();
+        let actual: BTreeMap<_, _> = recovery
+            .resources
+            .iter()
+            .map(|resource| {
+                (
+                    resource.resource_key.as_str(),
+                    resource.content_digest.as_str(),
+                )
+            })
+            .collect();
+        if expected != actual || recovery.resources.len() != original_plan.preconditions.len() {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery manifest does not match the original plan resources",
+            ));
+        }
+        for resource in &recovery.resources {
+            let path = Path::new(&resource.native_reference);
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+            {
+                return Err(ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "recovery manifest contains an unsafe native reference",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl OperationStore for FileOperationStore {
@@ -856,6 +951,124 @@ impl OperationStore for FileOperationStore {
             .map(Self::record_from_journal))
     }
 
+    fn list_operations(&mut self) -> Result<Vec<OperationRecord>, ServctlError> {
+        let ids = self.operation_ids()?;
+        let mut records = Vec::with_capacity(ids.len());
+        for id in ids {
+            let record = self.get(&id)?.ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "operation directory has no readable journal",
+                )
+            })?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn persist_recovery_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        let original_id = plan.recovery_of.clone().ok_or_else(|| {
+            ServctlError::invalid_input("recovery intent requires an original operation reference")
+        })?;
+        if original_id == plan.operation_id {
+            return Err(ServctlError::invalid_input(
+                "recovery operation must have a different ID",
+            ));
+        }
+        let original_plan = self.intent(&original_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot recover an operation without durable intent",
+            )
+        })?;
+        original_plan.validate_mutation()?;
+        original_plan.verify_digest()?;
+        if original_plan.recovery_of.is_some() {
+            return Err(ServctlError::unsupported(
+                "recovery chains are not supported in schema 1",
+            ));
+        }
+        let original_record = self.get(&original_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot recover a missing operation record",
+            )
+        })?;
+        if original_record.plan_digest != original_plan.plan_digest {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "original operation record and intent are bound to different plans",
+            ));
+        }
+        if !original_record.phase.is_unresolved() {
+            return Err(ServctlError::invalid_input(
+                "only unresolved operations can be recovered explicitly",
+            ));
+        }
+        if self
+            .read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?
+            .is_some()
+            || self.read_journal(&plan.operation_id)?.is_some()
+        {
+            return Err(ServctlError::new(
+                ErrorCode::LockBusy,
+                "recovery operation ID already has durable state",
+            ));
+        }
+        let manifest_path = self.recovery_dir(&original_id).join("manifest.json");
+        let recovery = self
+            .read_json_if_exists::<RecoveryMaterial>(&manifest_path)?
+            .ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "original operation has no recovery manifest",
+                )
+            })?;
+        self.validate_recovery_material(&original_plan, &recovery)?;
+        if recovery.operation_id != original_id {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery manifest operation ID does not match its reference",
+            ));
+        }
+        let new_recovery =
+            RecoveryMaterial::new(plan.operation_id.clone(), recovery.resources.clone())?;
+        let operation_dir = self.operation_dir(&plan.operation_id);
+        let recovery_dir = self.recovery_dir(&plan.operation_id);
+        let material_dir = recovery_dir.join("material");
+        self.ensure_directory(&operation_dir)?;
+        self.ensure_directory(&recovery_dir)?;
+        self.ensure_directory(&material_dir)?;
+        let source_dir = self.recovery_dir(&original_id).join("material");
+        let source_metadata = fs::symlink_metadata(&source_dir)
+            .map_err(|error| state_io("unable to inspect original recovery material", error))?;
+        self.check_directory(&source_dir, &source_metadata)?;
+        for (index, resource) in recovery.resources.iter().enumerate() {
+            let file_name = format!("{index:04}.bin");
+            let source_path = source_dir.join(&file_name);
+            let source_resource = RecoveryResource {
+                native_reference: source_path.to_string_lossy().into_owned(),
+                ..resource.clone()
+            };
+            let bytes = self.read_recovery_source(&source_resource)?;
+            if sha256_hex(&bytes) != resource.content_digest {
+                return Err(ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "original recovery material digest does not match its manifest",
+                ));
+            }
+            self.write_new_bytes(&material_dir.join(file_name), &bytes)?;
+        }
+        self.write_json_new(&recovery_dir.join("manifest.json"), &new_recovery)?;
+        self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
+        let journal = JournalFile::new(plan, OperationState::IntentPersisted);
+        self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
+        Ok(())
+    }
+
     fn reconcile(&mut self, operation_id: &OperationId) -> Result<OperationRecord, ServctlError> {
         self.validate_paths()?;
         let mut journal = self.read_journal(operation_id)?.ok_or_else(|| {
@@ -1099,6 +1312,7 @@ mod tests {
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
             parameters: Default::default(),
+            recovery_of: None,
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),

@@ -161,6 +161,7 @@ impl HostnameBackend {
             operation_type: HOSTNAME_OPERATION.to_string(),
             request_digest,
             parameters,
+            recovery_of: None,
             changes,
             resource_keys: RESOURCES
                 .iter()

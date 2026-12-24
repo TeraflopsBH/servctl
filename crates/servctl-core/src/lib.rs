@@ -47,6 +47,6 @@ pub use plan::{
 pub use port::{PackageStatusReader, SystemInfoReader};
 pub use registry::{ModuleDescriptor, ModuleRegistry};
 pub use state::{
-    AuditEvent, NativeStatus, OperationRecord, OperationReport, OperationStore, RecoveryMaterial,
-    RecoveryResource, STATE_SCHEMA_VERSION, StepEvent,
+    AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,
+    RecoveryMaterial, RecoveryResource, STATE_SCHEMA_VERSION, StepEvent,
 };

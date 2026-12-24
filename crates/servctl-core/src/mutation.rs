@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::authorization::{Principal, authorize_execution};
 use crate::context::{ExecutionContext, ReadContext};
 use crate::state::{
-    AuditEvent, NativeStatus, OperationRecord, OperationReport, OperationStore, RecoveryMaterial,
-    StepEvent,
+    AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,
+    RecoveryMaterial, StepEvent,
 };
 use crate::{
     ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationId, OperationOutcome,
@@ -129,6 +129,184 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             (Ok(_), Err(error)) => Err(uncertain("lock release failed", &error)),
             (Ok(report), Ok(())) => Ok(report),
         }
+    }
+
+    /// List durable operation records without reconciling or writing them.
+    pub fn list_operations(&mut self) -> Result<Vec<OperationRecord>, ServctlError> {
+        self.store.list_operations()
+    }
+
+    /// Show one operation and its immutable intent without reconciling it.
+    pub fn show_operation(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<OperationDetails, ServctlError> {
+        let record = self
+            .store
+            .get(operation_id)?
+            .ok_or_else(|| ServctlError::invalid_input("operation not found"))?;
+        let plan = self.store.intent(operation_id)?;
+        Ok(OperationDetails { record, plan })
+    }
+
+    /// Build a new linked recovery plan without acquiring a lock or writing state.
+    pub fn recovery_plan(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<OperationPlan, ServctlError> {
+        let record = self
+            .store
+            .get(operation_id)?
+            .ok_or_else(|| ServctlError::invalid_input("operation not found"))?;
+        let original = self.store.intent(operation_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot recover an operation without durable intent",
+            )
+        })?;
+        Self::validate_original_recovery(&record, &original)?;
+        Self::make_recovery_plan(&original, OperationId::new())
+    }
+
+    /// Execute an engine-generated linked recovery plan under the host lock.
+    pub fn recover(
+        &mut self,
+        plan: OperationPlan,
+        read_context: &dyn ReadContext,
+        principal: &Principal,
+        token: &mut ConfirmationToken,
+        now_unix: u64,
+        correlation_id: CorrelationId,
+    ) -> Result<OperationReport, ServctlError> {
+        authorize_execution(principal, &plan, token, now_unix)?;
+        self.store.acquire_lock()?;
+        let result = self.recover_locked(plan, read_context, principal, correlation_id);
+        let release = self.store.release_lock();
+        match (result, release) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(uncertain("lock release failed", &error)),
+            (Ok(report), Ok(())) => Ok(report),
+        }
+    }
+
+    fn validate_original_recovery(
+        record: &OperationRecord,
+        plan: &OperationPlan,
+    ) -> Result<(), ServctlError> {
+        if record.plan_digest != plan.plan_digest {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "original operation record and intent are bound to different plans",
+            ));
+        }
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        if plan.recovery_of.is_some() {
+            return Err(ServctlError::unsupported(
+                "recovery chains are not supported in schema 1",
+            ));
+        }
+        if !record.phase.is_unresolved() {
+            return Err(ServctlError::invalid_input(
+                "only unresolved operations can be recovered explicitly",
+            ));
+        }
+        if !matches!(
+            plan.recovery,
+            RecoveryPolicy::RestorePreviousState | RecoveryPolicy::NativeRepair
+        ) {
+            return Err(ServctlError::invalid_input(
+                "the original operation does not permit automatic recovery",
+            ));
+        }
+        Ok(())
+    }
+
+    fn make_recovery_plan(
+        original: &OperationPlan,
+        operation_id: OperationId,
+    ) -> Result<OperationPlan, ServctlError> {
+        let mut plan = original.clone();
+        plan.operation_id = operation_id;
+        plan.recovery_of = Some(original.operation_id.clone());
+        plan.summary = format!("recover operation {}", original.operation_id.as_str());
+        plan.plan_digest = String::new();
+        plan.bind()
+    }
+
+    fn recover_locked(
+        &mut self,
+        plan: OperationPlan,
+        read_context: &dyn ReadContext,
+        principal: &Principal,
+        correlation_id: CorrelationId,
+    ) -> Result<OperationReport, ServctlError> {
+        let original_id = plan.recovery_of.clone().ok_or_else(|| {
+            ServctlError::invalid_input(
+                "recovery execution requires an original operation reference",
+            )
+        })?;
+        let original_record = self.store.get(&original_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot recover a missing operation record",
+            )
+        })?;
+        let original_plan = self.store.intent(&original_id)?.ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot recover an operation without durable intent",
+            )
+        })?;
+        Self::validate_original_recovery(&original_record, &original_plan)?;
+        let expected = Self::make_recovery_plan(&original_plan, plan.operation_id.clone())?;
+        if expected != plan {
+            return Err(ServctlError::new(
+                ErrorCode::StalePlan,
+                "recovery plan was not generated by the mutation engine",
+            ));
+        }
+        let actor = principal.requester()?;
+        // Native state must be readable before recovery intent is persisted.
+        self.backend.inspect(&plan, read_context)?;
+        if let Err(error) = self.store.persist_recovery_intent(&plan) {
+            return Err(match error.code {
+                ErrorCode::StateUnavailable | ErrorCode::StateCorrupt | ErrorCode::LockBusy => {
+                    error
+                }
+                _ => uncertain(
+                    "recovery intent persistence may be incomplete; no native recovery was attempted",
+                    &error,
+                ),
+            });
+        }
+        if let Err(error) = self.store.record_audit(AuditEvent {
+            operation_id: plan.operation_id.clone(),
+            correlation_id: correlation_id.clone(),
+            actor: actor.clone(),
+            operation_type: plan.operation_type.clone(),
+            authorization: "recovery_granted".to_string(),
+            outcome: None,
+            error: None,
+        }) {
+            return Err(uncertain(
+                "pre-recovery audit failed; intent is retained for reconciliation",
+                &error,
+            ));
+        }
+        let mut execution = ExecutionContext::new(
+            principal.clone(),
+            plan.plan_digest.clone(),
+            plan.capabilities.iter().copied().collect(),
+        );
+        let (outcome, recovery_error) = self.recover_operation(&plan, &mut execution);
+        let report = OperationReport {
+            operation_id: plan.operation_id.clone(),
+            outcome,
+            original_error: original_record.original_error.clone(),
+            recovery_error,
+        };
+        self.finish_report(&plan, &actor, &correlation_id, report)
     }
 
     fn reconcile_locked(
@@ -868,6 +1046,8 @@ mod tests {
         finished: Vec<(OperationId, OperationOutcome)>,
         existing: Option<OperationRecord>,
         intent: Option<OperationPlan>,
+        recovery_intent: Option<OperationPlan>,
+        recovery_intents: Vec<OperationId>,
         persist_error: Option<ErrorCode>,
         fail_persist: bool,
         fail_audit: bool,
@@ -898,6 +1078,12 @@ mod tests {
             }
             self.intents.push(plan.operation_id.clone());
             self.intent = Some(plan.clone());
+            Ok(())
+        }
+
+        fn persist_recovery_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+            self.recovery_intents.push(plan.operation_id.clone());
+            self.recovery_intent = Some(plan.clone());
             Ok(())
         }
 
@@ -966,7 +1152,12 @@ mod tests {
             Ok(self
                 .intent
                 .clone()
-                .filter(|plan| &plan.operation_id == operation_id))
+                .filter(|plan| &plan.operation_id == operation_id)
+                .or_else(|| {
+                    self.recovery_intent
+                        .clone()
+                        .filter(|plan| &plan.operation_id == operation_id)
+                }))
         }
 
         fn get(
@@ -977,6 +1168,10 @@ mod tests {
                 .existing
                 .clone()
                 .filter(|record| &record.operation_id == operation_id))
+        }
+
+        fn list_operations(&mut self) -> Result<Vec<OperationRecord>, ServctlError> {
+            Ok(self.existing.clone().into_iter().collect())
         }
 
         fn reconcile(
@@ -1032,6 +1227,7 @@ mod tests {
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
             parameters: Default::default(),
+            recovery_of: None,
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),
@@ -1580,6 +1776,121 @@ mod tests {
         let report = reconcile(&mut engine, &plan).unwrap();
         assert_eq!(report.outcome, OperationOutcome::RecoveryRequired);
         assert!(!engine.backend().calls.iter().any(|call| call == "recover"));
+    }
+
+    #[test]
+    fn explicit_recovery_uses_a_linked_operation_and_preserves_history() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let original = plan_with_before(&digest);
+        let material = RecoveryMaterial::new(
+            original.operation_id.clone(),
+            vec![RecoveryResource {
+                resource_key: "hostname".to_string(),
+                native_reference: source.to_string_lossy().into_owned(),
+                content_digest: digest.clone(),
+            }],
+        )
+        .unwrap();
+        let paths = FileStatePaths::for_testing(&directory.path);
+        let mut store = FileOperationStore::new(paths.clone());
+        store.acquire_lock().unwrap();
+        store.persist_intent(&original, &material).unwrap();
+        let unresolved = store.reconcile(&original.operation_id).unwrap();
+        assert_eq!(unresolved.phase, OperationState::RecoveryRequired);
+        store.release_lock().unwrap();
+
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recover_result = Some(Ok(RecoveryOutcome::Restored(vec![fingerprint(&digest)])));
+        let mut engine = MutationEngine::new(FileOperationStore::new(paths), backend);
+        let recovery_plan = engine.recovery_plan(&original.operation_id).unwrap();
+        assert_ne!(recovery_plan.operation_id, original.operation_id);
+        assert_eq!(
+            recovery_plan.recovery_of.as_ref(),
+            Some(&original.operation_id)
+        );
+        let context = TestContext::new();
+        let principal = root_principal();
+        let mut token = ConfirmationToken::issue(&recovery_plan, "alice", 100, 50).unwrap();
+        let report = engine
+            .recover(
+                recovery_plan.clone(),
+                &context,
+                &principal,
+                &mut token,
+                110,
+                CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RolledBack);
+        assert_eq!(report.operation_id, recovery_plan.operation_id);
+        assert!(!engine.backend().calls.iter().any(|call| call == "apply"));
+
+        let material_dir = directory
+            .path
+            .join("operations")
+            .join(recovery_plan.operation_id.as_str())
+            .join("recovery/material");
+        assert_eq!(
+            fs::read(material_dir.join("0000.bin")).unwrap(),
+            b"old-hostname\n"
+        );
+        let original_record = engine
+            .store_mut()
+            .get(&original.operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(original_record.phase, OperationState::RecoveryRequired);
+        let recovery_record = engine
+            .store_mut()
+            .get(&recovery_plan.operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovery_record.phase, OperationState::RolledBack);
+    }
+
+    #[test]
+    fn explicit_recovery_denies_unprivileged_principal_before_native_calls() {
+        let original = plan();
+        let store = unresolved_store(&original, OperationState::RecoveryRequired, None);
+        let mut engine = MutationEngine::new(store, backend());
+        let recovery_plan = engine.recovery_plan(&original.operation_id).unwrap();
+        let principal = Principal::new(
+            1000,
+            crate::IdentityAttribution::Attributed("alice".to_string()),
+            [Capability::SystemHostnameSet],
+        );
+        let mut token = ConfirmationToken::issue(&recovery_plan, "alice", 100, 50).unwrap();
+        let error = engine
+            .recover(
+                recovery_plan,
+                &TestContext::new(),
+                &principal,
+                &mut token,
+                110,
+                CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
+        assert!(!engine.store().locked);
+        assert!(engine.backend().calls.is_empty());
+        assert!(engine.store().recovery_intents.is_empty());
+    }
+
+    #[test]
+    fn history_operations_are_read_only() {
+        let original = plan();
+        let store = unresolved_store(&original, OperationState::RecoveryRequired, None);
+        let mut engine = MutationEngine::new(store, backend());
+        let records = engine.list_operations().unwrap();
+        assert_eq!(records.len(), 1);
+        let details = engine.show_operation(&original.operation_id).unwrap();
+        assert_eq!(details.record.operation_id, original.operation_id);
+        assert_eq!(details.plan.unwrap().operation_id, original.operation_id);
+        assert!(engine.store().steps.is_empty());
+        assert!(engine.store().audits.is_empty());
     }
 
     #[test]
