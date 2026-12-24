@@ -16,6 +16,7 @@
 - [x] BOOT-04 (draft portion): record ADR-0001 through ADR-0009 and focused operation/state/backend/test-isolation contracts. Safety ADRs remain proposed and are not approval for mutations.
 - [x] BOOT-05: implement `servctl --help`, `--version`, `system info`, minimal `doctor`, and read-only `packages status` through capability-checked core engine dispatch and registered backends.
 - [x] M1-03: add schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, and redacted stderr diagnostic logging through `LocalReadContext`.
+- [x] M0-09/M1-07 (provider-neutral portion): add a VM run-manifest validator, safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` targets. Actual VM/CI execution remains pending.
 - [x] Add unit/fixture tests for error envelopes, redaction, registry behavior, OS-release parsing, package-status parsing, native failures, output limits, process timeouts, interrupted/unknown outcomes, and configuration/logging.
 
 ## Owner decisions and open gates
@@ -41,6 +42,6 @@ target/release/servctl packages status --json
 target/release/servctl doctor --json
 ```
 
-All commands passed with the pinned Rust 1.101.0 toolchain. The workspace contains 35 passing unit/fixture tests, including descendant process-group cleanup and configuration/logging. Additional CLI checks passed for a custom debug configuration with stderr diagnostics and valid JSON stdout, and for an invalid schema returning a valid `invalid_input` JSON envelope with exit code 2. The release binary also returned a valid `invalid_input` JSON envelope with exit code 2 when invoked with `--json` and no subcommand.
+All commands passed with the pinned Rust 1.101.0 toolchain. The workspace contains 35 passing unit/fixture tests, including descendant process-group cleanup and configuration/logging. Additional CLI checks passed for a custom debug configuration with stderr diagnostics and valid JSON stdout, and for an invalid schema returning a valid `invalid_input` JSON envelope with exit code 2. The release binary also returned a valid `invalid_input` JSON envelope with exit code 2 when invoked with `--json` and no subcommand. `make vm-test` passed six Python safety tests, and `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest.
 
 The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run.

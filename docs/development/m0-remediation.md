@@ -49,6 +49,11 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 - Added schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, redacted stderr diagnostics, and validated configuration in `LocalReadContext`. See the [configuration contract](../architecture/configuration-contract.md).
 - The follow-up workspace has **35 passing tests**; custom debug-config and invalid-config CLI checks also passed.
 
+## Provider-neutral VM test foundation
+
+- Added a read-only VM run-manifest validator, six Python safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` commands. See the [VM test foundation](../../tests/vm/README.md).
+- The validator checks disposable-target flags, identity/snapshot/revision metadata, isolated networking, independent control, timeouts, paths, and evidence metadata. It does not execute a VM or select CI infrastructure; actual VM/CI execution remains pending under ADR-0009.
+
 ## Remaining owner and milestone actions
 
 - Resolve or formally retain the pending items in [owner decisions](owner-decisions.md).

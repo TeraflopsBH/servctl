@@ -8,3 +8,5 @@
 /local-signing/
 /tests/vm/images/
 /tests/vm/work/
+__pycache__/
+*.pyc

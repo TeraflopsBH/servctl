@@ -6,7 +6,7 @@
 
 ## Context
 
-The blueprint and plan require disposable Debian VM isolation, restricted fixtures, fault injection, and release gates, but no VM/CI/fixture harness or Debian evidence exists yet. Local tests are not release evidence. This ADR defines the required policy; it does not implement a harness, select a CI provider, or declare a platform supported.
+The blueprint and plan require disposable Debian VM isolation, restricted fixtures, fault injection, and release gates. A provider-neutral manifest validator and safety tests now exist, but no VM/CI execution harness or Debian evidence exists yet. Local tests are not release evidence. This ADR defines the required policy; it does not select a CI provider or declare a platform supported.
 
 ## Proposed decision
 
@@ -70,7 +70,7 @@ No module is declared supported until its VM acceptance tests pass for the named
 
 ## Consequences
 
-The VM/CI/fixture/fault-injection harness remains later implementation work. ADR-0007 packaging/trust deferral and ADR-0008 license deferral remain explicit; this ADR does not resolve either. No privileged or mutating test is run by this documentation revision.
+The provider-neutral manifest validator, example manifest, and safety tests are implemented. Actual VM/CI execution, snapshot orchestration, independent control-channel integration, and the complete fault-injection harness remain later implementation work. ADR-0007 packaging/trust deferral and ADR-0008 license deferral remain explicit; this ADR does not resolve either. No privileged or mutating test is run by this documentation revision.
 
 ## Verification
 
