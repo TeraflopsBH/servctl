@@ -24,6 +24,30 @@ impl SystemModule {
     }
 }
 
+pub struct HostnameModule;
+
+impl HostnameModule {
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "hostname",
+            name: "Hostname",
+            description: "Static and kernel hostname mutation with durable recovery",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemHostnameSet],
+            operations: vec![OperationDescriptor {
+                id: "system.hostname.set",
+                operation_type: "mutation",
+                request_schema: "system.hostname.set.request.v1",
+                plan_schema: "system.hostname.set.plan.v1",
+                output_schema: "system.hostname.set.output.v1",
+                resources: vec!["etc/hostname", "proc/sys/kernel/hostname", "etc/hosts"],
+                risk: RiskClass::Reversible,
+                capabilities: vec![Capability::SystemHostnameSet],
+            }],
+        }
+    }
+}
+
 pub struct PackagesModule;
 
 impl PackagesModule {
@@ -62,6 +86,18 @@ mod tests {
         assert_eq!(packages.id, "packages");
         assert_eq!(packages.operations[0].id, "packages.status");
         assert_eq!(packages.operations[0].risk, RiskClass::ReadOnly);
+    }
+
+    #[test]
+    fn hostname_descriptor_is_reversible_and_scoped() {
+        let hostname = HostnameModule::descriptor();
+        assert_eq!(hostname.operations[0].id, "system.hostname.set");
+        assert_eq!(hostname.operations[0].risk, RiskClass::Reversible);
+        assert_eq!(
+            hostname.operations[0].capabilities,
+            vec![Capability::SystemHostnameSet]
+        );
+        assert!(hostname.operations[0].resources.contains(&"etc/hosts"));
     }
 
     #[test]

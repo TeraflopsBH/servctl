@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -123,6 +123,10 @@ pub struct OperationPlan {
     pub operation_id: OperationId,
     pub operation_type: String,
     pub request_digest: String,
+    /// Non-secret typed request parameters needed by the backend.
+    /// Empty maps are omitted so existing schema-1 plans remain compatible.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, String>,
     pub changes: Vec<PlannedChange>,
     pub resource_keys: Vec<String>,
     pub preconditions: Vec<StateFingerprint>,
@@ -150,6 +154,13 @@ impl OperationPlan {
         if !is_sha256(&self.request_digest) {
             return Err(ServctlError::invalid_input(
                 "plan request digest must be lowercase SHA-256",
+            ));
+        }
+        if self.parameters.keys().any(|key| key.trim().is_empty())
+            || self.parameters.values().any(|value| value.is_empty())
+        {
+            return Err(ServctlError::invalid_input(
+                "plan parameters must have non-empty keys and values",
             ));
         }
         if self.resource_keys.is_empty()
@@ -355,6 +366,7 @@ mod tests {
             operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
+            parameters: Default::default(),
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),
@@ -385,6 +397,23 @@ mod tests {
             canonical_json(&value).unwrap(),
             r#"{"a":{"c":3,"d":2},"b":1}"#
         );
+    }
+
+    #[test]
+    fn typed_parameters_are_digest_bound_and_empty_maps_stay_compatible() {
+        let without_parameters = sample_plan().bind().unwrap();
+        let encoded = serde_json::to_value(&without_parameters).unwrap();
+        assert!(encoded.get("parameters").is_none());
+
+        let mut with_parameters = sample_plan();
+        with_parameters
+            .parameters
+            .insert("hostname".to_string(), "servctl-test".to_string());
+        let bound = with_parameters.bind().unwrap();
+        assert_ne!(bound.plan_digest, without_parameters.plan_digest);
+        bound.verify_digest().unwrap();
+        let encoded = serde_json::to_value(&bound).unwrap();
+        assert_eq!(encoded["parameters"]["hostname"], "servctl-test");
     }
 
     #[test]

@@ -3,13 +3,13 @@ use std::process;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
-use servctl_backends::{PackageStatusBackend, SystemInfoBackend};
+use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend};
 use servctl_core::{
     BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck, DoctorReport, DoctorStatus,
     Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry, PackageStatus, ReadContext,
     ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
-use servctl_modules::{PackagesModule, SystemModule};
+use servctl_modules::{HostnameModule, PackagesModule, SystemModule};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -140,6 +140,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
 fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     let mut registry = ModuleRegistry::new();
     registry.register(SystemModule::descriptor())?;
+    registry.register(HostnameModule::descriptor())?;
     registry.register(PackagesModule::descriptor())?;
     Ok(registry)
 }
@@ -147,6 +148,7 @@ fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
 fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     let mut registry = BackendRegistry::new();
     registry.register(SystemInfoBackend::descriptor())?;
+    registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
     Ok(registry)
 }

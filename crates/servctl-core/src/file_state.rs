@@ -1064,6 +1064,7 @@ mod tests {
             operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
             operation_type: "system.hostname.set".to_string(),
             request_digest: "a".repeat(64),
+            parameters: Default::default(),
             changes: vec![PlannedChange {
                 resource_key: "hostname".to_string(),
                 action: "set".to_string(),
