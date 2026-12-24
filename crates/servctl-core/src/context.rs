@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::{Capability, PackageStatusReader, ServctlError, SystemInfoReader};
+use crate::{Capability, Config, PackageStatusReader, ServctlError, SystemInfoReader};
 
 pub trait ReadContext {
+    fn config(&self) -> &Config;
     fn system_info(&self) -> &dyn SystemInfoReader;
     fn package_status(&self) -> &dyn PackageStatusReader;
     fn require(&self, capability: Capability) -> Result<(), ServctlError>;
@@ -12,6 +13,7 @@ pub struct LocalReadContext<'a> {
     system: &'a dyn SystemInfoReader,
     packages: &'a dyn PackageStatusReader,
     capabilities: BTreeSet<Capability>,
+    config: Config,
 }
 
 impl<'a> LocalReadContext<'a> {
@@ -24,11 +26,21 @@ impl<'a> LocalReadContext<'a> {
             system,
             packages,
             capabilities: capabilities.into_iter().collect(),
+            config: Config::default(),
         }
+    }
+
+    pub fn with_config(mut self, config: Config) -> Self {
+        self.config = config;
+        self
     }
 }
 
 impl ReadContext for LocalReadContext<'_> {
+    fn config(&self) -> &Config {
+        &self.config
+    }
+
     fn system_info(&self) -> &dyn SystemInfoReader {
         self.system
     }
@@ -99,5 +111,14 @@ mod tests {
         assert!(context.require(Capability::SystemRead).is_ok());
         let error = context.require(Capability::PackagesRead).unwrap_err();
         assert_eq!(error.code, crate::ErrorCode::Authorization);
+    }
+
+    #[test]
+    fn read_context_carries_validated_configuration() {
+        let config =
+            crate::Config::parse("schema_version = 1\n[core]\nlog_level = \"debug\"\n").unwrap();
+        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead])
+            .with_config(config);
+        assert_eq!(context.config().core.log_level, crate::LogLevel::Debug);
     }
 }

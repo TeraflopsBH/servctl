@@ -1,13 +1,13 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{PackageStatusBackend, SystemInfoBackend};
 use servctl_core::{
-    BackendRegistry, Capability, DoctorCheck, DoctorReport, DoctorStatus, Envelope, ErrorCode,
-    LocalReadContext, ModuleRegistry, PackageStatus, ReadContext, ReadEngine, ReadOperation,
-    ReadOutput, ServctlError, SystemInfo,
+    BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck, DoctorReport, DoctorStatus,
+    Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry, PackageStatus, ReadContext,
+    ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
 use servctl_modules::{PackagesModule, SystemModule};
 
@@ -21,6 +21,10 @@ struct Cli {
     /// Emit a JSON result envelope on stdout.
     #[arg(long, global = true)]
     json: bool,
+
+    /// Read configuration from PATH instead of /etc/servctl/servctl.toml.
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -82,6 +86,11 @@ fn main() {
 }
 
 fn execute(cli: Cli) -> Result<(), ServctlError> {
+    let config = match cli.config.as_deref() {
+        Some(path) => Config::load(path)?,
+        None => Config::load_default()?,
+    };
+    let logger = DiagnosticLogger::new(config.core.log_level);
     let engine = ReadEngine::new(built_in_registry()?, built_in_backend_registry()?);
     let system_backend = SystemInfoBackend::new();
     let package_backend = PackageStatusBackend::new();
@@ -89,7 +98,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         &system_backend,
         &package_backend,
         [Capability::SystemRead, Capability::PackagesRead],
-    );
+    )
+    .with_config(config);
+    logger.log(LogLevel::Debug, "read engine initialized")?;
 
     match cli.command {
         Some(Commands::System(SystemCommands::Info)) => {

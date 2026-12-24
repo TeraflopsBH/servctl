@@ -5,7 +5,7 @@
 
 This document specifies proposed ports and safety rules. It does not approve an adapter, advertise support, or authorize a mutation.
 
-**Implementation status:** the current read-only slice implements closed read adapters, module/backend registration, capability-checked read dispatch, fixed dpkg arguments, safe cwd/stdin/environment settings, bounded output, process-group cleanup, and separate exit/signal and interrupted/unknown outcomes. The concrete mutation `ExecutionContext`, mutation ports, journal integration, and sensitive-operation cancellation policy remain proposed M2 work; this document does not claim their implementation.
+**Implementation status:** the current read-only slice implements closed read adapters, module/backend registration, capability-checked read dispatch with validated TOML configuration, fixed dpkg arguments, safe cwd/stdin/environment settings, bounded output, process-group cleanup, and separate exit/signal and interrupted/unknown outcomes. The concrete mutation `ExecutionContext`, mutation ports, journal integration, and sensitive-operation cancellation policy remain proposed M2 work; this document does not claim their implementation.
 
 ## 1. Dependency direction and registration
 
@@ -25,7 +25,7 @@ Registration rejects duplicate IDs, unknown operation types, missing capabilitie
 
 ## 2. Read and execution contexts
 
-`ReadContext` contains validated configuration, actor/read-authorization information, and read-only ports only. It can inspect native state and discover availability; it cannot mutate configuration, acquire a persistent mutation lock, or write privileged state.
+`ReadContext` contains validated configuration, actor/read-authorization information, and read-only ports only. It can inspect native state and discover availability; it cannot mutate configuration, acquire a persistent mutation lock, or write privileged state. The current bootstrap implements the configuration and read-capability portions; actor attribution and the concrete mutation execution context remain M2 work. See the [configuration contract](configuration-contract.md).
 
 `ExecutionContext` is created only by the operation engine after exact plan confirmation, authorization, revalidation, locking, and durable intent/recovery/audit setup. It contains the approved plan digest, operation/resource scope, required capabilities, lock/journal/audit handles, and only the mutation ports approved for that plan. Modules receive it through the engine; they cannot construct an unrestricted execution context or invoke an alternative authorization path.
 

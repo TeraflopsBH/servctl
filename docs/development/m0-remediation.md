@@ -44,6 +44,11 @@ All commands passed. The workspace has **29 passing unit/fixture tests**, includ
 
 No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.
 
+## Subsequent M1 configuration slice
+
+- Added schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, redacted stderr diagnostics, and validated configuration in `LocalReadContext`. See the [configuration contract](../architecture/configuration-contract.md).
+- The follow-up workspace has **35 passing tests**; custom debug-config and invalid-config CLI checks also passed.
+
 ## Remaining owner and milestone actions
 
 - Resolve or formally retain the pending items in [owner decisions](owner-decisions.md).

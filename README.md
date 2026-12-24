@@ -28,4 +28,12 @@ servctl packages status --json
 servctl doctor --json
 ```
 
+## Configuration
+
+Configuration is read from `/etc/servctl/servctl.toml` when present; missing files use safe defaults without writes. Use `--config PATH` to select another read-only file. Diagnostics go to stderr, and sensitive values are redacted. See the [configuration contract](docs/architecture/configuration-contract.md).
+
+```sh
+servctl --config /path/to/servctl.toml system info --json
+```
+
 No destructive or privileged integration tests should be run on the development host. Debian VM and packaging gates remain pending; see `docs/development/plan.md`.
