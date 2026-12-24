@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run the M1-11 package lifecycle matrix inside a disposable Debian container.
+"""Run the M1-11 package lifecycle matrix in a disposable Debian environment.
 
-This is container-only development evidence, not ADR-0009 VM or release evidence.
-The script refuses to run outside Docker and requires an explicit opt-in.
+Container and VM execution are separate, explicitly opted-in modes. VM mode
+verifies the guest identity before mutation and produces VM evidence; it does
+not by itself establish release acceptance.
 """
 
 from __future__ import annotations
@@ -104,14 +105,45 @@ def make_variant(original: Path, version: str, work: Path) -> Path:
     return destination
 
 
+def require_debian() -> None:
+    os_release = Path("/etc/os-release").read_text(encoding="utf-8")
+    require(re.search(r"(?m)^ID=debian$", os_release) is not None, "lifecycle tests require Debian")
+
+
 def require_docker_debian() -> None:
     require(Path("/.dockerenv").exists(), "refusing to run outside a Docker container")
     require(
         os.environ.get("SERVCTL_ALLOW_CONTAINER_LIFECYCLE") == "1",
         "container lifecycle testing requires SERVCTL_ALLOW_CONTAINER_LIFECYCLE=1",
     )
-    os_release = Path("/etc/os-release").read_text(encoding="utf-8")
-    require(re.search(r"(?m)^ID=debian$", os_release) is not None, "lifecycle tests require Debian")
+    require_debian()
+
+
+def require_vm_debian(name: str, vm_uuid: str, virtualization: str) -> dict[str, str]:
+    require(
+        os.environ.get("SERVCTL_ALLOW_VM_LIFECYCLE") == "1",
+        "VM lifecycle testing requires SERVCTL_ALLOW_VM_LIFECYCLE=1",
+    )
+    require(not Path("/.dockerenv").exists(), "VM lifecycle testing must not run in a container")
+    require_debian()
+    require(all((name, vm_uuid, virtualization)), "VM identity and virtualization are required")
+
+    actual_name = run(["hostname"]).stdout.strip()
+    require(actual_name == name, f"VM hostname mismatch: expected {name}, observed {actual_name}")
+    uuid_path = Path("/sys/class/dmi/id/product_uuid")
+    require(uuid_path.is_file(), "VM UUID is not exposed through DMI")
+    actual_uuid = uuid_path.read_text(encoding="utf-8").strip().lower()
+    require(actual_uuid == vm_uuid.lower(), f"VM UUID mismatch: expected {vm_uuid}, observed {actual_uuid}")
+    actual_virtualization = run(["systemd-detect-virt"]).stdout.strip()
+    require(
+        actual_virtualization == virtualization,
+        f"virtualization mismatch: expected {virtualization}, observed {actual_virtualization}",
+    )
+    return {
+        "vm_name": actual_name,
+        "vm_uuid": actual_uuid,
+        "virtualization": actual_virtualization,
+    }
 
 
 def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
@@ -330,18 +362,35 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, default=Path("/artifacts"))
     parser.add_argument("--output", type=Path, default=Path("/out"))
+    parser.add_argument("--environment", choices=("container", "vm"), default="container")
+    parser.add_argument("--run-id", type=uuid.UUID)
+    parser.add_argument("--vm-name")
+    parser.add_argument("--vm-uuid")
+    parser.add_argument("--virtualization")
     args = parser.parse_args(argv)
+    run_id = str(args.run_id) if args.run_id is not None else str(uuid.uuid4())
     results = {
         "schema_version": SCHEMA_VERSION,
-        "run_id": str(uuid.uuid4()),
+        "run_id": run_id,
         "status": "running",
-        "container_only": True,
+        "execution_environment": args.environment,
+        "container_only": args.environment == "container",
         "vm_evidence": False,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "steps": [],
     }
     try:
-        require_docker_debian()
+        if args.environment == "container":
+            require_docker_debian()
+        else:
+            require(
+                all((args.vm_name, args.vm_uuid, args.virtualization)),
+                "VM mode requires --vm-name, --vm-uuid, and --virtualization",
+            )
+            results["target"] = require_vm_debian(
+                args.vm_name, args.vm_uuid, args.virtualization
+            )
+            results["vm_evidence"] = True
         candidates = [
             path
             for path in args.artifacts.glob("servctl_*.deb")
