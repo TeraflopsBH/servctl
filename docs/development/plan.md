@@ -1,0 +1,347 @@
+# servctl — Development and Bootstrap Plan
+
+| | |
+|---|---|
+| Version | 0.2 |
+| Date | 12 December 2026 |
+| Status | Implementation plan; tasks are not started unless independently verified |
+| Architectural authority | `docs/architecture/architecture.blueprint.v0.2.md` |
+| Supersedes | Initial architecture review for implementation sequencing (retain it as history) |
+
+## 1. Objective
+
+Bootstrap a maintainable Rust project that can safely inspect and administer a conventional Debian server through a shared operation engine. The initial engineering deliverable is a small installable system with one complete, tested mutation lifecycle, not all P1 modules. The first usable standalone release precedes remote API and plugin development.
+
+**Success criterion:** servctl can be installed and removed without disrupting native services; it can show system information and package status, preview a hostname change, execute it when authorized, verify it, recover from known failure modes, and leave useful durable diagnostics.
+
+The blueprint is normative. The task ordering and proposed defaults here may change through documented architectural decisions. All tasks below are initially unchecked. No code, repository, key, CI environment or package artifacts are presumed to exist.
+
+## 2. Execution rules
+
+- Work in small reviewable vertical slices. A milestone is complete only when its acceptance gate passes, not merely when code compiles.
+- Use feature branches and review changes to privilege, filesystem, native command execution and recovery code. Keep Cargo.lock and CI configuration under version control.
+- Do not implement dangerous mutations ahead of their safety gates; no network/storage destructive tests on the development host.
+- All interfaces call the same engine; no direct mutation from CLI or TUI.
+- Preserve native configuration ownership. Refuse unsupported operations rather than guessing.
+- No mandatory background service, database, Docker, polkit, API or plugin runtime in the bootstrap.
+- Record major decisions in ADRs. Mark open decisions explicitly; do not build around unreviewed assumptions.
+- Every implementation task includes documentation, relevant tests, error behavior, and a review of privilege and side effects.
+
+## 3. Milestone overview
+
+| Milestone | Deliverable | Depends on | Exit gate |
+|---|---|---|---|
+| M0 — Decisions | Reviewed architectural contracts | None | Support, trust, license and safety contracts decided |
+| M1 — Foundation | Compiling workspace, read-only CLI, dev `.deb`, test infrastructure | M0 (non-sensitive scaffold may overlap) | Clean VM installation/removal and read-only smoke tests |
+| M2 — First vertical slice | Journaled, locked, verified hostname mutation and recovery | M1 | Fault-injection and recovery acceptance matrix passes |
+| M3 — Local administration | TUI, services, packages, users, diagnostics | M2 | Shared engine parity and module-specific VM tests |
+| M4 — Network/storage | Read-only discovery, then narrowly supported writes | M3 safety foundation | Independent recovery and destructive safety gates |
+| M5 — Standalone release | Documented usable local tool, additional P2 modules as ready | M3; relevant M4 gates for advertised features | Signed release, support matrix, clean uninstall |
+| M6 — Optional API | Authenticated remote management | M5 | Reviewed privilege separation and adversarial tests |
+| M7 — Extensions | Official extension contract; optional isolated third-party plugins | Stable built-ins, M5 | Isolation and supply-chain gates |
+| M8 — Web UI | Independent API client | M6 | No new backend logic or weakened API guarantees |
+
+M7 and M8 may be sequenced independently after their prerequisites. M5 may omit unsupported M4/P2 features rather than release unsafe functionality. No schedule or staffing estimates are asserted.
+
+## 4. M0 — Architecture decisions and contracts
+
+**Goal:** make foundational design decisions concrete without overengineering a framework.
+
+| ID | Task | Acceptance evidence |
+|---|---|---|
+| M0-01 | Adopt v0.2 blueprint; archive v0.1 and initial review | Versioned files, explicit approval and change history |
+| M0-02 | Choose license, repository ownership and contribution policy | License selected by project owner; LICENSE and dependency compatibility recorded |
+| M0-03 | Confirm platform matrix and MSRV | Debian 13 amd64 proposed first; Debian 12 amd64/arm64 candidates; tested build toolchain and runtime prerequisites documented |
+| M0-04 | Approve trust model | Root/sudo local execution; unprivileged permitted reads; no automatic escalation; API/plugin boundaries deferred |
+| M0-05 | Specify operation/plan/error contracts | Typed plan, risk, authorization, confirmation binding, preconditions and legal outcome transitions |
+| M0-06 | Specify state/recovery/locking contract | Host-wide lock, journal format and permissions, durable intent, reconciliation, audit failure behavior |
+| M0-07 | Specify module/backend contract | Dependency direction, read/exec contexts, registration, native adapters, resource ownership |
+| M0-08 | Decide packaging/trust approach | Build tooling, package name, key provenance, local repository workflow, release policy |
+| M0-09 | Define test isolation and release gates | Disposable Debian VM strategy, fixture policy, fault injection, no destructive host tests |
+
+### Initial ADR backlog
+
+| ADR | Decision |
+|---|---|
+| ADR-0001 | Debian-native, terminal-first and no mandatory daemon |
+| ADR-0002 | Supported Debian versions, architectures, systemd assumptions and MSRV |
+| ADR-0003 | Local privileges and trusted computing base |
+| ADR-0004 | Typed operation lifecycle and plan confirmation |
+| ADR-0005 | File-based durable journal, audit and host-wide locking |
+| ADR-0006 | Backend adapters and native configuration ownership |
+| ADR-0007 | Debian distribution, package identity and trust bootstrap |
+| ADR-0008 | License and contribution model |
+
+Use a small ADR template: title, status, date, context, decision, considered alternatives, consequences, verification, supersedes. Record proposed defaults as proposed until approved. A final Rust ABI, multi-resource transaction framework and future API protocol are not M0 requirements.
+
+**Gate M0:** project owner accepts the proposed support/license choices; safety contracts and dependency direction are documented; unresolved questions are classified as blocking or deferred. No privileged mutation implementation before M0-04 through M0-07 are accepted.
+
+## 5. M1 — Workspace, CLI and Debian packaging foundation
+
+**Goal:** compile, test, package and install a tiny executable without changing managed native state.
+
+### 5.1 Repository bootstrap
+
+The following are implementation instructions for a human or coding agent. Run them from a new empty repository root, not inside an existing project without checking for conflicts. The document paths should already contain these two specifications. If initializing an existing repository, adapt the commands rather than overwriting its files.
+
+```sh
+# Verify prerequisites on the development host first.
+git --version
+rustc --version
+cargo --version
+
+# Initialize only if this is a new repository.
+git init
+mkdir -p crates docs/architecture docs/development docs/adr \
+  packaging/debian tests/fixtures tests/integration tests/vm
+
+cargo new --lib --vcs none crates/servctl-core
+cargo new --lib --vcs none crates/servctl-backends
+cargo new --lib --vcs none crates/servctl-modules
+cargo new --bin --vcs none crates/servctl-cli
+```
+
+Create the root `Cargo.toml` with this starting shape, after confirming the toolchain/edition decision. The 2024 edition and resolver 3 are proposed together; ensure the selected MSRV supports them and reconcile Cargo-generated package editions.
+
+```toml
+[workspace]
+members = [
+    "crates/servctl-core",
+    "crates/servctl-backends",
+    "crates/servctl-modules",
+    "crates/servctl-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Set rust-version and license after ADR-0002 and ADR-0008.
+```
+
+Make the CLI package build a binary named `servctl` using `[[bin]]` with `name = "servctl"` and `path = "src/main.rs"`. Wire path dependencies explicitly: backends and modules depend on core; CLI composes core, modules and backends. The core must not depend on CLI, modules or backends. Introduce external dependencies only as required; use workspace dependency declarations when shared. Add `servctl-tui` in M3. Keep LICENSE pending the owner decision; do not choose a license silently.
+
+Add `.gitignore` (at least `/target/`, local signing material and test VM images), README, contribution/testing instructions and appropriate Rust toolchain metadata. Commit Cargo.lock, not build artifacts or credentials.
+
+### 5.2 Task backlog
+
+| ID | Task | Acceptance evidence |
+|---|---|---|
+| M1-01 | Create workspace, lint policy and dependency graph | Workspace builds; binary name correct; no reverse dependencies |
+| M1-02 | Add typed errors and stable JSON result envelope | Unit tests for error codes, redaction and serialization |
+| M1-03 | Configuration loading, validation and logging | Safe defaults without config; invalid config actionable; unprivileged reads do not write root-owned paths |
+| M1-04 | Module registry and read-only backend ports | Built-in registration; duplicate IDs rejected; no initialization mutation |
+| M1-05 | Implement `--help`, `--version`, `system info`, `doctor` (minimal) | Runs without root on target Debian; useful diagnostics; JSON output remains valid |
+| M1-06 | Implement read-only `packages status` | No APT refresh or dpkg mutation; fixture and real-VM validation |
+| M1-07 | Set up CI and VM runner | Format, lint, tests, locked build; explicit disposable VM target and isolation |
+| M1-08 | Build development Debian package | Installs `/usr/bin/servctl`, docs and config; no enabled services or native config changes |
+| M1-09 | Create test signed APT repository | Repository-only key trust, consistent artifacts/indexes; invalid signatures rejected |
+| M1-10 | Implement thin installer and documentation | Idempotent trust setup; unsupported platform rejected; existing-system APT instructions |
+| M1-11 | Exercise package lifecycle | Fresh install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles; native services untouched |
+
+Development package signing may use ephemeral test keys. Production keys, publishing infrastructure and actual external repository addresses are separate owner-controlled decisions. For the package build, choose a Debian packaging workflow (e.g. debhelper and a source package, or a justified equivalent) in ADR-0007. Document the actual invocation once packaging files exist. No build command for an unimplemented packaging configuration is asserted to work.
+
+### 5.3 Baseline developer checks
+
+Once the workspace and lockfile exist, run:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+cargo run --locked -p servctl-cli -- --help
+```
+
+CI must also run the documented Debian VM suite and package lifecycle tests, using a controlled VM target. The local Rust test command alone is not release evidence.
+
+**Gate M1:** a development `.deb` installs on a fresh supported Debian VM and existing test host, `servctl --version`, read-only `system info`/`packages status`/`doctor` work, no background service is started and removing the package leaves native state intact. Signed local repository verification and the installer are tested. No write operation advertised yet.
+
+## 6. M2 — Safety kernel and first complete vertical slice
+
+**Goal:** exercise the operation model with a bounded but real native write before expanding functionality.
+
+### 6.1 Implementation order (dependencies are strict)
+
+| ID | Task | Depends on | Acceptance evidence |
+|---|---|---|---|
+| M2-01 | Implement typed operation descriptors, requests, plans and outcomes | M0-05, M1 | State transition tests; stable errors; unknown is distinct from failed |
+| M2-02 | Implement local authorization and confirmation policy | M2-01 | Unprivileged mutation denied; exact plan bound; non-interactive safeguards |
+| M2-03 | Implement secure filesystem/state adapter and host-wide lock | M2-01 | Cross-process contention, permissions and symlink tests; native lock coexistence |
+| M2-04 | Implement durable journal, redacted audit and recovery material | M2-03 | Crash-consistent intent; corrupt state fails closed; audit write failure blocks mutation |
+| M2-05 | Implement engine orchestration, revalidation and reconciliation | M2-02–04 | Fake backend tests for each failure/interruption boundary |
+| M2-06 | Implement hostname inspect/plan/apply/verify/recover adapter | M2-05 | Native behavior tested; no incidental changes; restoration supported and verified |
+| M2-07 | Wire CLI preview, apply, JSON, history and recovery commands | M2-06 | Shared engine; consistent exit codes; no direct CLI native writes |
+| M2-08 | Add VM fault-injection tests and operator recovery docs | M2-07 | Full matrix below passes; recovery guidance verified on target VM |
+
+Use an engine-owned execution context for write calls. The initial lock is host-wide and cross-process; resource metadata still exists in plans for audit, stale checks and future finer-grained coordination. Journal writes must precede mutation; ensure that every execution/recovery path records a truthful outcome or leaves durable evidence of uncertainty. Recovery and stale-plan handling are not follow-up features.
+
+### 6.2 First operation: `system.hostname.set`
+
+Support a clearly documented subset of conventional Debian hostname configuration. Inspect static/transient hostname and relevant native files/metadata, document the adapter's chosen native API, and identify whether `/etc/hosts` or another external manager needs separate handling. Do not silently rewrite `/etc/hosts`, DNS, cloud-init or networking; refuse configurations where the chosen operation cannot be safely applied or restored. Preview exactly which resources change. Validate hostname syntax and reject unsafe input. Recovery restores the relevant previous state and verifies it. The VM suite must include persistent behavior after reboot where applicable.
+
+Proposed CLI contract (implement only at its milestone):
+
+```sh
+servctl system info --json
+servctl packages status --json
+servctl system hostname set servctl-test --dry-run
+sudo servctl system hostname set servctl-test
+sudo servctl operations list
+sudo servctl operations show OPERATION_ID
+sudo servctl operations recover OPERATION_ID
+servctl doctor --json
+```
+
+`OPERATION_ID` is a placeholder returned by the implemented engine. Execute hostname changes only in the disposable development VM during bootstrap. A dry-run must not mutate native state; apply is separately authorized and confirms the actual current plan.
+
+### 6.3 M2 acceptance matrix
+
+| Case | Required result |
+|---|---|
+| Unprivileged read | Permitted data returned; no privileged state writes |
+| Unprivileged apply | Authorization error; no native mutation |
+| Invalid hostname | Validation error before apply |
+| Dry-run | Accurate plan; no native mutation |
+| Identical desired state | Verified no-change result; no needless write |
+| Root/sudo apply | Exact approved change, verified against native state |
+| External edit after preview | Stale rejection; no overwrite |
+| Two writers | Serialized by cross-process lock or explicit busy error |
+| Recovery material cannot be persisted | Refuse before native mutation |
+| Audit unavailable before apply | Refuse before native mutation |
+| Native command fails before mutation | Verified failure/no change |
+| Native command partly changes state then fails | Reconcile; verified recovery or explicit unresolved result |
+| Verification mismatch | Documented recovery attempted; truthful status |
+| Process terminated after intent | Journal survives; no blind replay; reconcile under lock |
+| Process terminated after native write | Detect actual state and reconcile safely |
+| External edit before rollback | No overwrite of unexpected change; manual intervention if necessary |
+| Recovery failure | Persist original/recovery errors and block conflicting changes |
+| Audit failure after apply | Do not report clean success; retain recovery evidence |
+| Reboot during operation | Detect unresolved operation; reconcile before conflicting mutation |
+| Existing unsupported config | Explicit refusal, no mutation |
+| Reinstall/upgrade/removal | Config/history policy followed; native hostname not reset |
+
+Use a fake backend with deterministic failpoints for every state transition, and repeat representative failures in a real VM. Keep a test manifest with command, expected result and observed evidence, not just a checklist of implemented code.
+
+**Gate M2:** all matrix cases pass for the declared supported configuration, or the unsupported case is explicitly refused and tested. The core supports one complete native mutation without a daemon. Do not claim production safety solely because the happy path works.
+
+## 7. M3 — Interactive and foundational administration
+
+**Goal:** expose useful local administration without multiplying safety implementations.
+
+- [ ] M3-01 Add `servctl-tui` (Ratatui) and composition wiring; no-argument interactive entry point, terminal restoration and non-TTY fallback.
+- [ ] M3-02 Render the same typed plans, authorization errors, progress and outcomes as CLI. Confirm parity with the hostname slice.
+- [ ] M3-03 Implement systemd list/status first; then explicit start/stop/restart/enable/disable with per-operation risk, verification and downtime guidance.
+- [ ] M3-04 Extend APT status to explicit refresh, install, upgrade and repository operations in separate reviewed increments. Respect native locks, signature trust, interactive prompts and interrupted dpkg recovery. Never promise package rollback.
+- [ ] M3-05 Implement local users/groups read-only discovery, then create/modify; defer deletion with data loss until destructive policy is tested.
+- [ ] M3-06 Extend `doctor`, operation history, recovery guidance, JSON/exit-code contract and documentation.
+- [ ] M3-07 Create reusable module conformance tests; validate all advertised operations in supported Debian VMs.
+
+**Gate M3:** CLI and TUI invoke identical engine operations, non-interactive output is reliable, terminal state restored on supported exit paths, module-specific failures are tested, and no feature bypasses authorization, journal or lock policy. Package/service operations clearly state non-reversibility or downtime where relevant.
+
+## 8. M4 — Network and storage (high-risk work)
+
+**Goal:** add capabilities incrementally while protecting access and data. Read-only discovery may be prototyped earlier, but writes wait for the proven M2/M3 safety foundation.
+
+### Network workstream
+
+- [ ] M4-N1 Discover interfaces, addresses, routes, DNS and management ownership per interface; report conflicts/unknowns.
+- [ ] M4-N2 Choose one supported write backend using an ADR and fixture/VM evidence. NetworkManager, systemd-networkd and ifupdown support are separate capabilities, not interchangeable promises.
+- [ ] M4-N3 Implement narrow IP/DNS/route changes, native validation and drift checks. Do not migrate network managers.
+- [ ] M4-N4 Build independent rollback: durable snapshot, armed watchdog before apply, confirmation/rollback race handling, restart/reboot reconciliation. Use backend-native checkpoint or tested systemd timer/service as appropriate.
+- [ ] M4-N5 Test SSH disconnect, failed change, expiry, confirmation, external drift and reboot; use independent VM control channel. Refuse changes without adequate recovery coverage.
+- [ ] M4-N6 Add bridges/VLANs/bonds only as supported; implement nftables/firewall ownership and validation separately. Never overwrite unrelated rules.
+
+### Storage workstream
+
+- [ ] M4-S1 Discover block devices, stable identifiers, mounts, filesystems, holders and root/boot/swap relationships.
+- [ ] M4-S2 Implement narrowly scoped mount/unmount and persistent mount configuration with secure native config edits and verification.
+- [ ] M4-S3 Define explicit protected-target policy, stable target binding and typed destructive confirmation. Revalidate immediately before action.
+- [ ] M4-S4 Add partitioning/formatting only after isolated disposable virtual disk tests; no physical developer disks; test ambiguous identity, in-use devices, partial failure and reboot.
+- [ ] M4-S5 Decide quota and Btrfs/ZFS scope separately. Unsupported operations remain absent or read-only.
+
+**Gate M4:** network rollback works without the original terminal or a permanent servctl daemon, protected storage is refused, uncertain outcomes are explicit, and all advertised write backends pass their isolated VM tests. An unimplemented or inadequately tested backend is not advertised as supported.
+
+## 9. M5 — First usable standalone release
+
+Expand P2 modules only as safe and useful: sharing (Samba/NFS), backup policy and restoration, monitoring, SSH/security assessment and hardening. Each follows the existing module contract and owns only its declared resources. Backup/restore must be independently verified; audit and configuration snapshots are not user-data backups. Security recommendations must delegate firewall mutations to network and service lifecycle actions to services.
+
+Release scope is decided using test evidence, not by the number of completed modules. M3 functionality plus any gated M4/P2 features may be sufficient; explicitly list unsupported operations. Keep the first release local, terminal-first and independent of an API.
+
+### Release checklist
+
+- [ ] Published support matrix per Debian release, architecture and backend.
+- [ ] Stable CLI commands, JSON schema/exit codes and config/journal compatibility documented.
+- [ ] User guides for installation, privilege, dry-run, auditing, recovery and uninstall.
+- [ ] VM test evidence for every advertised mutation, package lifecycle, upgrades with state and unresolved journal behavior.
+- [ ] Security review of native execution, filesystem paths, privilege and secret redaction; dependency/license audit.
+- [ ] Release version/package revision selected; locked reproducible-build process documented and artifacts checked.
+- [ ] Repository Release/InRelease signed, package indexes generated from final artifacts, signatures/checksums verified; no same-version replacement.
+- [ ] Standalone artifacts authenticated with signed manifest/detached signatures and trusted key documentation.
+- [ ] Installer verified on supported fresh VM; apt install/upgrade path on existing VM verified.
+- [ ] Uninstall/purge policy tested; native services continue working without servctl.
+- [ ] Known limitations and recovery guidance included in release notes.
+
+**Gate M5:** all checks applicable to advertised features pass; no outstanding critical privilege, data-loss, connectivity or recovery defect. The project owner approves actual publication. Build and test locally even if release infrastructure is not yet available.
+
+## 10. M6 — Optional HTTP API (deferred)
+
+- [ ] Write a separate API threat model and ADR for unprivileged frontend, local IPC and narrowly scoped privileged execution.
+- [ ] Define principal, authentication, role/capability mapping, plan binding and trusted executor-side authorization. Local Unix socket first where appropriate; authenticated loopback HTTP, explicit remote TLS opt-in.
+- [ ] Implement Axum transport, versioned schemas, durable operation IDs/status and documented cancellation/concurrency behavior.
+- [ ] Test authorization bypass, forged plans, stale requests, cross-user access, malformed inputs, rate limits, secrets, disconnects and restart recovery.
+- [ ] Package optional service/socket units without enabling them by default. Produce OpenAPI and secure deployment docs.
+
+**Gate M6:** remote mutation requires independent security review and adversarial integration tests. No root network listener or unrestricted privileged proxy; local installation remains independent.
+
+## 11. M7/M8 — Extensions and independent web interface (deferred)
+
+M7: establish official extension packaging/execution protocol after multiple built-ins have proven the interface. Decide isolation technology, API versioning, manifest signatures, capability grants, resource limits, revocation, compatibility and decommissioning. Research WASM/WASI versus subprocess isolation; no third-party code loaded into a root process. Ship only after boundary and hostile-extension tests pass.
+
+M8: choose frontend technology only after the API is stable. Build the independent web interface entirely as an API client. It must render existing plans, confirmations, permission failures, recovery and operation status without inventing backend operations. Review browser authentication, session handling, CSRF and secret handling before enabling remote administration.
+
+## 12. Test and CI policy
+
+| Frequency / stage | Required checks |
+|---|---|
+| Every change | Format, clippy, unit and contract tests, locked build |
+| Backend or engine changes | Fixture/integration tests; relevant real-VM mutation and failure tests |
+| Packaging change | Install/reinstall/upgrade/downgrade/remove/purge in disposable Debian VM |
+| Network/storage change | Dedicated isolated VM and independent recovery/control path; virtual disks only |
+| Release candidate | Full supported matrix, failure recovery, security and release provenance/signature checks |
+
+Keep fixtures free of credentials or private system data. VM orchestration should create clean snapshots and explicitly verify it is targeting a disposable VM. Do not make host root access or production signing keys a prerequisite for normal Rust CI. Test output records the Debian version, architecture, backend, build version and result. Choose the CI provider and VM tooling in M0/M1; no external service is assumed available.
+
+### Definition of done for an operation
+
+An operation is complete only if its support and scope are explicit; inputs validated; backend calls typed; authorization and risk enforced; plan preview accurate; state revalidated under lock; recovery/audit material durable; native outcome verified; failure/interruption handling tested; CLI/TUI reuse the same operation; docs and test evidence updated. Read-only queries explicitly avoid mutation and expose only permitted data. For irreversible operations, truthful recovery limits and destructive safeguards replace an impossible rollback promise.
+
+## 13. Immediate bootstrap queue for the next development session
+
+The following is the narrow first work package. Stop at the stated boundary rather than generating the entire project at once.
+
+- [ ] BOOT-01 Place these two Markdown documents under `docs/architecture/` and `docs/development/`; archive original files separately.
+- [ ] BOOT-02 Decide license and confirm initial Debian target/MSRV (ADR-0002 and ADR-0008).
+- [ ] BOOT-03 Initialize Git and minimum workspace from section 5.1; set up formatting, linting and locked build/test workflow.
+- [ ] BOOT-04 Draft ADR-0003–0006 and focused contracts for plan, outcome, errors, journal and backend ports. Review before mutation.
+- [ ] BOOT-05 Implement `servctl --help`, `--version`, `system info`, minimal `doctor`, and read-only package status through shared contracts.
+- [ ] BOOT-06 Establish disposable Debian VM runner and development `.deb` workflow; add signed test APT repository and thin installer incrementally.
+- [ ] BOOT-07 Run CI, package and VM smoke tests; report actual outputs, failures and open decisions. Do not start hostname mutation until M2 prerequisites are met.
+
+### Coding-agent handoff
+
+Use the following as the initial implementation instruction:
+
+> Read the v0.2 architecture blueprint and development plan in full. Implement only the immediate bootstrap queue, beginning with the minimal Rust workspace and read-only commands. Preserve all architectural constraints and keep unconfirmed owner decisions explicit. Do not implement privileged system mutations, network/storage configuration, HTTP API, database, plugin loader or web UI. Add tests, document commands, and verify the build using the available toolchain. Do not run destructive or privileged integration tests against the development host. Report exact files changed, test commands actually run, results and remaining blockers. Work in small reviewable commits; never claim a gate passed without evidence.
+
+## 14. Progress tracking and open decisions
+
+At project initialization create a milestone tracker (Git issues or a versioned Markdown tracker) referencing the task IDs above. Each issue should identify milestone, dependencies, risk, expected result, tests and acceptance evidence. Status values: proposed, ready, in progress, blocked, review, verified/done. A checked task links to a commit/test result, not a prediction.
+
+Provisional choices needing explicit owner review: license, Debian 13 amd64 initial target, MSRV/edition, packaging workflow, VM/CI tooling, repository domain and signing/trust management. Future decisions: backend ordering, supported network/firewall/storage scope, API and broker protocol, plugin runtime, frontend and database justification. Do not invent endpoints, credentials, publication domains or decisions not yet made.
+
+## 15. Final acceptance principle
+
+A successful servctl implementation makes Debian simpler to administer without becoming a prerequisite for its administration. A smaller, well-tested release is preferable to a larger release with uncertain state, uncontrolled privilege, hidden changes or unreliable recovery.
+
+**Powerful administration. Native Debian. No unnecessary complexity.**
