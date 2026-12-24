@@ -1,0 +1,12 @@
+FROM debian:13-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        apt-utils \
+        ca-certificates \
+        dpkg-dev \
+        gnupg \
+        libgcc-s1 \
+        python3 \
+    && rm -rf /var/lib/apt/lists/*

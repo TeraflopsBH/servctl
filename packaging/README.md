@@ -44,15 +44,38 @@ The package payload is limited to:
 There are no service units, init scripts, daemon setup, APT repository changes,
 or native hostname/network/storage operations. No maintainer script is supplied.
 
+## Container lifecycle tests
+
+After building the package in a Debian environment, run the optional Docker-based
+M1-11 matrix with:
+
+```sh
+make lifecycle-test
+```
+
+The target builds `packaging/Dockerfile.lifecycle`, runs with `--network none`,
+and mounts the test script and package artifacts read-only. Only
+`target/lifecycle-evidence/` is writable on the host. The harness refuses to run
+outside Docker without an explicit container-test opt-in. It covers fresh
+install, upgrade, downgrade refusal and explicit downgrade, reinstall, removal,
+purge, modified conffiles, native-file preservation, and an ephemeral signed APT
+repository with tampered-signature rejection. Test keys and repositories are
+created only inside the disposable container and are not committed.
+
+Results are written as `target/lifecycle-evidence/results-<run-id>.json`.
+These are **container-only development results**, not ADR-0009 VM evidence or
+release acceptance. Native systemd/service behavior and the complete VM
+installation/lifecycle matrix remain required in a disposable Debian VM.
+
 ## Verification boundary
 
 `make package` builds artifacts only; it does **not** install them. A Debian 13.8
 amd64 container build has produced an unsigned package and passed payload and
-extracted-binary read-only smoke checks; see `docs/development/bootstrap-status.md`
-for the exact evidence and non-fatal build warnings. Installation, upgrade,
-downgrade, reinstall, removal, purge, modified-conffile, signature, and Debian VM
-acceptance smoke tests still require a disposable Debian VM under ADR-0009. The
-current development host is not a supported Debian mutation target.
+extracted-binary read-only smoke checks. The container lifecycle matrix has also
+passed; see `docs/development/bootstrap-status.md` for exact evidence and
+non-fatal build warnings. Debian VM installation, lifecycle, signature, and
+acceptance tests remain required under ADR-0009. The current development host is
+not a supported Debian mutation target.
 
 Run the packaging contract tests and the complete local checks with:
 

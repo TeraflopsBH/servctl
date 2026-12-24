@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — Docker-based M1-11 lifecycle matrix passed
+
+Added `packaging/lifecycle_test.py`, `packaging/Dockerfile.lifecycle`, and the optional `make lifecycle-test` target. The harness runs only inside an explicitly opted-in Debian Docker container with networking disabled and read-only script/artifact mounts. It passed all 13 steps covering fresh install, upgrade, downgrade refusal and explicit downgrade, reinstall, removal, purge, modified conffiles, native-file preservation, signed-repository acceptance/download, and tampered-signature rejection. Results are retained in `target/lifecycle-evidence/results-9f281611-f6a2-45d2-8622-49b4726101a0.json`. Ephemeral keys/repositories were container-local and were not committed. These are container-only development results; native systemd behavior and the complete disposable-VM lifecycle matrix remain open ADR-0009 gates.
+
 ## 2026-12-24 — Debian 13 container package build completed
 
 Built an unsigned `servctl_0.1.0_amd64.deb`, debug-symbol package, native source archive, buildinfo, and changes file in a disposable Docker `debian:13-slim` environment (Debian 13.8, Cargo/Rust 1.85.1, debhelper 13.24.2). The final build used no container network and offline locked Cargo dependencies. Artifact inspection confirmed the binary, README/LICENSE/copyright documentation, one conffile entry, and no service or maintainer scripts; the extracted binary passed Debian read-only JSON smoke checks. Adjusted two digest-formatting helpers for Rust 1.85 Clippy compatibility and removed the duplicate legacy conffile declaration while adding an explicit docs manifest. Final artifacts are retained under the ignored `target/packaging/artifacts/` directory. Non-fatal `dwz` and `dpkg-shlibdeps` diversion warnings remain recorded. No servctl installation, Debian VM lifecycle test, or release acceptance is claimed.
