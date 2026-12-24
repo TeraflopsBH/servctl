@@ -64,4 +64,4 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 ## Local Debian packaging scaffolding — 2026-12-24
 
 - Added the owner-approved debhelper metadata, default conffile, isolated unsigned build driver, packaging documentation, and six packaging contract tests. See [the packaging workflow](../../packaging/README.md).
-- The native source-archive staging check passed with generated Cargo output excluded. A full `.deb` build was not run because `dh` is unavailable on the development host; no installation, package lifecycle, or VM acceptance is claimed.
+- The native source-archive staging check passed with generated Cargo output excluded. A subsequent Debian 13.8 container build produced the unsigned `.deb` and associated artifacts; payload checks and extracted-binary read-only smoke tests passed. Non-fatal `dwz` and `dpkg-shlibdeps` diversion warnings remain recorded. No host or VM servctl installation, package lifecycle, VM acceptance, or release claim is made.

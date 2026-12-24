@@ -702,6 +702,7 @@ fn verification_covers_plan(plan: &OperationPlan, verification: &Verification) -
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::fmt::Write as _;
     use std::fs;
     use std::path::PathBuf;
 
@@ -1162,10 +1163,11 @@ mod tests {
     }
 
     fn content_digest(contents: &[u8]) -> String {
-        Sha256::digest(contents)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let mut encoded = String::with_capacity(64);
+        for byte in Sha256::digest(contents).iter() {
+            write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        encoded
     }
 
     #[test]

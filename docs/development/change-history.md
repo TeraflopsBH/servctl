@@ -2,9 +2,13 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — Debian 13 container package build completed
+
+Built an unsigned `servctl_0.1.0_amd64.deb`, debug-symbol package, native source archive, buildinfo, and changes file in a disposable Docker `debian:13-slim` environment (Debian 13.8, Cargo/Rust 1.85.1, debhelper 13.24.2). The final build used no container network and offline locked Cargo dependencies. Artifact inspection confirmed the binary, README/LICENSE/copyright documentation, one conffile entry, and no service or maintainer scripts; the extracted binary passed Debian read-only JSON smoke checks. Adjusted two digest-formatting helpers for Rust 1.85 Clippy compatibility and removed the duplicate legacy conffile declaration while adding an explicit docs manifest. Final artifacts are retained under the ignored `target/packaging/artifacts/` directory. Non-fatal `dwz` and `dpkg-shlibdeps` diversion warnings remain recorded. No servctl installation, Debian VM lifecycle test, or release acceptance is claimed.
+
 ## 2026-12-24 — Local Debian packaging scaffolding added
 
-Added the owner-approved debhelper metadata, default conffile, isolated unsigned package build driver, packaging documentation, and six packaging contract tests under `packaging/` and `tests/packaging/`. Added `make package` and `make package-test`; the driver stages source below `target/` and keeps Cargo output outside the native source archive. No package was installed and no service or native configuration was changed. A full `.deb` build was not run because this host lacks `dh`; installation and lifecycle acceptance remain VM-gated. The latest `make check` passed **90 Rust tests**, **15 Python VM tests**, and **6 packaging contract tests**.
+Added the owner-approved debhelper metadata, default conffile, isolated unsigned package build driver, packaging documentation, and six packaging contract tests under `packaging/` and `tests/packaging/`. Added `make package` and `make package-test`; the driver stages source below `target/` and keeps Cargo output outside the native source archive. No package was installed and no service or native configuration was changed. At the scaffolding stage, the host-only build was blocked by missing `dh`; the subsequent Debian container build is recorded above. Installation and lifecycle acceptance remain VM-gated. The latest host `make check` passed **90 Rust tests**, **15 Python VM tests**, and **6 packaging contract tests**.
 
 ## 2026-12-24 — Provider-neutral VM harness prepared
 

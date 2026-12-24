@@ -37,14 +37,18 @@ class PackagingContractTests(unittest.TestCase):
         for forbidden in ("systemctl", "apt-get", "hostname", "postinst", "prerm", "postrm"):
             self.assertNotIn(forbidden, rules)
 
-    def test_default_config_and_conffile_match_contract(self):
-        config = (ROOT / "packaging/debian/servctl.toml").read_text(encoding="utf-8")
+    def test_default_config_and_debhelper_payload_contract(self):
+        debian = ROOT / "packaging/debian"
+        config = (debian / "servctl.toml").read_text(encoding="utf-8")
         self.assertIn("schema_version = 1", config)
         self.assertIn('log_level = "info"', config)
         self.assertIn("color = true", config)
+        # Compat 13 generates conffiles from installed /etc payload files;
+        # a second legacy conffiles list would duplicate the entry.
+        self.assertFalse((debian / "conffiles").exists())
         self.assertEqual(
-            (ROOT / "packaging/debian/conffiles").read_text(encoding="utf-8"),
-            "/etc/servctl/servctl.toml\n",
+            (debian / "servctl.docs").read_text(encoding="utf-8"),
+            "README.md\nLICENSE\n",
         )
 
     def test_no_service_or_maintainer_scripts_are_supplied(self):
