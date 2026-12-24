@@ -1,0 +1,15 @@
+Source: servctl
+Section: admin
+Priority: optional
+Maintainer: nedim <nedim@localhost>
+Build-Depends: debhelper-compat (= 13), cargo (>= 1.85), rustc (>= 1.85)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: servctl
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Debian-native terminal-first server administration
+ servctl provides read-only system and package diagnostics and a typed
+ operation safety kernel for subsequent reviewed administration features.
+ This is a local development package; native mutation support is not advertised.

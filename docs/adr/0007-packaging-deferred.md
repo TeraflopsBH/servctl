@@ -23,11 +23,11 @@ On 2026-12-24 the owner approved a **local debhelper development package** workf
 
 ## Consequences
 
-Local development packaging and ephemeral test repository workflows may proceed. Production packaging, publication, and CI infrastructure remain blocked on explicit owner decisions. No external publication is authorized by this ADR.
+Local development packaging metadata and an isolated unsigned build driver are implemented under `packaging/`; the full `.deb` build still requires debhelper in the build environment. Ephemeral test repository workflows may proceed as a separate increment. Production packaging, publication, and CI infrastructure remain blocked on explicit owner decisions. No external publication is authorized by this ADR.
 
 ## Verification
 
-Record the selected local workflow and test install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles, and signature rejection in disposable Debian VMs under ADR-0009 gates. Production infrastructure verification remains deferred.
+The debhelper metadata, default conffile, isolated source staging, native source-archive check, and packaging contract tests are implemented. A full `.deb` build has not been run on the development host because `dh` is unavailable; no package installation or VM lifecycle evidence is claimed. Record the selected local workflow and test install, upgrade, downgrade handling, reinstall, removal, purge, modified conffiles, and signature rejection in disposable Debian VMs under ADR-0009 gates when a build environment is available. Production infrastructure verification remains deferred.
 
 ## Supersedes
 

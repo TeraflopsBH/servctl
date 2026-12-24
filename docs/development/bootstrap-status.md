@@ -18,6 +18,7 @@
 - [x] M1-03: add schema-versioned TOML configuration loading/validation, safe missing-file defaults, `--config PATH`, and redacted stderr diagnostic logging through `LocalReadContext`.
 - [x] M0-09/M1-07 (provider-neutral portion): add a VM run-manifest validator, safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` targets.
 - [x] M0-09/M1-07 (harness portion): add a provider-neutral VM runner library with fail-closed target/snapshot preflight, isolated adapter execution, external process-group timeout, bounded evidence, and fake-adapter tests. No real adapter or VM execution is configured.
+- [x] M1-08 (packaging scaffolding): add debhelper metadata, an isolated unsigned local package build driver, a default conffile, packaging contract tests, and `make package`/`package-test`. Full `.deb` artifact and installation acceptance remain open below.
 - [x] M2-01/M2-02 (core portion): add typed plans, outcomes, canonical IDs/digests, exact confirmation binding, root/capability authorization, legal lifecycle transitions, and stable schema-1 error/envelope models.
 - [x] M2-03/M2-04 (core portion): add a file-backed state adapter with secure no-follow/ownership/permission checks, atomic journals, immutable intent and verified recovery material, redacted audit records, and a kernel-backed `flock` mutation lock. Temporary-directory tests include real cross-process lock contention and file-store engine success/audit-failure cases.
 - [x] M2-05 (fake-backend portion): add engine orchestration with precondition revalidation, mandatory readback, one verified recovery path, duplicate/unresolved-operation handling, deterministic failure-injection tests, and read-only reconciliation that never replays writes.
@@ -25,7 +26,7 @@
 
 ## Open gates and explicit non-claims
 
-- [ ] BOOT-06: Debian packaging, signed test APT repository, thin installer, and a provider-specific disposable Debian VM adapter/runner remain unimplemented. The provider-neutral harness and fake-adapter tests are complete; local debhelper development package workflow approved; production infrastructure deferred (ADR-0007).
+- [ ] BOOT-06: Debian packaging metadata and the isolated build driver are implemented, but a full `.deb` build is blocked on this host by missing debhelper (`dh`). Signed test APT repository, thin installer, and a provider-specific disposable Debian VM adapter/runner remain unimplemented. Local debhelper development workflow is approved; production infrastructure is deferred (ADR-0007).
 - [ ] BOOT-07: CI provider, package lifecycle tests, and VM smoke tests remain pending. Local Rust checks are not release evidence.
 - [ ] M2-06/M2-07: no native hostname adapter or mutation CLI commands are implemented. No privileged hostname, network, storage, package-lifecycle, or other host mutation has been run.
 - [ ] Native lock coexistence, crash/power interruption, reboot reconciliation, external-edit recovery, full-disk/unwritable audit, and the complete M2 acceptance matrix still require integration and disposable-VM evidence under ADR-0009.
@@ -45,6 +46,6 @@ target/release/servctl packages status --json
 target/release/servctl doctor --json
 ```
 
-`make check` passed formatting, Clippy with warnings denied, **90 Rust tests** (14 backend, 74 core, 2 module), the locked release build, and **15 Python VM tests** (6 manifest and 9 fake-adapter runner tests). CLI smoke checks returned valid versioned JSON success envelopes and a valid `invalid_input` error envelope with exit code 2. `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest. The runner tests use fake adapters only; no real VM or hypervisor execution occurred.
+`make check` passed formatting, Clippy with warnings denied, **90 Rust tests** (14 backend, 74 core, 2 module), the locked release build, **15 Python VM tests** (6 manifest and 9 fake-adapter runner tests), and **6 packaging contract tests**. CLI smoke checks returned valid versioned JSON success envelopes; `make vm-validate MANIFEST=tests/vm/example-manifest.json` accepted the example manifest. The runner tests use fake adapters only; no real VM or hypervisor execution occurred. `dpkg-parsechangelog` accepted the package changelog, and the isolated native source-archive check passed with generated Cargo output excluded. `make package` was invoked and correctly refused with status 2 because `dh` is unavailable; no `.deb` artifact was produced.
 
 The development host is Zorin OS, so `doctor` correctly reports a platform warning. No Debian VM, package installation, privileged mutation, network/storage operation, or destructive test was run. Local checks are not release evidence under ADR-0009.

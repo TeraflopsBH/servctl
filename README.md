@@ -24,7 +24,13 @@ cargo build --workspace --release --locked
 cargo run --locked -p servctl-cli -- --help
 ```
 
-The CLI binary is named `servctl`. Read-only commands are available through:
+The CLI binary is named `servctl`. The owner-approved local debhelper development
+package workflow is available through `make package`; it builds unsigned artifacts
+under `target/packaging/artifacts/` without installing them. See the [packaging
+workflow](packaging/README.md) for prerequisites and verification limits. Run its
+contract tests with `make package-test`.
+
+Read-only commands are available through:
 
 ```sh
 servctl system info --json
@@ -42,9 +48,9 @@ servctl --config /path/to/servctl.toml system info --json
 
 ## Test isolation
 
-Run the complete local checks with `make check`. The provider-neutral VM manifest validator and its safety tests are available through `make vm-test` and `make vm-validate MANIFEST=tests/vm/example-manifest.json`; see the [VM test foundation](tests/vm/README.md). Actual VM/CI execution remains pending.
+Run the complete local checks with `make check`. The provider-neutral VM manifest validator and its safety tests are available through `make vm-test` and `make vm-validate MANIFEST=tests/vm/example-manifest.json`; see the [VM test foundation](tests/vm/README.md). Packaging contract tests are available through `make package-test`. Actual VM/CI execution and package installation/lifecycle validation remain pending.
 
-No destructive or privileged integration tests should be run on the development host. Debian VM and packaging gates remain pending; see `docs/development/plan.md`.
+No destructive or privileged integration tests should be run on the development host. Debian VM and packaging acceptance gates remain pending; see `docs/development/plan.md`.
 
 ## Change history
 

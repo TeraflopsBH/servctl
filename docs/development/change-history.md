@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — Local Debian packaging scaffolding added
+
+Added the owner-approved debhelper metadata, default conffile, isolated unsigned package build driver, packaging documentation, and six packaging contract tests under `packaging/` and `tests/packaging/`. Added `make package` and `make package-test`; the driver stages source below `target/` and keeps Cargo output outside the native source archive. No package was installed and no service or native configuration was changed. A full `.deb` build was not run because this host lacks `dh`; installation and lifecycle acceptance remain VM-gated. The latest `make check` passed **90 Rust tests**, **15 Python VM tests**, and **6 packaging contract tests**.
+
 ## 2026-12-24 — Provider-neutral VM harness prepared
 
 Added `tests/vm/vm_runner.py` and `tests/vm/test_vm_runner.py`, and updated the VM harness documentation and bootstrap status. The harness validates target identity and safety properties before adapter execution, isolates adapters in spawned process sessions, enforces an external process-group timeout, bounds results, validates evidence paths, and refuses to overwrite evidence. Fake-adapter tests cover success, identity refusal, timeout, failure, and unsafe evidence handling. The CLI still refuses execution because no real adapter is configured; no VM, hypervisor, network, or host mutation was run.

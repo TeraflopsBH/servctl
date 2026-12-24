@@ -23,7 +23,7 @@
 
 The current code implements the **read-only CLI** subset and the **M2 safety-kernel core**: registered read descriptors, capability-checked read dispatch, fixed read adapters, hardened read command execution, typed plans/outcomes, exact confirmation and authorization, legal lifecycle transitions, stable schema-1 error envelopes, fake-backend mutation orchestration, and file-backed journal/lock/audit/recovery primitives. The file-store tests use temporary directories only.
 
-Native hostname mutation adapters, mutation CLI commands, full native reconciliation, and the VM harness are not implemented. Owner acceptance of ADR-0003 through ADR-0006 and ADR-0009 was recorded on 2026-12-24 for bootstrap scope with limits; native M2 conformance and ADR-0009 VM gates remain required before native mutation or support claims.
+Native hostname mutation adapters, mutation CLI commands, full native reconciliation, and provider-specific VM execution are not implemented. The provider-neutral VM harness and local packaging scaffolding are implemented separately. Owner acceptance of ADR-0003 through ADR-0006 and ADR-0009 was recorded on 2026-12-24 for bootstrap scope with limits; native M2 conformance and ADR-0009 VM gates remain required before native mutation or support claims.
 
 ## Verification actually run
 
@@ -51,12 +51,17 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 
 ## Provider-neutral VM test foundation
 
-- Added a read-only VM run-manifest validator, six Python safety tests, an example manifest, and `make check`/`vm-test`/`vm-validate` commands. See the [VM test foundation](../../tests/vm/README.md).
+- Added a read-only VM run-manifest validator, six manifest safety tests, nine fake-adapter runner tests, an example manifest, and `make check`/`vm-test`/`vm-validate` commands. See the [VM test foundation](../../tests/vm/README.md).
 - The validator checks disposable-target flags, identity/snapshot/revision metadata, isolated networking, independent control, timeouts, paths, and evidence metadata. It does not execute a VM or select CI infrastructure; actual VM/CI execution remains pending under ADR-0009.
 
 ## Remaining owner and milestone actions
 
 - **Completed 2026-12-24:** Owner decisions recorded — v0.2 blueprint adopted, MIT license selected, local owner-controlled repository with owner review, platform/toolchain approved for bootstrap, local packaging workflow approved, ADR-0001 through ADR-0006 and ADR-0009 accepted for bootstrap scope with limits. See [owner decisions](owner-decisions.md).
 - **Deferred:** final release MSRV/toolchain policy, per-operation/per-backend support matrix (requires VM evidence), repository ownership for publication, production signing/publication/CI infrastructure, production package identity and key provenance.
-- **M2 safety-kernel core completed locally:** typed contracts, authorization, fake-backend failure tests, and temporary-directory file-state/lock/journal/audit/recovery primitives. The latest `make check` passed **90 Rust tests** and **6 Python VM-manifest tests**, plus the locked release build.
+- **M2 safety-kernel core completed locally:** typed contracts, authorization, fake-backend failure tests, and temporary-directory file-state/lock/journal/audit/recovery primitives. The latest `make check` passed **90 Rust tests**, **15 Python VM tests**, and **6 packaging contract tests**, plus the locked release build.
 - **Still required:** native hostname adapter and mutation CLI commands (M2-06/M2-07), native integration and disposable-VM fault/recovery/reboot tests (M2-08), and the actual VM/CI harness. Do not run privileged mutation tests on the development host or claim Debian support from local tests.
+
+## Local Debian packaging scaffolding — 2026-12-24
+
+- Added the owner-approved debhelper metadata, default conffile, isolated unsigned build driver, packaging documentation, and six packaging contract tests. See [the packaging workflow](../../packaging/README.md).
+- The native source-archive staging check passed with generated Cargo output excluded. A full `.deb` build was not run because `dh` is unavailable on the development host; no installation, package lifecycle, or VM acceptance is claimed.

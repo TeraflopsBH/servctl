@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+
+CARGO ?= cargo
+CARGO_TARGET_DIR ?= target
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" $(CARGO) build --workspace --release --locked
+
+override_dh_auto_install:
+	install -D -m 0755 "$(CARGO_TARGET_DIR)/release/servctl" debian/servctl/usr/bin/servctl
+	install -D -m 0644 debian/servctl.toml debian/servctl/etc/servctl/servctl.toml
