@@ -4,7 +4,7 @@
 - Schema version: 1
 - Scope: local file-based state for the operation engine
 
-The M2 core includes a file-backed implementation of this contract, tested in temporary directories and in one native Debian QEMU/KVM hostname run. It uses versioned files rather than a database. SQLite requires a separate justified ADR. Production-path use beyond that configuration, native lock coexistence, crash/reboot recovery, and the complete disposable-VM acceptance matrix remain pending; this is not complete evidence of native mutation safety.
+The M2 core includes a file-backed implementation of this contract, tested in temporary directories and in separate native Debian QEMU/KVM M2-06 and M2-07 CLI recovery runs. It uses versioned files rather than a database. SQLite requires a separate justified ADR. Production-path use beyond those configurations, native lock coexistence, crash/reboot recovery, and the complete disposable-VM acceptance matrix remain pending; this is not complete evidence of native mutation safety.
 
 ## 1. Paths, identities, and secure file handling
 
@@ -85,6 +85,8 @@ Each line is a JSON object with `schema_version`, contiguous 1-based `sequence`,
 `recovery/manifest.json` has schema version 1 and identifies the operation, resource keys, recovery scope, native-state references, file paths where applicable, content digests, ownership/metadata requirements, and creation time. It contains only necessary native configuration/state metadata, not unnecessary secrets or user-data backups. The engine verifies the manifest and referenced content before intent is considered durable.
 
 A quarantine record has schema version 1, operation ID, affected resource keys, reason, creation time, and independent original/recovery errors. It blocks conflicting mutations for those resources. It is not deleted to make an error disappear; only a verified explicit recovery can clear it while preserving the historical records.
+
+Explicit recovery uses a new operation ID with `recovery_of` referencing the original. The engine copies and verifies the original recovery material before native recovery, retains the original intent/journal and independent errors, and clears quarantine only after verified restoration. A failure to clear quarantine is uncertain and is not reported as clean success; recovery chains are not supported in schema 1.
 
 ## 4. Durable mutation sequence
 

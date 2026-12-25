@@ -2,6 +2,14 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — M2-07 mutation CLI and linked recovery VM acceptance
+
+Added the M2-07 CLI slice in commit `37aaf89943e82ac0c09972c633dd8e69889b6258`: `system hostname set` preview/apply, `operations list/show/recover`, JSON envelopes, confirmation, and consistent exit-code handling through the shared mutation engine, with no direct CLI native writes. The linked recovery APIs and quarantine handling are in commits `a5b336a` and `45e95ea`.
+
+Ran the M2-07 mutation CLI in disposable Debian 13.8 amd64 QEMU/KVM run `b19f7e4e-71e7-4b10-aedf-a9821895f4b2` at source revision `37aaf89943e82ac0c09972c633dd8e69889b6258`. The 10-step run passed confirmed apply/readback/history, verified no-change, unprivileged denial, injected partial failure with `recovery_required`/`recovery_failed`, a no-write linked recovery dry-run, explicit linked recovery with 3/3 copied recovery-material digest verification, original phase/error preservation and quarantine clearing, guest restoration, clean QEMU poweroff, host isolation, and read-only host smoke checks. The guest was restored to `servctl-debian-13`; the original disk, `clean-pre-lifecycle` snapshot, and Zorin host baseline were unchanged. Evidence and the validated manifest are retained in `target/vm-evidence/qemu-debian-13/runs/b19f7e4e-71e7-4b10-aedf-a9821895f4b2/`.
+
+`make check` passed **110 Rust tests** (23 backend, 4 CLI, 80 core, 3 module), **15 Python VM tests**, and **11 packaging tests**, plus formatting, Clippy with warnings denied, and the locked release build. Hostname dry-run on the unsupported uppercase Zorin hostname correctly returned `state_corrupt` without writes. This is one configuration's development evidence; the complete M2-08 crash/power/fault matrix, generic provider adapter, thin installer, signing/publication/CI, and release acceptance remain open.
+
 ## 2026-12-24 — Native hostname VM acceptance and Debian lock-path fix
 
 Ran the M2-06 hostname adapter in a disposable Debian 13.8 amd64 QEMU/KVM guest at source revision `45d902e2cfe04f7c10fab6e97a9e07a34464bc32`. The run passed plan/apply/readback, saved-plan verification, verified no-change, stale-plan and unprivileged refusal, partial-apply rollback, external `/etc/hosts` edit recovery refusal, reboot persistence, and restoration. A temporary ignored Rust harness used the real mutation engine and file-backed store; no production mutation CLI was added. The guest was restored to `servctl-debian-13`, QEMU exited cleanly, the original disk and `clean-pre-lifecycle` snapshot were unchanged, and the Zorin host baseline matched afterward. Evidence and the validated manifest are retained in `target/vm-evidence/qemu-debian-13/runs/775dd204-fa5f-4e0b-ac9c-889a4e1ac91b/`.

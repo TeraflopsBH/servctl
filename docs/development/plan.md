@@ -161,7 +161,7 @@ CI must also run the documented Debian VM suite and package lifecycle tests, usi
 
 **Goal:** exercise the operation model with a bounded but real native write before expanding functionality.
 
-**Current implementation note (2026-12-24):** the M2-01–M2-05 core contracts, fake-backend failure matrix, file-state/lock/journal/audit/recovery primitives, and the M2-06 hostname adapter's fixture/engine-tested portion are implemented with local tests. One native Debian QEMU/KVM hostname acceptance run also passed; the checkboxes below remain open until mutation CLI wiring and the complete ADR-0009 M2-08 evidence matrix exists. No development-host hostname mutation was performed or is authorized by this note.
+**Current implementation note (2026-12-24):** the M2-01–M2-05 core contracts, fake-backend failure matrix, file-state/lock/journal/audit/recovery primitives, M2-06 hostname adapter, and M2-07 CLI/history/linked-recovery commands are implemented with local tests. One native M2-06 Debian QEMU/KVM hostname acceptance run and one M2-07 mutation CLI VM run passed; the complete ADR-0009 M2-08 evidence matrix remains open. No development-host hostname mutation was performed or is authorized by this note.
 
 ### 6.1 Implementation order (dependencies are strict)
 
@@ -182,20 +182,21 @@ Use an engine-owned execution context for write calls. The initial lock is host-
 
 Support a clearly documented subset of conventional Debian hostname configuration. Inspect static/transient hostname and relevant native files/metadata, document the adapter's chosen native API, and identify whether `/etc/hosts` or another external manager needs separate handling. Do not silently rewrite `/etc/hosts`, DNS, cloud-init or networking; refuse configurations where the chosen operation cannot be safely applied or restored. Preview exactly which resources change. Validate hostname syntax and reject unsafe input. Recovery restores the relevant previous state and verifies it. The VM suite must include persistent behavior after reboot where applicable.
 
-Proposed CLI contract (implement only at its milestone):
+Implemented CLI contract (M2-07):
 
 ```sh
 servctl system info --json
 servctl packages status --json
 servctl system hostname set servctl-test --dry-run
-sudo servctl system hostname set servctl-test
+sudo servctl system hostname set servctl-test --yes
 sudo servctl operations list
 sudo servctl operations show OPERATION_ID
-sudo servctl operations recover OPERATION_ID
+sudo servctl operations recover OPERATION_ID --dry-run
+sudo servctl operations recover OPERATION_ID --yes
 servctl doctor --json
 ```
 
-`OPERATION_ID` is a placeholder returned by the implemented engine. Execute hostname changes only in the disposable development VM during bootstrap. A dry-run must not mutate native state; apply is separately authorized and confirms the actual current plan.
+All commands accept the global `--json` option. Non-TTY mutations require `--yes` after plan review. `OPERATION_ID` is a placeholder returned by the implemented engine. Execute hostname changes only in the disposable development VM during bootstrap. A dry-run must not mutate native state, acquire the mutation lock, or write privileged journal/recovery/audit state; apply and explicit recovery are separately authorized and bound to the engine-generated plan.
 
 ### 6.3 M2 acceptance matrix
 

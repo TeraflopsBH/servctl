@@ -6,7 +6,7 @@
 
 This document specifies a contract, not an implementation or an approval to mutate a host. All interfaces must use the engine; module methods and adapters are not alternative public mutation entry points.
 
-**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. A fixture-tested hostname adapter and one native Debian VM acceptance run are implemented, but mutation CLI commands and the complete M2-08 reconciliation/fault matrix remain pending; no development-host mutation support is claimed.
+**Bootstrap conformance boundary:** the read-only slice implements registered read descriptors, capability-checked `ReadContext`/`ReadEngine` dispatch, and backend registration. The M2 core implements typed plans/outcomes, canonical IDs and digests, exact confirmation tokens, root/capability authorization, legal lifecycle transitions, duplicate/stale handling, fake-backend orchestration, and the schema-1 error envelope/codes in §5. The fixture-tested hostname adapter, M2-07 CLI preview/apply/history/recovery commands, and separate native M2-06/M2-07 Debian VM runs are implemented, but the complete M2-08 reconciliation/fault matrix remains pending; no development-host mutation support is claimed.
 
 ## 1. Registry and typed descriptors
 
@@ -107,7 +107,9 @@ Outcome meanings are normative:
 
 ## 4. Preview, risk, idempotency, and cancellation
 
-A dry-run stops after preview. It must not mutate native state, acquire a persistent mutation lock, or write privileged journal, recovery, or audit state.
+A dry-run stops after preview. It must not mutate native state, acquire a persistent mutation lock, or write privileged journal, recovery, or audit state. This applies to hostname preview and `operations recover --dry-run`.
+
+The M2-07 CLI exposes `system hostname set`, `operations list`, `operations show`, and `operations recover` through the shared engine; it has no direct native-write path. History commands are read-only. Explicit recovery creates a new linked operation ID and `recovery_of` reference, preserves the original journal and errors, copies and verifies the original recovery material, and never blindly replays an uncertain write. A verified linked `rolled_back` recovery clears quarantine without rewriting the original phase or errors; failure to clear quarantine remains uncertain. Recovery JSON uses the same flat operation-report shape as apply and includes `recovery_of` in the envelope. Verified recovery returns exit 0; unresolved or failed recovery remains a truthful error outcome.
 
 At execution the engine reauthorizes the exact confirmed plan, acquires the required lock, and revalidates every precondition. Before intent, a fingerprint mismatch produces `stale_plan` and `rejected` (exit 5); the operator must preview and confirm a new plan. A mismatch after intent follows reconciliation/quarantine rather than `rejected`. Recovery must likewise detect unexpected external edits before overwriting anything.
 
@@ -125,7 +127,7 @@ Cancellation is cooperative and only at safe boundaries. In schema 1, `cancelled
 
 ## 5. Stable errors and exit codes
 
-JSON errors use a versioned envelope with `schema_version`, nullable `operation_id`, `correlation_id`, nullable `plan_digest`, `outcome`, and an `error` object containing `code`, redacted `message`, `retryable`, and `recovery_required`. Prompts and progress go to stderr; JSON stdout is not mixed with them. The durable journal retains structured original and recovery errors independently.
+JSON errors use a versioned envelope with `schema_version`, nullable `operation_id`, `correlation_id`, nullable `plan_digest`, `outcome`, optional `recovery_of` for linked recovery, and an `error` object containing `code`, redacted `message`, `retryable`, and `recovery_required`. Prompts and progress go to stderr; JSON stdout is not mixed with them. The durable journal retains structured original and recovery errors independently.
 
 The following codes are stable within schema version 1:
 
