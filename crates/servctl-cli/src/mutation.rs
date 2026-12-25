@@ -1,0 +1,564 @@
+use std::ffi::CStr;
+use std::io::IsTerminal;
+use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clap::{Args, Subcommand};
+use serde::Serialize;
+use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend};
+use servctl_core::{
+    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
+    ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
+    MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport, Principal,
+    ReadContext, RiskClass, ServctlError,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum HostnameCommands {
+    /// Preview or apply a static and kernel hostname change.
+    Set(HostnameSetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HostnameSetArgs {
+    /// Desired lowercase hostname.
+    hostname: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OperationsCommands {
+    /// List durable operation records without reconciling them.
+    List,
+    /// Show one operation and its immutable intent.
+    Show(OperationArgs),
+    /// Recover an unresolved operation through a new linked operation.
+    Recover(RecoveryArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct OperationArgs {
+    operation_id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct RecoveryArgs {
+    operation_id: String,
+    /// Print the linked recovery plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible recovery plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
+
+pub fn execute_hostname(
+    command: HostnameCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    match command {
+        HostnameCommands::Set(args) => execute_set(args, json, context),
+    }
+}
+
+pub fn execute_operations(
+    command: OperationsCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    match command {
+        OperationsCommands::List => {
+            let records = new_engine().list_operations()?;
+            if json {
+                write_json(&Envelope::ok(records))?;
+            } else {
+                print_records(&records);
+            }
+            Ok(())
+        }
+        OperationsCommands::Show(args) => {
+            let operation_id = parse_operation_id(&args.operation_id)?;
+            let details = new_engine().show_operation(&operation_id)?;
+            if json {
+                write_json(&Envelope::ok(details))?;
+            } else {
+                print_details(&details);
+            }
+            Ok(())
+        }
+        OperationsCommands::Recover(args) => execute_recover(args, json, context),
+    }
+}
+
+fn execute_set(
+    args: HostnameSetArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = HostnameBackend::new().plan_set(&args.hostname)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let mutation_context =
+        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
+            .with_config(context.config().clone());
+    let principal = current_principal()?;
+    let now = now_unix();
+    let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+fn execute_recover(
+    args: RecoveryArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let operation_id = parse_operation_id(&args.operation_id)?;
+    let mut engine = new_engine();
+    let plan = engine.recovery_plan(&operation_id)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let mutation_context =
+        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
+            .with_config(context.config().clone());
+    let principal = current_principal()?;
+    let now = now_unix();
+    let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = engine.recover(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_recovery_report(report, &plan, correlation_id, json)
+}
+
+fn new_engine() -> Engine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        HostnameBackend::new(),
+    )
+}
+
+fn parse_operation_id(value: &str) -> Result<OperationId, ServctlError> {
+    OperationId::parse(value.to_string()).map_err(|error| {
+        ServctlError::invalid_input(format!("invalid operation ID: {}", error.message))
+    })
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn current_principal() -> Result<Principal, ServctlError> {
+    let real_uid = unsafe { libc::getuid() };
+    let effective_uid = unsafe { libc::geteuid() };
+    let invoking = unsafe {
+        let entry = libc::getpwuid(real_uid);
+        if entry.is_null() || (*entry).pw_name.is_null() {
+            IdentityAttribution::Unknown
+        } else {
+            IdentityAttribution::Attributed(
+                CStr::from_ptr((*entry).pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    };
+    Ok(Principal::new(
+        effective_uid,
+        invoking,
+        [Capability::SystemHostnameSet],
+    ))
+}
+
+fn confirmation_token(
+    plan: &OperationPlan,
+    principal: &Principal,
+    yes: bool,
+    now: u64,
+) -> Result<ConfirmationToken, ServctlError> {
+    if plan.confirmation != ConfirmationPolicy::Standard
+        || !matches!(plan.risk, RiskClass::Reversible | RiskClass::Recoverable)
+    {
+        return Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "this plan requires a separate destructive confirmation policy",
+        ));
+    }
+    let requester = principal.requester()?;
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "non-interactive mutation requires --yes after reviewing the plan",
+            ));
+        }
+        eprintln!(
+            "Authorize operation {} ({})? [y/N] ",
+            plan.operation_id.as_str(),
+            plan.summary
+        );
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|error| {
+            ServctlError::internal(format!("unable to read confirmation: {error}"))
+        })?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err(ServctlError::new(
+                ErrorCode::Cancelled,
+                "mutation was not confirmed",
+            ));
+        }
+    }
+    ConfirmationToken::issue(plan, requester, now, 300)
+}
+
+fn emit_plan(plan: &OperationPlan, json: bool) -> Result<(), ServctlError> {
+    if json {
+        let envelope = Envelope::ok_with_context(
+            plan.clone(),
+            EnvelopeContext {
+                operation_id: Some(plan.operation_id.clone()),
+                correlation_id: None,
+                plan_digest: Some(plan.plan_digest.clone()),
+                outcome: None,
+                recovery_of: None,
+            },
+        );
+        write_json(&envelope)?;
+    } else {
+        print_plan(plan);
+    }
+    Ok(())
+}
+
+fn print_plan(plan: &OperationPlan) {
+    println!("Operation ID: {}", plan.operation_id.as_str());
+    println!("Operation: {}", plan.operation_type);
+    println!("Summary: {}", plan.summary);
+    if let Some(original) = &plan.recovery_of {
+        println!("Recovery of: {}", original.as_str());
+    }
+    for change in &plan.changes {
+        println!(
+            "  {} {} ({} -> {})",
+            change.resource_key, change.action, change.before_digest, change.after_digest
+        );
+    }
+}
+
+fn report_exit_code(report: &OperationReport) -> i32 {
+    match report.outcome {
+        OperationOutcome::Succeeded | OperationOutcome::NoChange => 0,
+        OperationOutcome::Failed => report
+            .original_error
+            .as_ref()
+            .map(|error| error.code.exit_code())
+            .unwrap_or(6),
+        OperationOutcome::Rejected => report
+            .original_error
+            .as_ref()
+            .map(|error| error.code.exit_code())
+            .unwrap_or(3),
+        OperationOutcome::Cancelled => 8,
+        _ => 7,
+    }
+}
+
+fn recovery_exit_code(report: &OperationReport) -> i32 {
+    if report.outcome == OperationOutcome::RolledBack {
+        0
+    } else {
+        report_exit_code(report)
+    }
+}
+
+fn report_error(report: &OperationReport) -> ServctlError {
+    if let Some(error) = report
+        .recovery_error
+        .as_ref()
+        .or(report.original_error.as_ref())
+    {
+        return ServctlError::new(error.code, error.message.clone());
+    }
+    let code = match report.outcome {
+        OperationOutcome::Cancelled => ErrorCode::Cancelled,
+        OperationOutcome::Rejected => ErrorCode::AuthorizationDenied,
+        _ => ErrorCode::PartialOrUncertain,
+    };
+    ServctlError::new(
+        code,
+        format!("operation ended with outcome {}", report.outcome.as_str()),
+    )
+}
+
+fn emit_report(
+    report: OperationReport,
+    plan: &OperationPlan,
+    correlation_id: CorrelationId,
+    json: bool,
+) -> Result<(), ServctlError> {
+    let exit_code = report_exit_code(&report);
+    if json {
+        let context = EnvelopeContext {
+            operation_id: Some(report.operation_id.clone()),
+            correlation_id: Some(correlation_id),
+            plan_digest: Some(plan.plan_digest.clone()),
+            outcome: Some(report.outcome),
+            recovery_of: None,
+        };
+        if matches!(
+            report.outcome,
+            OperationOutcome::Succeeded | OperationOutcome::NoChange
+        ) {
+            write_json(&Envelope::ok_with_context(report.clone(), context))?;
+        } else {
+            write_json(&Envelope::<OperationReport>::err_with_context(
+                report_error(&report),
+                context,
+            ))?;
+        }
+    } else {
+        print_report(&report);
+    }
+    if exit_code != 0 {
+        process::exit(exit_code);
+    }
+    Ok(())
+}
+
+fn emit_recovery_report(
+    report: OperationReport,
+    plan: &OperationPlan,
+    correlation_id: CorrelationId,
+    json: bool,
+) -> Result<(), ServctlError> {
+    let exit_code = recovery_exit_code(&report);
+    let recovery_of = plan
+        .recovery_of
+        .clone()
+        .ok_or_else(|| ServctlError::internal("recovery report has no original reference"))?;
+    if json {
+        let context = EnvelopeContext {
+            operation_id: Some(report.operation_id.clone()),
+            correlation_id: Some(correlation_id),
+            plan_digest: Some(plan.plan_digest.clone()),
+            outcome: Some(report.outcome),
+            recovery_of: Some(recovery_of.clone()),
+        };
+        if matches!(
+            report.outcome,
+            OperationOutcome::Succeeded | OperationOutcome::NoChange | OperationOutcome::RolledBack
+        ) {
+            write_json(&Envelope::ok_with_context(report.clone(), context))?;
+        } else {
+            write_json(&Envelope::<OperationReport>::err_with_context(
+                report_error(&report),
+                context,
+            ))?;
+        }
+    } else {
+        println!("Recovery of: {}", recovery_of.as_str());
+        print_report(&report);
+    }
+    if exit_code != 0 {
+        process::exit(exit_code);
+    }
+    Ok(())
+}
+
+fn print_report(report: &OperationReport) {
+    println!("Operation ID: {}", report.operation_id.as_str());
+    println!("Outcome: {}", report.outcome.as_str());
+    if let Some(error) = &report.original_error {
+        eprintln!(
+            "Original error: {} [{}]",
+            error.message,
+            error.code.as_str()
+        );
+    }
+    if let Some(error) = &report.recovery_error {
+        eprintln!(
+            "Recovery error: {} [{}]",
+            error.message,
+            error.code.as_str()
+        );
+    }
+}
+
+fn print_records(records: &[servctl_core::OperationRecord]) {
+    if records.is_empty() {
+        println!("No operations");
+        return;
+    }
+    for record in records {
+        println!(
+            "{} {} {} quarantined={}",
+            record.operation_id.as_str(),
+            record.phase.as_str(),
+            record
+                .outcome
+                .map(|outcome| outcome.as_str())
+                .unwrap_or("pending"),
+            record.quarantined
+        );
+    }
+}
+
+fn print_details(details: &servctl_core::OperationDetails) {
+    let record = &details.record;
+    println!("Operation ID: {}", record.operation_id.as_str());
+    println!("Phase: {}", record.phase.as_str());
+    println!(
+        "Outcome: {}",
+        record
+            .outcome
+            .map(|outcome| outcome.as_str())
+            .unwrap_or("pending")
+    );
+    println!("Plan digest: {}", record.plan_digest);
+    println!("Quarantined: {}", record.quarantined);
+    if let Some(plan) = &details.plan {
+        print_plan(plan);
+    }
+}
+
+fn write_json<T: Serialize>(value: &T) -> Result<(), ServctlError> {
+    let encoded = serde_json::to_string(value)
+        .map_err(|error| ServctlError::internal(format!("unable to serialize JSON: {error}")))?;
+    println!("{encoded}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Commands, SystemCommands};
+    use clap::Parser;
+
+    #[test]
+    fn parses_hostname_dry_run_and_confirmation_flags() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "system",
+            "hostname",
+            "set",
+            "servctl-test",
+            "--dry-run",
+            "--yes",
+            "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        match cli.command {
+            Some(Commands::System(SystemCommands::Hostname(HostnameCommands::Set(args)))) => {
+                assert_eq!(args.hostname, "servctl-test");
+                assert!(args.dry_run);
+                assert!(args.yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_operation_history_and_linked_recovery() {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "operations",
+            "recover",
+            id,
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Operations(OperationsCommands::Recover(args))) => {
+                assert_eq!(args.operation_id, id);
+                assert!(args.dry_run);
+                assert!(!args.yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli = crate::Cli::try_parse_from(["servctl", "operations", "list"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Operations(OperationsCommands::List))
+        ));
+    }
+
+    #[test]
+    fn report_outcomes_have_truthful_exit_codes_and_errors() {
+        let report = |outcome| OperationReport {
+            operation_id: OperationId::new(),
+            outcome,
+            original_error: None,
+            recovery_error: None,
+        };
+        assert_eq!(report_exit_code(&report(OperationOutcome::Succeeded)), 0);
+        assert_eq!(report_exit_code(&report(OperationOutcome::NoChange)), 0);
+        assert_eq!(report_exit_code(&report(OperationOutcome::Failed)), 6);
+        assert_eq!(report_exit_code(&report(OperationOutcome::RolledBack)), 7);
+        assert_eq!(recovery_exit_code(&report(OperationOutcome::RolledBack)), 0);
+        assert_eq!(
+            report_exit_code(&report(OperationOutcome::RecoveryRequired)),
+            7
+        );
+        assert_eq!(report_exit_code(&report(OperationOutcome::Cancelled)), 8);
+        assert_eq!(
+            report_error(&report(OperationOutcome::RecoveryRequired)).code,
+            ErrorCode::PartialOrUncertain
+        );
+    }
+
+    #[test]
+    fn recovery_envelope_retains_original_reference_on_error() {
+        let original = OperationId::new();
+        let context = EnvelopeContext {
+            operation_id: Some(OperationId::new()),
+            correlation_id: None,
+            plan_digest: None,
+            outcome: Some(OperationOutcome::RecoveryRequired),
+            recovery_of: Some(original.clone()),
+        };
+        let envelope = Envelope::<()>::err_with_context(
+            ServctlError::new(ErrorCode::RecoveryFailed, "recovery failed"),
+            context,
+        );
+        let encoded = serde_json::to_value(envelope).unwrap();
+        assert_eq!(encoded["success"], false);
+        assert_eq!(encoded["recovery_of"], original.as_str());
+        assert_eq!(encoded["outcome"], "recovery_required");
+    }
+}

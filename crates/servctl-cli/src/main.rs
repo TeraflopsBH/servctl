@@ -1,3 +1,5 @@
+mod mutation;
+
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -38,6 +40,9 @@ enum Commands {
     /// Inspect package status without refreshing APT or changing dpkg state.
     #[command(subcommand)]
     Packages(PackagesCommands),
+    /// Inspect and recover durable operations.
+    #[command(subcommand)]
+    Operations(mutation::OperationsCommands),
     /// Run read-only diagnostics.
     Doctor,
 }
@@ -46,6 +51,9 @@ enum Commands {
 enum SystemCommands {
     /// Show OS, kernel, hostname, and architecture information.
     Info,
+    /// Inspect or mutate the system hostname.
+    #[command(subcommand)]
+    Hostname(mutation::HostnameCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -111,6 +119,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 print_system_info(&info);
             }
         }
+        Some(Commands::System(SystemCommands::Hostname(command))) => {
+            mutation::execute_hostname(command, cli.json, &context)?;
+        }
         Some(Commands::Packages(PackagesCommands::Status)) => {
             let status = read_package_status(&engine, &context)?;
             if cli.json {
@@ -118,6 +129,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
             } else {
                 print_package_status(&status);
             }
+        }
+        Some(Commands::Operations(command)) => {
+            mutation::execute_operations(command, cli.json, &context)?;
         }
         Some(Commands::Doctor) => {
             let report = doctor(&engine, &context);
