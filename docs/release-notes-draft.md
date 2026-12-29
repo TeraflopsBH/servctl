@@ -38,7 +38,8 @@ Mutation operations:
 - `accounts.user.modify`
 - `accounts.group.create`
 - `network.networkd.address.set`, `network.networkd.route.set`, and
-  `network.networkd.dns.set` — **dry-run plans only; no apply path**
+  `network.networkd.dns.set` — **dry-run plans and M4-N4 recovery backend;
+  live CLI apply remains disabled**
 
 The generic operations CLI also provides `list`, `show`, `reconcile`, and
 `recover`. Reconciliation inspects native state without replaying writes;
@@ -97,13 +98,16 @@ or recovery material under `/var/lib/servctl` and `/var/log/servctl`. Purge
 removes the package payload and configuration conffile only. Manual state
 cleanup requires separate operator review; unresolved recovery material must
 never be deleted as part of package removal or purge. The package starts no
-background service and supplies no service unit or maintainer script.
+mandatory background service and supplies no maintainer script. It includes
+inactive systemd recovery template units for the M4-N4 design; installation
+does not enable them.
 
 ## Known limitations
 
 - Service, package, and storage mutations are not implemented or advertised.
-  Networkd address/route/DNS operations are dry-run plans only; no network apply
-  is enabled until M4-N4 independent recovery and M4-N5 VM evidence pass. ADR-0010
+  Networkd address/route/DNS operations provide dry-run plans and the M4-N4
+  recovery backend; no live network apply is enabled until M4-N5 VM evidence
+  passes and the owner separately authorizes it. ADR-0010
   is approved only for M4-N3 planning/implementation with those limits; ADR-0011
   remains proposed.
 - User/group deletion, UID/GID changes on existing users, and destructive

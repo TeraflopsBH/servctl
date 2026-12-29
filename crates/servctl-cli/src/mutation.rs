@@ -14,8 +14,9 @@ use servctl_backends::{
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
-    MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport, Principal,
-    ReadBackends, ReadContext, RiskClass, ServctlError, redact_sensitive_values,
+    MutationBackend, MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport,
+    Principal, ReadBackends, ReadContext, RiskClass, ServctlError, VerificationStatus,
+    redact_sensitive_values,
 };
 
 #[derive(Debug, Subcommand)]
@@ -38,11 +39,11 @@ pub struct HostnameSetArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum NetworkMutationCommands {
-    /// Plan a persistent networkd address change (dry-run only until M4-N4).
+    /// Plan a persistent networkd address change (live apply remains gated).
     Address(NetworkAddressArgs),
-    /// Plan a persistent networkd route change (dry-run only until M4-N4).
+    /// Plan a persistent networkd route change (live apply remains gated).
     Route(NetworkRouteArgs),
-    /// Plan a persistent networkd DNS change (dry-run only until M4-N4).
+    /// Plan a persistent networkd DNS change (live apply remains gated).
     Dns(NetworkDnsArgs),
 }
 
@@ -106,11 +107,13 @@ pub struct RecoveryArgs {
 }
 
 type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
+type NetworkEngine = MutationEngine<FileOperationStore, NetworkMutationBackend>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MutationFlavor {
     Hostname,
     Accounts,
+    Network,
 }
 
 impl MutationFlavor {
@@ -120,6 +123,9 @@ impl MutationFlavor {
             "accounts.user.create" | "accounts.user.modify" | "accounts.group.create" => {
                 Ok(Self::Accounts)
             }
+            "network.networkd.address.set"
+            | "network.networkd.route.set"
+            | "network.networkd.dns.set" => Ok(Self::Network),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -130,6 +136,7 @@ impl MutationFlavor {
         match self {
             Self::Hostname => Capability::SystemHostnameSet,
             Self::Accounts => Capability::SystemAccountsSet,
+            Self::Network => Capability::NetworkSet,
         }
     }
 }
@@ -146,7 +153,7 @@ pub fn execute_network_mutation(
     };
     if !dry_run {
         return Err(ServctlError::unsupported(
-            "network apply is refused until M4-N4 independent recovery is implemented and armed",
+            "network apply is refused until M4-N5 disposable-VM evidence passes and separate owner approval is complete",
         ));
     }
     let backend = NetworkMutationBackend::new();
@@ -166,6 +173,199 @@ pub fn execute_network_mutation(
         })?,
     };
     emit_plan(&plan, json)
+}
+
+/// Run the persistent network recovery unit for one original operation.
+/// This command never applies a new network mutation. It reconciles durable
+/// intent first and only creates a linked recovery when recovery is required.
+pub fn execute_network_recovery_run(
+    operation_id: &str,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let operation_id = parse_operation_id(operation_id)?;
+    let _root = require_root_principal()?;
+    let mut engine = new_network_engine();
+    let mut details = engine.show_operation(&operation_id)?;
+    let original_plan = details.plan.clone().ok_or_else(|| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "network recovery requires durable operation intent",
+        )
+    })?;
+    if !matches!(
+        MutationFlavor::from_operation_type(&original_plan.operation_type)?,
+        MutationFlavor::Network
+    ) {
+        return Err(ServctlError::invalid_input(
+            "network recovery received a non-network operation",
+        ));
+    }
+    if !engine.backend().recovery_armed(&original_plan)? {
+        return emit_network_recovery_result(&operation_id, "already_disarmed", json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    )
+    .with_config(context.config().clone());
+    let principal = Principal::new(
+        0,
+        IdentityAttribution::Attributed("systemd-network-recovery".to_string()),
+        [Capability::NetworkSet],
+    );
+    let correlation_id = CorrelationId::new();
+
+    if !details.record.phase.is_terminal() {
+        engine.reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        )?;
+        details = engine.show_operation(&operation_id)?;
+    }
+
+    if details.record.phase.is_unresolved() {
+        let recovery_plan = engine.recovery_plan(&operation_id)?;
+        let now = now_unix();
+        let mut token =
+            ConfirmationToken::issue(&recovery_plan, "systemd-network-recovery", now, 300)?;
+        engine.recover(
+            recovery_plan,
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        )?;
+        details = engine.show_operation(&operation_id)?;
+    }
+
+    if matches!(
+        details.record.outcome,
+        Some(OperationOutcome::Succeeded | OperationOutcome::NoChange)
+    ) {
+        let verification = engine
+            .backend_mut()
+            .verify(&original_plan, &mutation_context)?;
+        if verification.status != VerificationStatus::Matches {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                "refusing to disarm network recovery without desired runtime readback",
+            ));
+        }
+    } else if !engine.backend().recovery_readback_matches(&original_plan)? {
+        return Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            "network recovery remains unresolved; watchdog stays armed",
+        ));
+    }
+    engine.backend().disarm_operation_recovery(&original_plan)?;
+    let outcome = details
+        .record
+        .outcome
+        .unwrap_or(OperationOutcome::Unknown)
+        .as_str();
+    emit_network_recovery_result(&operation_id, outcome, json)
+}
+
+/// Explicitly disarm a network watchdog after a clean terminal readback.
+/// This never performs reconciliation or a native network write.
+pub fn execute_network_recovery_disarm(
+    operation_id: &str,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let operation_id = parse_operation_id(operation_id)?;
+    let _root = require_root_principal()?;
+    let mut engine = new_network_engine();
+    let details = engine.show_operation(&operation_id)?;
+    let original_plan = details.plan.clone().ok_or_else(|| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "network recovery requires durable operation intent",
+        )
+    })?;
+    if !matches!(
+        MutationFlavor::from_operation_type(&original_plan.operation_type)?,
+        MutationFlavor::Network
+    ) || !details.record.phase.is_terminal()
+    {
+        return Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            "network recovery-disarm requires a terminal network operation",
+        ));
+    }
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    )
+    .with_config(context.config().clone());
+    if matches!(
+        details.record.outcome,
+        Some(OperationOutcome::Succeeded | OperationOutcome::NoChange)
+    ) {
+        let verification = engine
+            .backend_mut()
+            .verify(&original_plan, &mutation_context)?;
+        if verification.status != VerificationStatus::Matches {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                "refusing to disarm network recovery without desired runtime readback",
+            ));
+        }
+    } else if !engine.backend().recovery_readback_matches(&original_plan)? {
+        return Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            "refusing to disarm network recovery without previous runtime readback",
+        ));
+    }
+    engine.backend().disarm_operation_recovery(&original_plan)?;
+    emit_network_recovery_result(&operation_id, "disarmed", json)
+}
+
+fn emit_network_recovery_result(
+    operation_id: &OperationId,
+    outcome: &str,
+    json: bool,
+) -> Result<(), ServctlError> {
+    let value = serde_json::json!({
+        "operation_id": operation_id.as_str(),
+        "outcome": outcome,
+    });
+    if json {
+        write_json(&Envelope::ok(value))
+    } else {
+        println!("{}\t{}", operation_id.as_str(), outcome);
+        Ok(())
+    }
 }
 
 pub fn execute_hostname(
@@ -268,6 +468,7 @@ fn execute_recover(
     let plan = match flavor {
         MutationFlavor::Hostname => new_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Accounts => new_accounts_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::Network => new_network_engine().recovery_plan(&operation_id)?,
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -306,6 +507,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::Accounts => new_accounts_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Network => new_network_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -368,6 +577,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::Network => new_network_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
     }?;
     let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
@@ -377,6 +591,13 @@ fn new_engine() -> Engine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         HostnameBackend::new(),
+    )
+}
+
+fn new_network_engine() -> NetworkEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        NetworkMutationBackend::new(),
     )
 }
 

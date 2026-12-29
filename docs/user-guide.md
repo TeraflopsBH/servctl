@@ -126,15 +126,20 @@ records, or recovery material under `/var/lib/servctl` and `/var/log/servctl`.
 This preserves unresolved recovery evidence as required by the state contract.
 Purge removes the package payload and configuration conffile only. Manual state
 cleanup requires a separate operator review; never delete unresolved recovery
-material as part of package removal or purge.
+material as part of package removal or purge. The package starts no mandatory
+background service and supplies no maintainer script. It includes inactive
+systemd recovery template units for the M4-N4 design; installation does not
+enable them.
 
 ## Known limitations
 
 - Hostname and local account create/modify mutations are implemented. Service,
   package, and storage mutations are not implemented or advertised. Networkd
-  address/route/DNS operations currently provide dry-run plans only; no network
-  apply is enabled until M4-N4 independent recovery and M4-N5 VM gates pass.
-- Network and storage write policies are proposals pending owner review
-  (ADR-0010, ADR-0011).
+  address/route/DNS operations provide dry-run plans and the M4-N4 recovery
+  backend, but no live network apply is enabled until the M4-N5 VM gates pass
+  and the owner separately authorizes it.
+- ADR-0010 is approved only for M4-N3 planning/implementation and the selected
+  persistent M4-N4 recovery design; no network apply is authorized yet. ADR-0011
+  remains a proposal pending owner review.
 - VM evidence covers the declared Debian 13.8 QEMU configuration; it is
   development evidence, not a universal support claim.

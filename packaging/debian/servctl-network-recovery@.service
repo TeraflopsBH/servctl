@@ -1,0 +1,10 @@
+[Unit]
+Description=servctl independent network recovery for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/servctl network recovery-run %i --json
+StandardOutput=journal
+StandardError=journal

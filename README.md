@@ -4,7 +4,7 @@ servctl is a Debian-native, terminal-first server administration tool under deve
 
 ## Bootstrap status
 
-This checkout contains the Rust workspace, read-only diagnostics and TUI read parity, a durable operation engine with typed plans and file-backed journal/lock/audit/recovery primitives, native hostname changes, and local account create/modify mutations with exact-file recovery. It does **not** implement service, package, network, or storage mutations, an HTTP API, a database, plugins, or a web UI. Native mutation and package lifecycle development evidence is recorded in [the bootstrap status](docs/development/bootstrap-status.md); production release and publication gates remain open. See the [M0 remediation record](docs/development/m0-remediation.md) for the original review history.
+This checkout contains the Rust workspace, read-only diagnostics and TUI read parity, a durable operation engine with typed plans and file-backed journal/lock/audit/recovery primitives, native hostname changes, local account create/modify mutations with exact-file recovery, and a networkd recovery backend behind a closed live-apply CLI gate. It does **not** implement service, package, or storage mutations, an enabled live network apply, an HTTP API, a database, plugins, or a web UI. Native mutation and package lifecycle development evidence is recorded in [the bootstrap status](docs/development/bootstrap-status.md); production release and publication gates remain open. See the [M0 remediation record](docs/development/m0-remediation.md) for the original review history.
 
 The project is licensed under the **MIT license**; see the `LICENSE` file. The repository is a local owner-controlled repository; owner review is required for changes, and publication is blocked until repository ownership is specified. See [owner decisions](docs/development/owner-decisions.md) for the full decision record.
 
@@ -51,15 +51,16 @@ servctl doctor --json
 The `system services` commands are read-only systemd inspection through the
 shared read engine; they never start, stop, or enable units. The `accounts`
 list commands are read-only passwd/group inspection; password fields are never
-returned. The `network` commands are read-only interface, route, and resolver
-inspection through `ip -json`, `nmcli`, and native configuration files; they
-never change network configuration. Interface output includes the detected
+returned. The `network interfaces`, `network routes`, and `network dns` commands
+are read-only interface, route, and resolver inspection through `ip -json`,
+`nmcli`, and native configuration files; they never change network configuration. Interface output includes the detected
 manager (`network_manager`, `systemd_networkd`, `ifupdown`, `conflict`, or
 `unknown`). The `storage` commands are read-only block device, mount, and
 swap inspection through `lsblk --json`, procfs, and sysfs; they never change
 storage configuration.
 
-Networkd address, route, and DNS changes currently provide **dry-run plans only**:
+Networkd address, route, and DNS changes provide **dry-run plans** and the
+M4-N4 recovery backend; live apply remains disabled:
 
 ```sh
 servctl network mutate address ens3 192.0.2.20/24 --dry-run
@@ -69,8 +70,8 @@ servctl network mutate dns ens3 192.0.2.54 --dry-run
 
 The target must be an existing strict servctl-owned persistent snippet with
 active networkd binding. Non-dry-run network mutation commands are refused until
-M4-N4 independent recovery is implemented and armed; see the
-[networkd adapter contract](docs/architecture/networkd-adapter.md).
+the M4-N5 disposable-VM matrices pass and the owner separately authorizes apply;
+see the [networkd adapter contract](docs/architecture/networkd-adapter.md).
 
 Account mutations go through the same durable operation engine as hostname
 changes, with exact-file recovery material for `etc/passwd` and `etc/group`:

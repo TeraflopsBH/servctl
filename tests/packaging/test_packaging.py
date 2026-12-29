@@ -34,6 +34,8 @@ class PackagingContractTests(unittest.TestCase):
         self.assertIn('"$(CARGO_TARGET_DIR)/release/servctl"', rules)
         self.assertIn("debian/servctl/usr/bin/servctl", rules)
         self.assertIn("debian/servctl/etc/servctl/servctl.toml", rules)
+        self.assertIn("servctl-network-recovery@.service", rules)
+        self.assertIn("servctl-network-recovery@.timer", rules)
         self.assertIn("dh $@", rules)
         for forbidden in ("systemctl", "apt-get", "hostname", "postinst", "prerm", "postrm"):
             self.assertNotIn(forbidden, rules)
@@ -52,11 +54,23 @@ class PackagingContractTests(unittest.TestCase):
             "README.md\nLICENSE\n",
         )
 
-    def test_no_service_or_maintainer_scripts_are_supplied(self):
+    def test_only_inactive_recovery_templates_are_supplied(self):
         debian = ROOT / "packaging/debian"
         for name in ("preinst", "postinst", "prerm", "postrm", "servctl.service", "servctl.init"):
             self.assertFalse((debian / name).exists(), name)
-        self.assertEqual(list(debian.glob("*.service")), [])
+        self.assertEqual(
+            {path.name for path in debian.glob("*.service")},
+            {"servctl-network-recovery@.service"},
+        )
+        self.assertEqual(
+            {path.name for path in debian.glob("*.timer")},
+            {"servctl-network-recovery@.timer"},
+        )
+        service = (debian / "servctl-network-recovery@.service").read_text(encoding="utf-8")
+        timer = (debian / "servctl-network-recovery@.timer").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/servctl network recovery-run %i --json", service)
+        self.assertIn("OnBootSec=60s", timer)
+        self.assertIn("Persistent=true", timer)
         self.assertTrue((debian / "copyright").is_file())
         self.assertTrue((ROOT / "README.md").is_file())
 

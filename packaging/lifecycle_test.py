@@ -188,6 +188,11 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     install(original)
     require(installed_version() == "0.1.0", "fresh install did not select 0.1.0")
     require(binary.is_file() and config.is_file(), "fresh install omitted binary or conffile")
+    for template in (
+        Path("/usr/lib/systemd/system/servctl-network-recovery@.service"),
+        Path("/usr/lib/systemd/system/servctl-network-recovery@.timer"),
+    ):
+        require(template.is_file(), f"fresh install omitted recovery template: {template}")
     require(run([str(binary), "--version"]).stdout.strip() == "servctl 0.1.0", "packaged binary version mismatch")
     record(steps, "fresh_install", {"version": "0.1.0"})
 
@@ -262,6 +267,8 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
         Path("/etc/init.d/servctl"),
         Path("/lib/systemd/system/servctl.service"),
         Path("/usr/lib/systemd/system/servctl.service"),
+        Path("/usr/lib/systemd/system/servctl-network-recovery@.service"),
+        Path("/usr/lib/systemd/system/servctl-network-recovery@.timer"),
     ):
         require(not service.exists(), f"unexpected servctl service file: {service}")
     record(

@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — M4-N4 independent network recovery implementation
+
+Implemented the network `MutationBackend` and operation-bound persistent recovery path without enabling live CLI apply. The backend captures exact previous snippet bytes, validates digest-bound plans and preconditions, arms `servctl-network-recovery@OPERATION_ID.timer` before the first write, performs the fixed narrow `networkctl` reload/reconfigure sequence, verifies actual address/gateway/DNS runtime values, and restores/disarms only after verified recovery. Added sensitive native-command handling, durable mode-0600 watchdog metadata, inactive packaged systemd templates, internal `network recovery-run`, and explicit clean-terminal `network recovery-disarm`. Engine fixtures cover successful apply, injected reconfigure failure with exact file/runtime rollback, and watchdog lifetime. Updated ADR-0010 architecture documentation, CLI contract, user guide, packaging notes, plan, status, and release-notes draft. `make check` passed **221 Rust tests**, **37 Python VM tests**, and **12 packaging tests**. M4-N5 eligible-VM matrices, live apply authorization, production use, and support claims remain pending.
+
 ## 2026-12-29 — ADR-0010 persistent recovery mechanism selected
 
 Recorded the owner’s selection of an operation-bound persistent systemd template timer/service for M4-N4 independent network recovery. The design must preserve durable armed state across terminal loss and reboot, arm before any snippet write, disarm or no-op only after a truthful clean outcome, handle lock/contention races safely, and pass disposable-VM reboot/disconnect matrices before any apply or support claim. Updated ADR-0010, the M4-N4 plan entry, and the owner decision register. No network mutation code or live apply was authorized by this documentation decision.

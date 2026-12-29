@@ -1,22 +1,24 @@
-# systemd-networkd adapter — plan-only M4-N3 slice
+# systemd-networkd adapter — recovery-gated M4-N3/M4-N4 slice
 
-- Status: **Plan-only implementation; no network apply is authorized**
+- Status: **Recovery backend implemented; live network apply remains disabled pending M4-N5 disposable-VM evidence**
 - Date: 2026-12-29
-- Design: ADR-0010, approved by the owner for M4-N3 planning/implementation with safety limits
+- Design: ADR-0010, approved by the owner for M4-N3 planning/implementation with safety limits; the owner selected the operation-bound persistent systemd template timer/service for M4-N4
 
 ## Scope
 
-The current backend supports dry-run plans for three operations:
+The backend supports typed, digest-bound dry-run plans for three operations:
 
 - `network.networkd.address.set`
 - `network.networkd.route.set`
 - `network.networkd.dns.set`
 
-It does not implement `MutationBackend`, an apply engine, or a live network write.
-`servctl network mutate ...` without `--dry-run` is refused with
-`unsupported_backend` before planning, native commands, or operation-state writes.
-M4-N4 independent recovery and M4-N5 disposable-VM evidence remain mandatory
-before any apply or support claim.
+It also implements the `MutationBackend` inspection, recovery-material, apply,
+verification, and recovery contract for those plans. The apply path is present
+in the backend but is deliberately not exposed by `servctl network mutate`:
+without `--dry-run`, the CLI still returns `unsupported_backend` before
+planning, native commands, or operation-state writes. No live network apply,
+production use, or support claim is authorized until M4-N5 VM evidence and a
+separate owner approval are complete.
 
 ## Eligible native configuration
 
@@ -43,19 +45,21 @@ Gateway=192.0.2.1
 ```
 
 Only the existing `Address`, `DNS`, `Destination`, and `Gateway` directives are
-replaceable. The backend does not create files or synthesize missing directives.
-Unknown sections/directives, duplicate sections/directives, missing exact
-`Name=INTERFACE`, missing required route pairs, CRLF, missing final newline, and
-unsupported values are refused. Comments and unrelated bytes in the strict
-snippet are preserved by the line-oriented transformation.
+replaceable. The backend does not create files or synthesize missing
+directives. Unknown sections/directives, duplicate sections/directives, missing
+exact `Name=INTERFACE`, missing required route pairs, CRLF, missing final
+newline, and unsupported values are refused. Comments and unrelated bytes in
+the strict snippet are preserved by the line-oriented transformation.
 
-The interface name is limited to a conservative Linux name of at most 15 bytes.
-Addresses and gateways must be numeric IPs; addresses and non-default route
-destinations use CIDR notation. DNS currently accepts one numeric nameserver.
+The interface name is limited to a conservative Linux name of at most 15
+bytes. Addresses and gateways must be numeric IPs; addresses and non-default
+route destinations use CIDR notation. DNS currently accepts one numeric
+nameserver.
 
 ## Ownership and active-binding checks
 
-Planning is refused unless all of these checks pass:
+Planning, inspection, apply, verification, and recovery are refused unless all
+of these checks pass:
 
 1. The eligible file exists below `/etc/systemd/network` and is a regular,
    non-symlink file readable through the bounded native-file helpers.
@@ -65,14 +69,15 @@ Planning is refused unless all of these checks pass:
    potentially matching rather than guessed.
 3. `/usr/bin/systemctl is-active systemd-networkd` returns `active` through the
    fixed bounded command runner.
-4. `/usr/bin/networkctl status INTERFACE --no-pager` succeeds and identifies the
-   exact eligible `/etc/systemd/network/50-servctl-INTERFACE.network` file as the
-   active configuration.
+4. `/usr/bin/networkctl status INTERFACE --no-pager` succeeds and identifies
+   the exact eligible `/etc/systemd/network/50-servctl-INTERFACE.network` file
+   as the active configuration.
 
-These are read-only checks during planning. They do not acquire the mutation
-lock or write journal, audit, recovery, or native state. Generated `/run`
-configuration, netplan wildcards, symlinks, unsafe paths, and conflicting or
-unknown ownership are not eligible targets.
+These checks do not make the current netplan-generated `/run` wildcard
+configuration eligible. Generated `/run` configuration, netplan wildcards,
+symlinks, unsafe paths, and conflicting or unknown ownership are not eligible
+targets. The VM target must instead provide a persistent exact-match file under
+`/etc/systemd/network` and an independent control channel.
 
 ## Plan and recovery contract
 
@@ -82,9 +87,58 @@ privilege, `recoverable` risk, native-readback verification, and the schema-1
 plan digest. The plan summary is display text only and remains outside the
 digest, as required by the schema-1 contract.
 
-The exact previous file bytes must be captured as recovery material before any
-future apply. File recovery alone is not sufficient for disruptive network
-changes: M4-N4 must additionally provide an armed, independent rollback/watchdog,
-confirmation/rollback race handling, connectivity verification, and reboot
-recovery or an explicit refusal. No network apply may be enabled until those
-mechanisms are implemented and tested in the eligible disposable VM target.
+The exact previous file bytes are captured as recovery material before any
+apply. The backend refuses stale preconditions, external or ambiguous edits,
+and recovery-material digest mismatches. Recovery restores the exact previous
+bytes, performs the explicitly defined narrow `networkctl` reload/reconfigure
+sequence, and verifies the restored state before reporting `Restored`.
+
+## Independent persistent watchdog (M4-N4)
+
+The apply path arms an operation-bound persistent recovery unit **before** the
+first snippet write:
+
+```text
+/usr/lib/systemd/system/servctl-network-recovery@.service
+/usr/lib/systemd/system/servctl-network-recovery@.timer
+/var/lib/servctl/operations/OPERATION_ID/recovery/watchdog.json
+```
+
+The state file is mode `0600`, schema-versioned, and bound to the original
+operation ID, plan digest, unit name, and armed state. It is recovery metadata,
+not a replacement for the operation journal or recovery manifest. The package
+installs the templates but does not enable them or start a mandatory background
+service.
+
+The timer starts `servctl-network-recovery@OPERATION_ID.service`, which runs:
+
+```text
+/usr/bin/servctl network recovery-run OPERATION_ID --json
+```
+
+The recovery service first reads the durable journal and reconciles unresolved
+operations without replaying native writes. If recovery is still required, it
+creates and executes a linked recovery operation with a fresh root/systemd
+principal and a short-lived plan-bound confirmation token. A terminal successful
+operation is disarmed only after desired file and runtime readback matches. A
+terminal failed or rolled-back operation is disarmed only after the previous
+file and runtime values are verified from recovery material. Otherwise the
+watchdog remains armed.
+
+The operator-only `servctl network recovery-disarm OPERATION_ID` path performs
+the same clean-terminal readback check but does not reconcile or write network
+state. Sensitive `systemctl` and `networkctl` commands use the non-killing
+sensitive command path on timeout or output failure; an uncertain outcome is
+left for journal reconciliation rather than hidden by a generic SIGKILL.
+
+## Runtime verification and remaining gates
+
+File hashes alone are not sufficient for a disruptive network change. Verification
+uses `networkctl status` for the target's actual address, gateway, and DNS values,
+in addition to the exact snippet fingerprint. During recovery, previous runtime
+values are derived from the preserved snippet in recovery material.
+
+M4-N5 must still test the eligible isolated VM target for arming, apply failure,
+terminal disconnect, lock contention, clean-outcome disarm/no-op, recovery, and
+reboot. The current CLI gate remains closed until those matrices pass and the
+owner separately authorizes apply/support/release.

@@ -52,7 +52,7 @@ enum Commands {
     /// Read-only local user and group account inspection and account mutation.
     #[command(subcommand)]
     Accounts(AccountsCommands),
-    /// Network inspection and recovery-gated persistent networkd planning.
+    /// Network inspection and recovery-gated persistent networkd operations.
     #[command(subcommand)]
     Network(NetworkCommands),
     /// Read-only block device, mount, and swap inspection.
@@ -121,7 +121,12 @@ enum NetworkCommands {
     Routes,
     /// Show resolver nameservers from resolv.conf without changing them.
     Dns,
-    /// Plan persistent networkd changes; apply is disabled until M4-N4 recovery.
+    /// Run the persistent recovery unit for an original operation (internal).
+    #[command(hide = true)]
+    RecoveryRun { operation_id: String },
+    /// Disarm recovery after a clean terminal readback.
+    RecoveryDisarm { operation_id: String },
+    /// Plan persistent networkd changes; apply remains gated on M4-N5 evidence.
     #[command(subcommand)]
     Mutate(mutation::NetworkMutationCommands),
 }
@@ -334,6 +339,12 @@ fn execute_network(
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
     match command {
+        NetworkCommands::RecoveryRun { operation_id } => {
+            return mutation::execute_network_recovery_run(&operation_id, json, context);
+        }
+        NetworkCommands::RecoveryDisarm { operation_id } => {
+            return mutation::execute_network_recovery_disarm(&operation_id, json, context);
+        }
         NetworkCommands::Mutate(command) => {
             return mutation::execute_network_mutation(command, json, context);
         }

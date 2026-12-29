@@ -159,7 +159,7 @@ impl NetworkModule {
         ModuleDescriptor {
             id: "network",
             name: "Network",
-            description: "Network inspection and recovery-gated persistent networkd planning",
+            description: "Network inspection and recovery-gated persistent networkd operations",
             version: "0.1.0",
             capabilities: vec![Capability::SystemRead, Capability::NetworkSet],
             operations: vec![

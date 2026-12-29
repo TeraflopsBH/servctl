@@ -18,6 +18,7 @@ The operation layout is:
   recovery/
     manifest.json             # recovery manifest and content digests
     material/                 # optional local file copies; native references may be used
+    watchdog.json             # optional operation-bound persistent recovery state
 /var/lib/servctl/state/quarantine/<operation-uuid>.json
 /var/log/servctl/audit.log
 /run/lock/servctl/mutation.lock
@@ -83,6 +84,8 @@ Each line is a JSON object with `schema_version`, contiguous 1-based `sequence`,
 ### Recovery and quarantine records
 
 `recovery/manifest.json` has schema version 1 and identifies the operation, resource keys, recovery scope, native-state references, file paths where applicable, content digests, ownership/metadata requirements, and creation time. It contains only necessary native configuration/state metadata, not unnecessary secrets or user-data backups. The engine verifies the manifest and referenced content before intent is considered durable.
+
+For the M4-N4 network recovery design, `recovery/watchdog.json` is optional recovery metadata with schema version 1, the original operation ID, plan digest, unit name, and armed state. It is created mode 0600 only after durable intent/recovery material exists and is bound to the original operation, not to a linked recovery ID. It does not replace the journal, recovery manifest, or exact recovery material; unresolved state and recovery evidence are preserved across package removal and purge.
 
 A quarantine record has schema version 1, operation ID, affected resource keys, reason, creation time, and independent original/recovery errors. It blocks conflicting mutations for those resources. It is not deleted to make an error disappear; only a verified explicit recovery can clear it while preserving the historical records.
 

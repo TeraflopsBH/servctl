@@ -1,6 +1,6 @@
-use std::io::{ErrorKind, Read};
+use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,13 @@ impl CommandOutput {
 
 pub(crate) trait CommandRunner {
     fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError>;
+
+    /// Run a sensitive native operation without generic forced termination on
+    /// timeout or output failure. The default is for fixture runners; the
+    /// native implementation detaches a reaper and returns an uncertain result.
+    fn run_sensitive(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
+        self.run(request)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -61,8 +68,12 @@ impl NativeReadOperation {
     }
 }
 
-impl CommandRunner for NativeCommandRunner {
-    fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
+impl NativeCommandRunner {
+    fn run_impl(
+        &self,
+        request: CommandRequest,
+        kill_on_timeout: bool,
+    ) -> Result<CommandOutput, ServctlError> {
         if request.program.is_relative() {
             return Err(ServctlError::invalid_input(
                 "native command program must be an absolute path",
@@ -93,14 +104,20 @@ impl CommandRunner for NativeCommandRunner {
 
         let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
         else {
-            terminate(&mut child);
+            if kill_on_timeout {
+                terminate(&mut child);
+            }
             return Err(ServctlError::internal(
                 "native command pipes were not created",
             ));
         };
         #[cfg(unix)]
         if let Err(error) = set_nonblocking(&stdout).and_then(|_| set_nonblocking(&stderr)) {
-            terminate(&mut child);
+            if kill_on_timeout {
+                terminate(&mut child);
+            } else {
+                detach_sensitive_child(child, stdout, stderr);
+            }
             return Err(ServctlError::new(
                 ErrorCode::PartialOrUncertain,
                 format!("unable to configure native command pipes: {error}"),
@@ -113,6 +130,15 @@ impl CommandRunner for NativeCommandRunner {
         let mut stderr_buffer = OutputBuffer::new(max_output_bytes);
         let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
         let mut status = None;
+        macro_rules! abort_or_detach {
+            () => {
+                if kill_on_timeout {
+                    abort_child(&mut child, &status);
+                } else {
+                    detach_sensitive_child(child, stdout, stderr);
+                }
+            };
+        }
 
         loop {
             if status.is_none() {
@@ -120,7 +146,7 @@ impl CommandRunner for NativeCommandRunner {
                     Ok(Some(exit_status)) => status = Some(exit_status),
                     Ok(None) => {}
                     Err(error) => {
-                        terminate(&mut child);
+                        abort_or_detach!();
                         return Err(ServctlError::new(
                             ErrorCode::PartialOrUncertain,
                             format!(
@@ -133,14 +159,14 @@ impl CommandRunner for NativeCommandRunner {
             }
 
             if let Err(error) = drain_pipe(&mut stdout, &mut stdout_buffer) {
-                abort_child(&mut child, &status);
+                abort_or_detach!();
                 return Err(ServctlError::new(
                     ErrorCode::PartialOrUncertain,
                     format!("unable to read native command stdout; outcome is unknown: {error}"),
                 ));
             }
             if let Err(error) = drain_pipe(&mut stderr, &mut stderr_buffer) {
-                abort_child(&mut child, &status);
+                abort_or_detach!();
                 return Err(ServctlError::new(
                     ErrorCode::PartialOrUncertain,
                     format!("unable to read native command stderr; outcome is unknown: {error}"),
@@ -148,7 +174,7 @@ impl CommandRunner for NativeCommandRunner {
             }
 
             if stdout_buffer.overflow || stderr_buffer.overflow {
-                abort_child(&mut child, &status);
+                abort_or_detach!();
                 return Err(ServctlError::new(
                     ErrorCode::PartialOrUncertain,
                     format!(
@@ -165,7 +191,7 @@ impl CommandRunner for NativeCommandRunner {
                 break;
             }
             if Instant::now() >= deadline {
-                abort_child(&mut child, &status);
+                abort_or_detach!();
                 return Err(ServctlError::new(
                     ErrorCode::PartialOrUncertain,
                     format!(
@@ -184,6 +210,16 @@ impl CommandRunner for NativeCommandRunner {
             stdout: String::from_utf8_lossy(&stdout_buffer.bytes).into_owned(),
             stderr: String::from_utf8_lossy(&stderr_buffer.bytes).into_owned(),
         })
+    }
+}
+
+impl CommandRunner for NativeCommandRunner {
+    fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
+        self.run_impl(request, true)
+    }
+
+    fn run_sensitive(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
+        self.run_impl(request, false)
     }
 }
 
@@ -253,6 +289,25 @@ fn set_nonblocking<R: AsRawFd>(reader: &R) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn set_nonblocking<R>(_reader: &R) -> std::io::Result<()> {
     Ok(())
+}
+
+/// Leave a sensitive native process running after an uncertain result. A
+/// detached reaper drains both pipes and waits without joining it in the
+/// caller, so a timeout never becomes an implicit SIGKILL or an unbounded wait.
+fn detach_sensitive_child(mut child: Child, mut stdout: ChildStdout, mut stderr: ChildStderr) {
+    let _ = thread::Builder::new()
+        .name("servctl-sensitive-reaper".to_string())
+        .spawn(move || {
+            let output = thread::spawn(move || {
+                let _ = io::copy(&mut stdout, &mut io::sink());
+            });
+            let errors = thread::spawn(move || {
+                let _ = io::copy(&mut stderr, &mut io::sink());
+            });
+            let _ = child.wait();
+            let _ = output.join();
+            let _ = errors.join();
+        });
 }
 
 fn abort_child(child: &mut Child, status: &Option<ExitStatus>) {
@@ -352,6 +407,33 @@ mod tests {
         let error = NativeCommandRunner.run(request).unwrap_err();
         assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(error.message.contains("unknown"));
+    }
+
+    #[test]
+    fn sensitive_timeout_does_not_kill_the_native_process() {
+        let marker = std::env::temp_dir().join(format!(
+            "servctl-sensitive-timeout-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        let request = CommandRequest {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".to_string(),
+                format!("sleep 1; printf done > {}", marker.display()),
+            ],
+            max_output_bytes: 1024,
+            timeout_seconds: 0,
+        };
+        let error = NativeCommandRunner.run_sensitive(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        for _ in 0..100 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "done");
+        let _ = std::fs::remove_file(marker);
     }
 
     #[test]

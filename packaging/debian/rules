@@ -13,3 +13,5 @@ override_dh_auto_build:
 override_dh_auto_install:
 	install -D -m 0755 "$(CARGO_TARGET_DIR)/release/servctl" debian/servctl/usr/bin/servctl
 	install -D -m 0644 debian/servctl.toml debian/servctl/etc/servctl/servctl.toml
+	install -D -m 0644 "debian/servctl-network-recovery@.service" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.service"
+	install -D -m 0644 "debian/servctl-network-recovery@.timer" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.timer"

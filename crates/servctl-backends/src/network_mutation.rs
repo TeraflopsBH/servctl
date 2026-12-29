@@ -1,9 +1,10 @@
 //! Plan-only systemd-networkd mutations for an explicitly servctl-owned snippet.
 //!
-//! This increment deliberately has no `MutationBackend` implementation and no
-//! apply path. It validates persistent ownership, active networkd binding, and
-//! typed requests, then produces schema-1 plans for review. M4-N4 must add the
-//! independent recovery mechanism before any apply engine is enabled.
+//! The backend validates persistent ownership, active networkd binding, and
+//! typed requests, then produces schema-1 plans for review. The M4-N4 backend
+//! implements journaled apply/verification/recovery with an operation-bound
+//! persistent watchdog, but the CLI keeps live apply disabled until the M4-N5
+//! disposable-VM evidence and a separate owner authorization are complete.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -12,13 +13,18 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use servctl_core::{
-    BackendDescriptor, Capability, ConfirmationPolicy, OperationId, OperationPlan,
-    PLAN_SCHEMA_VERSION, PlannedChange, PrivilegeLevel, RecoveryPolicy, RiskClass, ServctlError,
-    StateFingerprint, VerificationPolicy, digest_json,
+    ApplyOutcome, BackendDescriptor, Capability, ConfirmationPolicy, ErrorCode, ExecutionContext,
+    MutationBackend, OperationId, OperationPlan, PLAN_SCHEMA_VERSION, PlannedChange,
+    PrivilegeLevel, ReadContext, RecoveryMaterial, RecoveryOutcome, RecoveryPolicy, RiskClass,
+    ServctlError, StateFingerprint, Verification, VerificationPolicy, VerificationStatus,
+    digest_json,
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
-use crate::native_file::{self, digest, read_dir_below};
+use crate::native_file::{
+    self, digest, fingerprint, fingerprints_match, read_dir_below, recovery_resource,
+};
+use crate::network_recovery::NetworkRecoveryGuard;
 
 pub const NETWORK_ADDRESS_OPERATION: &str = "network.networkd.address.set";
 pub const NETWORK_ROUTE_OPERATION: &str = "network.networkd.route.set";
@@ -129,7 +135,7 @@ impl NetworkRequest {
         match self {
             Self::Address { interface, address } => {
                 format!(
-                    "set networkd address {address} on {interface}; apply remains recovery-gated"
+                    "set networkd address {address} on {interface}; apply remains gated on M4-N5 evidence"
                 )
             }
             Self::Route {
@@ -137,13 +143,13 @@ impl NetworkRequest {
                 destination,
                 gateway,
             } => format!(
-                "set networkd route {destination} via {gateway} on {interface}; apply remains recovery-gated"
+                "set networkd route {destination} via {gateway} on {interface}; apply remains gated on M4-N5 evidence"
             ),
             Self::Dns {
                 interface,
                 nameserver,
             } => format!(
-                "set networkd DNS nameserver {nameserver} on {interface}; apply remains recovery-gated"
+                "set networkd DNS nameserver {nameserver} on {interface}; apply remains gated on M4-N5 evidence"
             ),
         }
     }
@@ -195,17 +201,74 @@ impl Snippet {
         }
         Ok(lines.concat().into_bytes())
     }
+
+    fn request(
+        &self,
+        interface: &str,
+        operation_type: &str,
+    ) -> Result<NetworkRequest, ServctlError> {
+        let value = |index: Option<usize>, field: &str| -> Result<String, ServctlError> {
+            let index = index.ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("recovery snippet has no {field} directive"),
+                )
+            })?;
+            let line = self.lines[index].trim();
+            let (_, value) = line.split_once('=').ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("recovery snippet has a malformed {field} directive"),
+                )
+            })?;
+            Ok(value.trim().to_string())
+        };
+        let request = match operation_type {
+            NETWORK_ADDRESS_OPERATION => NetworkRequest::Address {
+                interface: interface.to_string(),
+                address: value(self.address, "Address")?,
+            },
+            NETWORK_ROUTE_OPERATION => NetworkRequest::Route {
+                interface: interface.to_string(),
+                destination: value(self.destination, "Destination")?,
+                gateway: value(self.gateway, "Gateway")?,
+            },
+            NETWORK_DNS_OPERATION => NetworkRequest::Dns {
+                interface: interface.to_string(),
+                nameserver: value(self.dns, "DNS")?,
+            },
+            _ => {
+                return Err(ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "recovery material has an unsupported operation type",
+                ));
+            }
+        };
+        request.validate().map_err(|error| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                format!(
+                    "recovery snippet contains an invalid value: {}",
+                    error.message
+                ),
+            )
+        })?;
+        Ok(request)
+    }
 }
 
 struct NativeState {
     relative: String,
     before: Vec<u8>,
     snippet: Snippet,
+    status: String,
 }
 
 pub struct NetworkMutationBackend {
     root: PathBuf,
+    recovery_root: PathBuf,
     runner: Box<dyn CommandRunner>,
+    require_root: bool,
 }
 
 impl Default for NetworkMutationBackend {
@@ -218,15 +281,17 @@ impl NetworkMutationBackend {
     pub fn new() -> Self {
         Self {
             root: PathBuf::from("/"),
+            recovery_root: PathBuf::from("/var/lib/servctl/operations"),
             runner: Box::new(NativeCommandRunner),
+            require_root: true,
         }
     }
 
     pub fn descriptor() -> BackendDescriptor {
         BackendDescriptor {
-            id: "networkd-native-plan-only",
+            id: "networkd-native-mutation",
             version: "0.1.0",
-            description: "Plan-only persistent systemd-networkd changes; apply requires M4-N4 recovery",
+            description: "Persistent systemd-networkd changes with operation-bound persistent recovery",
             operations: OPERATIONS.to_vec(),
             resource_ownership: vec!["etc/systemd/network"],
             native_prerequisites: vec![
@@ -235,14 +300,19 @@ impl NetworkMutationBackend {
                 NETWORKCTL_COMMAND,
             ],
             lock_scope: "host-wide-servctl-mutation",
-            recovery: "independent-m4-n4-recovery-required-before-apply",
-            interrupt_policy: "plan-only; no-apply-path",
+            recovery: "exact-snippet-restore-plus-persistent-independent-watchdog",
+            interrupt_policy: "sensitive-commands-never-generically-killed; uncertain-outcome-reconciliation",
         }
     }
 
     #[cfg(test)]
     fn with_root_and_runner(root: PathBuf, runner: Box<dyn CommandRunner>) -> Self {
-        Self { root, runner }
+        Self {
+            recovery_root: root.join("var/lib/servctl/operations"),
+            root,
+            runner,
+            require_root: false,
+        }
     }
 
     pub fn plan_address(
@@ -325,15 +395,20 @@ impl NetworkMutationBackend {
         let text = std::str::from_utf8(&before)
             .map_err(|_| ServctlError::unsupported("servctl networkd snippet is not UTF-8"))?;
         let snippet = parse_snippet(text, interface)?;
-        self.ensure_active_binding(interface, &relative)?;
+        let status = self.ensure_active_binding(interface, &relative)?;
         Ok(NativeState {
             relative,
             before,
             snippet,
+            status,
         })
     }
 
-    fn ensure_active_binding(&self, interface: &str, relative: &str) -> Result<(), ServctlError> {
+    fn ensure_active_binding(
+        &self,
+        interface: &str,
+        relative: &str,
+    ) -> Result<String, ServctlError> {
         let active = self.run_native(SYSTEMCTL_COMMAND, &["is-active", "systemd-networkd"])?;
         if active.trim() != "active" {
             return Err(ServctlError::unsupported(
@@ -347,7 +422,7 @@ impl NetworkMutationBackend {
                 "networkd is not bound to the eligible persistent snippet; refusing ambiguous target",
             ));
         }
-        Ok(())
+        Ok(status)
     }
 
     fn run_native(&self, program: &str, args: &[&str]) -> Result<String, ServctlError> {
@@ -445,6 +520,387 @@ impl NetworkMutationBackend {
     }
 }
 
+impl NetworkMutationBackend {
+    fn validate_network_plan(&self, plan: &OperationPlan) -> Result<NetworkRequest, ServctlError> {
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        let request = network_request_from_plan(plan)?;
+        if plan.operation_type != request.operation_type() {
+            return Err(ServctlError::invalid_input(
+                "network backend received a different operation type",
+            ));
+        }
+        if plan.request_digest != compute_request_digest(&request, &plan.parameters)? {
+            return Err(ServctlError::new(
+                ErrorCode::StalePlan,
+                "network request digest does not match typed parameters",
+            ));
+        }
+        let relative = snippet_relative(request.interface())?;
+        if plan.resource_keys != vec![relative.clone()] {
+            return Err(ServctlError::invalid_input(
+                "network plan must contain exactly one eligible snippet resource",
+            ));
+        }
+        if plan.capabilities != vec![Capability::NetworkSet]
+            || plan.required_privileges != PrivilegeLevel::RootOrSudo
+            || plan.risk != RiskClass::Recoverable
+            || plan.verification != VerificationPolicy::NativeReadback
+            || plan.recovery != RecoveryPolicy::RestorePreviousState
+            || plan.confirmation != ConfirmationPolicy::Standard
+        {
+            return Err(ServctlError::invalid_input(
+                "network plan has unsupported safety or recovery policy",
+            ));
+        }
+        if plan.changes.len() != 1 || plan.preconditions.len() != 1 {
+            return Err(ServctlError::invalid_input(
+                "network plan must contain one change and one precondition",
+            ));
+        }
+        let change = &plan.changes[0];
+        if change.resource_key != relative
+            || change.action != "set"
+            || plan.preconditions[0].resource_key != relative
+            || change.before_digest != plan.preconditions[0].digest
+        {
+            return Err(ServctlError::invalid_input(
+                "network plan has inconsistent resource fingerprints",
+            ));
+        }
+        Ok(request)
+    }
+
+    fn ensure_network_preconditions(
+        &self,
+        plan: &OperationPlan,
+        state: &NativeState,
+    ) -> Result<(), ServctlError> {
+        let current = vec![fingerprint(&state.relative, &state.before)];
+        if !fingerprints_match(&current, &plan.preconditions) {
+            return Err(ServctlError::new(
+                ErrorCode::StalePlan,
+                "current networkd snippet does not match plan preconditions",
+            ));
+        }
+        Ok(())
+    }
+
+    fn desired_network_fingerprints(&self, plan: &OperationPlan) -> Vec<StateFingerprint> {
+        plan.resource_keys
+            .iter()
+            .map(|resource| StateFingerprint {
+                resource_key: resource.clone(),
+                digest: plan
+                    .changes
+                    .iter()
+                    .find(|change| &change.resource_key == resource)
+                    .map(|change| change.after_digest.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn authorize_network_execution(
+        &self,
+        plan: &OperationPlan,
+        context: &ExecutionContext,
+    ) -> Result<(), ServctlError> {
+        if context.plan_digest() != plan.plan_digest {
+            return Err(ServctlError::new(
+                ErrorCode::StalePlan,
+                "execution context is bound to a different plan",
+            ));
+        }
+        context.require(Capability::NetworkSet)?;
+        if !context.principal().is_root() {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "network mutation requires root or sudo",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_network_file(
+        &self,
+        relative: &str,
+        expected: &[u8],
+        replacement: &[u8],
+    ) -> Result<(), ServctlError> {
+        native_file::write_native_file(
+            &self.root.join(relative),
+            expected,
+            replacement,
+            self.require_root,
+            MAX_NETWORK_FILE_BYTES,
+        )
+    }
+
+    fn read_network_recovery_bytes(&self, plan: &OperationPlan) -> Result<Vec<u8>, ServctlError> {
+        let expected = plan
+            .preconditions
+            .first()
+            .map(|precondition| precondition.digest.clone())
+            .ok_or_else(|| ServctlError::invalid_input("network recovery resource is missing"))?;
+        let path = self
+            .recovery_root
+            .join(plan.operation_id.as_str())
+            .join("recovery/material/0000.bin");
+        let bytes =
+            native_file::read_native_file(&path, self.require_root, MAX_NETWORK_FILE_BYTES)?;
+        if digest(&bytes) != expected {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "durable network recovery material digest does not match the plan",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn run_network_command(&self, args: &[&str]) -> Result<String, ServctlError> {
+        let output = self.runner.run_sensitive(CommandRequest {
+            program: PathBuf::from(NETWORKCTL_COMMAND),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            max_output_bytes: MAX_NETWORK_FILE_BYTES as usize,
+            timeout_seconds: 30,
+        })?;
+        if output.success() {
+            return Ok(output.stdout);
+        }
+        Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            format!(
+                "networkctl could not confirm the requested reconfiguration: {}",
+                output.stderr.trim()
+            ),
+        ))
+    }
+
+    fn reload_network(&self, interface: &str) -> Result<(), ServctlError> {
+        self.run_network_command(&["reload", "--no-reconfigure"])?;
+        self.run_network_command(&["reconfigure", interface])?;
+        Ok(())
+    }
+
+    fn arm_recovery(&self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        NetworkRecoveryGuard::arm(
+            &self.recovery_root,
+            self.require_root,
+            self.runner.as_ref(),
+            plan,
+        )
+    }
+
+    fn disarm_recovery(&self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        let operation_id = plan.recovery_of.as_ref().unwrap_or(&plan.operation_id);
+        NetworkRecoveryGuard::disarm(
+            &self.recovery_root,
+            self.require_root,
+            self.runner.as_ref(),
+            operation_id,
+        )
+    }
+
+    /// Return whether this operation still has a bound persistent watchdog.
+    pub fn recovery_armed(&self, plan: &OperationPlan) -> Result<bool, ServctlError> {
+        match NetworkRecoveryGuard::read(
+            &self.recovery_root,
+            self.require_root,
+            &plan.operation_id,
+        )? {
+            Some(state) => {
+                NetworkRecoveryGuard::validate_state_for_plan(&state, plan)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Ensure the persistent watchdog exists and is bound to this exact plan.
+    pub fn ensure_recovery_armed(&self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        let state =
+            NetworkRecoveryGuard::read(&self.recovery_root, self.require_root, &plan.operation_id)?
+                .ok_or_else(|| {
+                    ServctlError::new(ErrorCode::StateUnavailable, "watchdog state is not armed")
+                })?;
+        NetworkRecoveryGuard::validate_state_for_plan(&state, plan)
+    }
+
+    /// Verify the restored file and the previous runtime values from durable
+    /// recovery material. This is used by the persistent recovery service and
+    /// by the explicit operator disarm command.
+    pub fn recovery_readback_matches(&self, plan: &OperationPlan) -> Result<bool, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        let state = self.read_eligible_state(request.interface())?;
+        let previous_bytes = self.read_network_recovery_bytes(plan)?;
+        let previous_text = std::str::from_utf8(&previous_bytes).map_err(|_| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "network recovery material is not UTF-8",
+            )
+        })?;
+        let previous_snippet =
+            parse_snippet(previous_text, request.interface()).map_err(|error| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("network recovery material is invalid: {}", error.message),
+                )
+            })?;
+        let previous_request =
+            previous_snippet.request(request.interface(), request.operation_type())?;
+        let current = vec![fingerprint(&state.relative, &state.before)];
+        Ok(fingerprints_match(&current, &plan.preconditions)
+            && runtime_matches(&previous_request, &state.status))
+    }
+
+    /// Disarm only after the caller has established a clean recovery readback.
+    /// The state and unit are bound to the original operation, not to a linked
+    /// recovery operation.
+    pub fn disarm_operation_recovery(&self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        let Some(state) =
+            NetworkRecoveryGuard::read(&self.recovery_root, self.require_root, &plan.operation_id)?
+        else {
+            return Ok(());
+        };
+        NetworkRecoveryGuard::validate_state_for_plan(&state, plan)?;
+        NetworkRecoveryGuard::disarm(
+            &self.recovery_root,
+            self.require_root,
+            self.runner.as_ref(),
+            &plan.operation_id,
+        )
+    }
+}
+
+impl MutationBackend for NetworkMutationBackend {
+    fn inspect(
+        &mut self,
+        plan: &OperationPlan,
+        _context: &dyn ReadContext,
+    ) -> Result<Vec<StateFingerprint>, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        let state = self.read_eligible_state(request.interface())?;
+        Ok(vec![fingerprint(&state.relative, &state.before)])
+    }
+
+    fn recovery_material(
+        &mut self,
+        plan: &OperationPlan,
+        _context: &dyn ReadContext,
+    ) -> Result<RecoveryMaterial, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        let state = self.read_eligible_state(request.interface())?;
+        self.ensure_network_preconditions(plan, &state)?;
+        RecoveryMaterial::new(
+            plan.operation_id.clone(),
+            vec![recovery_resource(
+                &state.relative,
+                &self.root.join(&state.relative),
+                &state.before,
+            )],
+        )
+    }
+
+    fn apply(
+        &mut self,
+        plan: &OperationPlan,
+        context: &mut ExecutionContext,
+    ) -> Result<ApplyOutcome, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        self.authorize_network_execution(plan, context)?;
+        let state = self.read_eligible_state(request.interface())?;
+        self.ensure_network_preconditions(plan, &state)?;
+        let desired = state.snippet.render(&request)?;
+        if state.before == desired {
+            return Ok(ApplyOutcome::NoChange);
+        }
+        // The persistent watchdog is durable before the first byte changes.
+        // It is deliberately left armed after a successful apply; the recovery
+        // service disarms it only after reading a clean journal outcome.
+        self.arm_recovery(plan)?;
+        self.write_network_file(&state.relative, &state.before, &desired)?;
+        self.reload_network(request.interface())?;
+        Ok(ApplyOutcome::Changed)
+    }
+
+    fn verify(
+        &mut self,
+        plan: &OperationPlan,
+        _context: &dyn ReadContext,
+    ) -> Result<Verification, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        let state = self.read_eligible_state(request.interface())?;
+        let fingerprints = vec![fingerprint(&state.relative, &state.before)];
+        let desired = self.desired_network_fingerprints(plan);
+        let status = if fingerprints_match(&fingerprints, &desired)
+            && runtime_matches(&request, &state.status)
+        {
+            VerificationStatus::Matches
+        } else {
+            VerificationStatus::Mismatch
+        };
+        Ok(Verification {
+            status,
+            fingerprints,
+        })
+    }
+
+    fn recover(
+        &mut self,
+        plan: &OperationPlan,
+        context: &mut ExecutionContext,
+    ) -> Result<RecoveryOutcome, ServctlError> {
+        let request = self.validate_network_plan(plan)?;
+        self.authorize_network_execution(plan, context)?;
+        let state = self.read_eligible_state(request.interface())?;
+        let current = vec![fingerprint(&state.relative, &state.before)];
+        let previous_bytes = self.read_network_recovery_bytes(plan)?;
+        let previous_text = std::str::from_utf8(&previous_bytes).map_err(|_| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "network recovery material is not UTF-8",
+            )
+        })?;
+        let previous_snippet =
+            parse_snippet(previous_text, request.interface()).map_err(|error| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("network recovery material is invalid: {}", error.message),
+                )
+            })?;
+        let previous_request =
+            previous_snippet.request(request.interface(), request.operation_type())?;
+        if fingerprints_match(&current, &plan.preconditions) {
+            if !runtime_matches(&previous_request, &state.status) {
+                return Ok(RecoveryOutcome::Unknown);
+            }
+            self.disarm_recovery(plan)?;
+            return Ok(RecoveryOutcome::Restored(current));
+        }
+        let desired = self.desired_network_fingerprints(plan);
+        let current_digest = &current[0].digest;
+        if current_digest != &plan.preconditions[0].digest && current_digest != &desired[0].digest {
+            return Err(ServctlError::new(
+                ErrorCode::RecoveryFailed,
+                "refusing network recovery after an external or ambiguous snippet change",
+            ));
+        }
+        self.write_network_file(&state.relative, &state.before, &previous_bytes)?;
+        self.reload_network(request.interface())?;
+        let recovered = self.read_eligible_state(request.interface())?;
+        let recovered_fingerprints = vec![fingerprint(&recovered.relative, &recovered.before)];
+        if fingerprints_match(&recovered_fingerprints, &plan.preconditions)
+            && runtime_matches(&previous_request, &recovered.status)
+        {
+            self.disarm_recovery(plan)?;
+            Ok(RecoveryOutcome::Restored(recovered_fingerprints))
+        } else {
+            Ok(RecoveryOutcome::Unknown)
+        }
+    }
+}
+
 fn snippet_relative(interface: &str) -> Result<String, ServctlError> {
     validate_interface(interface)?;
     Ok(format!(
@@ -460,6 +916,90 @@ fn compute_request_digest(
         "operation_type": request.operation_type(),
         "parameters": parameters,
     }))
+}
+
+fn network_request_from_plan(plan: &OperationPlan) -> Result<NetworkRequest, ServctlError> {
+    let interface = plan
+        .parameters
+        .get("interface")
+        .ok_or_else(|| ServctlError::invalid_input("network plan interface is missing"))?;
+    validate_interface(interface)?;
+    let request =
+        match plan.operation_type.as_str() {
+            NETWORK_ADDRESS_OPERATION => {
+                if plan.parameters.len() != 2 {
+                    return Err(ServctlError::invalid_input(
+                        "address plan must contain exactly interface and address",
+                    ));
+                }
+                NetworkRequest::Address {
+                    interface: interface.clone(),
+                    address: plan.parameters.get("address").cloned().ok_or_else(|| {
+                        ServctlError::invalid_input("address plan parameter is missing")
+                    })?,
+                }
+            }
+            NETWORK_ROUTE_OPERATION => {
+                if plan.parameters.len() != 3 {
+                    return Err(ServctlError::invalid_input(
+                        "route plan must contain exactly interface, destination, and gateway",
+                    ));
+                }
+                NetworkRequest::Route {
+                    interface: interface.clone(),
+                    destination: plan.parameters.get("destination").cloned().ok_or_else(|| {
+                        ServctlError::invalid_input("route plan destination is missing")
+                    })?,
+                    gateway: plan.parameters.get("gateway").cloned().ok_or_else(|| {
+                        ServctlError::invalid_input("route plan gateway is missing")
+                    })?,
+                }
+            }
+            NETWORK_DNS_OPERATION => {
+                if plan.parameters.len() != 2 {
+                    return Err(ServctlError::invalid_input(
+                        "DNS plan must contain exactly interface and nameserver",
+                    ));
+                }
+                NetworkRequest::Dns {
+                    interface: interface.clone(),
+                    nameserver: plan.parameters.get("nameserver").cloned().ok_or_else(|| {
+                        ServctlError::invalid_input("DNS plan nameserver is missing")
+                    })?,
+                }
+            }
+            _ => {
+                return Err(ServctlError::invalid_input(
+                    "network backend received an unsupported operation type",
+                ));
+            }
+        };
+    request.validate()?;
+    Ok(request)
+}
+
+fn runtime_matches(request: &NetworkRequest, status: &str) -> bool {
+    let interface = request.interface();
+    match request {
+        NetworkRequest::Address { address, .. } => {
+            let ip = address.split('/').next().unwrap_or(address);
+            let expected = format!("Address: {ip} on {interface}");
+            status
+                .lines()
+                .any(|line| line.trim_start().starts_with(&expected))
+        }
+        NetworkRequest::Route { gateway, .. } => {
+            let expected = format!("Gateway: {gateway} on {interface}");
+            status
+                .lines()
+                .any(|line| line.trim_start().starts_with(&expected))
+        }
+        NetworkRequest::Dns { nameserver, .. } => status.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("DNS:")
+                .is_some_and(|values| values.split_whitespace().any(|value| value == nameserver))
+        }),
+    }
 }
 
 fn validate_interface(interface: &str) -> Result<(), ServctlError> {
@@ -686,6 +1226,14 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::command::CommandOutput;
+    use crate::{
+        AccountsBackend, NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
+        SystemdBackend,
+    };
+    use servctl_core::{
+        AuditEvent, ConfirmationToken, CorrelationId, IdentityAttribution, LocalReadContext,
+        MutationEngine, OperationOutcome, OperationReport, OperationStore, Principal, ReadBackends,
+    };
     use std::cell::RefCell;
     use std::path::Path;
     use std::rc::Rc;
@@ -712,6 +1260,204 @@ mod tests {
                 stdout,
                 stderr: String::new(),
             })
+        }
+    }
+
+    struct ApplyFakeRunner {
+        root: PathBuf,
+        status: Rc<RefCell<String>>,
+        calls: Rc<RefCell<Vec<CommandRequest>>>,
+        watchdog_present_at_reload: Rc<RefCell<bool>>,
+        reconfigure_failures: Rc<RefCell<usize>>,
+    }
+
+    impl ApplyFakeRunner {
+        fn output(stdout: String) -> CommandOutput {
+            CommandOutput {
+                code: Some(0),
+                signal: None,
+                stdout,
+                stderr: String::new(),
+            }
+        }
+    }
+
+    impl CommandRunner for ApplyFakeRunner {
+        fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
+            self.calls.borrow_mut().push(request.clone());
+            let program = request.program.to_string_lossy();
+            let args = request.args;
+            if program == SYSTEMCTL_COMMAND {
+                return Ok(Self::output(match args.first().map(String::as_str) {
+                    Some("show") => {
+                        "LoadState=not-found\nActiveState=inactive\nUnitFileState=not-found\n"
+                            .to_string()
+                    }
+                    Some("is-active") => "active\n".to_string(),
+                    Some("is-enabled") => "enabled\n".to_string(),
+                    Some("enable" | "disable") => String::new(),
+                    _ => return Err(ServctlError::unsupported("unexpected systemctl arguments")),
+                }));
+            }
+            if program != NETWORKCTL_COMMAND {
+                return Err(ServctlError::unsupported("unexpected native command"));
+            }
+            match args.first().map(String::as_str) {
+                Some("status") => Ok(Self::output(self.status.borrow().clone())),
+                Some("reload") => {
+                    let operations = self.root.join("var/lib/servctl/operations");
+                    let armed = fs::read_dir(operations)
+                        .map(|entries| {
+                            entries
+                                .filter_map(Result::ok)
+                                .any(|entry| entry.path().join("recovery/watchdog.json").exists())
+                        })
+                        .unwrap_or(false);
+                    *self.watchdog_present_at_reload.borrow_mut() = armed;
+                    Ok(Self::output(String::new()))
+                }
+                Some("reconfigure") => {
+                    let mut failures = self.reconfigure_failures.borrow_mut();
+                    if *failures > 0 {
+                        *failures -= 1;
+                        return Ok(CommandOutput {
+                            code: Some(1),
+                            signal: None,
+                            stdout: String::new(),
+                            stderr: "injected reconfigure failure".to_string(),
+                        });
+                    }
+                    drop(failures);
+                    let content = fs::read_to_string(
+                        self.root
+                            .join("etc/systemd/network/50-servctl-ens3.network"),
+                    )
+                    .map_err(|error| ServctlError::execution(error.to_string()))?;
+                    let directive = |name: &str| {
+                        content
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix(name)
+                                    .and_then(|rest| rest.strip_prefix('='))
+                            })
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    let address = directive("Address");
+                    let address = address.split('/').next().unwrap_or(&address).to_string();
+                    let gateway = directive("Gateway");
+                    let dns = directive("DNS");
+                    *self.status.borrow_mut() = format!(
+                        "ens3: Configuring with /etc/systemd/network/50-servctl-ens3.network\n  Address: {address} on ens3\n  Gateway: {gateway} on ens3\n  DNS: {dns}\n"
+                    );
+                    Ok(Self::output(String::new()))
+                }
+                _ => Err(ServctlError::unsupported("unexpected networkctl arguments")),
+            }
+        }
+    }
+
+    struct TestStore {
+        locked: bool,
+        intent: Option<OperationPlan>,
+        recovery_root: PathBuf,
+        finished: Vec<OperationOutcome>,
+    }
+
+    impl TestStore {
+        fn new(recovery_root: PathBuf) -> Self {
+            Self {
+                locked: false,
+                intent: None,
+                recovery_root,
+                finished: Vec::new(),
+            }
+        }
+    }
+
+    impl OperationStore for TestStore {
+        fn acquire_lock(&mut self) -> Result<(), ServctlError> {
+            if self.locked {
+                return Err(ServctlError::new(ErrorCode::LockBusy, "test lock is busy"));
+            }
+            self.locked = true;
+            Ok(())
+        }
+
+        fn persist_intent(
+            &mut self,
+            plan: &OperationPlan,
+            recovery: &RecoveryMaterial,
+        ) -> Result<(), ServctlError> {
+            let directory = self
+                .recovery_root
+                .join(plan.operation_id.as_str())
+                .join("recovery/material");
+            fs::create_dir_all(&directory).map_err(|error| {
+                ServctlError::new(ErrorCode::StateUnavailable, error.to_string())
+            })?;
+            for (index, resource) in recovery.resources.iter().enumerate() {
+                let bytes = fs::read(&resource.native_reference).map_err(|error| {
+                    ServctlError::new(ErrorCode::StateUnavailable, error.to_string())
+                })?;
+                fs::write(directory.join(format!("{index:04}.bin")), bytes).map_err(|error| {
+                    ServctlError::new(ErrorCode::StateUnavailable, error.to_string())
+                })?;
+            }
+            self.intent = Some(plan.clone());
+            Ok(())
+        }
+
+        fn record_step(
+            &mut self,
+            _operation_id: &OperationId,
+            _event: servctl_core::StepEvent,
+            _native_operation: &str,
+            _status: Option<servctl_core::NativeStatus>,
+            _error: Option<servctl_core::ErrorRecord>,
+        ) -> Result<(), ServctlError> {
+            Ok(())
+        }
+
+        fn record_audit(&mut self, _event: AuditEvent) -> Result<(), ServctlError> {
+            Ok(())
+        }
+
+        fn finish(
+            &mut self,
+            _plan: &OperationPlan,
+            outcome: OperationOutcome,
+            _original_error: Option<servctl_core::ErrorRecord>,
+            _recovery_error: Option<servctl_core::ErrorRecord>,
+        ) -> Result<(), ServctlError> {
+            self.finished.push(outcome);
+            Ok(())
+        }
+
+        fn release_lock(&mut self) -> Result<(), ServctlError> {
+            self.locked = false;
+            Ok(())
+        }
+
+        fn intent(
+            &mut self,
+            _operation_id: &OperationId,
+        ) -> Result<Option<OperationPlan>, ServctlError> {
+            Ok(self.intent.clone())
+        }
+
+        fn get(
+            &mut self,
+            _operation_id: &OperationId,
+        ) -> Result<Option<servctl_core::OperationRecord>, ServctlError> {
+            Ok(None)
+        }
+
+        fn reconcile(
+            &mut self,
+            _operation_id: &OperationId,
+        ) -> Result<servctl_core::OperationRecord, ServctlError> {
+            Err(ServctlError::internal("not implemented in network tests"))
         }
     }
 
@@ -888,5 +1634,166 @@ mod tests {
         assert!(glob_matches("ens?", "ens3"));
         assert!(glob_matches("en[sz]3", "ens3"));
         assert!(!glob_matches("eth*", "ens3"));
+    }
+
+    struct ApplyFixture {
+        root: PathBuf,
+        recovery_root: PathBuf,
+        backend: Option<NetworkMutationBackend>,
+        calls: Rc<RefCell<Vec<CommandRequest>>>,
+        watchdog_present_at_reload: Rc<RefCell<bool>>,
+    }
+
+    impl ApplyFixture {
+        fn new(reconfigure_failures: usize) -> Self {
+            let root = fixture();
+            let recovery_root = root.join("var/lib/servctl/operations");
+            let status = Rc::new(RefCell::new(
+                "ens3: Configuring with /etc/systemd/network/50-servctl-ens3.network\n  Address: 192.0.2.10 on ens3\n  Gateway: 192.0.2.1 on ens3\n  DNS: 192.0.2.53\n"
+                    .to_string(),
+            ));
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let watchdog_present_at_reload = Rc::new(RefCell::new(false));
+            let runner = ApplyFakeRunner {
+                root: root.clone(),
+                status,
+                calls: calls.clone(),
+                watchdog_present_at_reload: watchdog_present_at_reload.clone(),
+                reconfigure_failures: Rc::new(RefCell::new(reconfigure_failures)),
+            };
+            let backend =
+                NetworkMutationBackend::with_root_and_runner(root.clone(), Box::new(runner));
+            Self {
+                root,
+                recovery_root,
+                backend: Some(backend),
+                calls,
+                watchdog_present_at_reload,
+            }
+        }
+
+        fn engine(&mut self) -> MutationEngine<TestStore, NetworkMutationBackend> {
+            MutationEngine::new(
+                TestStore::new(self.recovery_root.clone()),
+                self.backend.take().unwrap(),
+            )
+        }
+    }
+
+    impl Drop for ApplyFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn execute_network(
+        engine: &mut MutationEngine<TestStore, NetworkMutationBackend>,
+        plan: &OperationPlan,
+    ) -> Result<OperationReport, ServctlError> {
+        let system = SystemInfoBackend::new();
+        let packages = PackageStatusBackend::new();
+        let services = SystemdBackend::new();
+        let accounts = AccountsBackend::new();
+        let network = NetworkBackend::new();
+        let storage = StorageBackend::new();
+        let context = LocalReadContext::new(
+            ReadBackends {
+                system: &system,
+                packages: &packages,
+                services: &services,
+                accounts: &accounts,
+                network: &network,
+                storage: &storage,
+            },
+            [Capability::NetworkSet],
+        );
+        let principal = Principal::new(
+            0,
+            IdentityAttribution::Attributed("alice".to_string()),
+            [Capability::NetworkSet],
+        );
+        let mut token = ConfirmationToken::issue(plan, "alice", 100, 50).unwrap();
+        engine.execute(
+            plan.clone(),
+            &context,
+            &principal,
+            &mut token,
+            110,
+            CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+        )
+    }
+
+    #[test]
+    fn engine_arms_before_write_and_verifies_runtime_readback() {
+        let mut fixture = ApplyFixture::new(0);
+        let plan = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_address(NetworkAddressParams {
+                interface: "ens3".to_string(),
+                address: "192.0.2.20/24".to_string(),
+            })
+            .unwrap();
+        let mut engine = fixture.engine();
+        let report = execute_network(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        assert!(*fixture.watchdog_present_at_reload.borrow());
+        assert!(
+            fs::read_to_string(
+                fixture
+                    .root
+                    .join("etc/systemd/network/50-servctl-ens3.network")
+            )
+            .unwrap()
+            .contains("Address=192.0.2.20/24")
+        );
+        assert!(
+            NetworkRecoveryGuard::state_path(&fixture.recovery_root, &plan.operation_id).exists()
+        );
+        assert!(fixture.calls.borrow().iter().any(|request| {
+            request.program.as_path() == Path::new(NETWORKCTL_COMMAND)
+                && request.args.first().map(String::as_str) == Some("reconfigure")
+        }));
+    }
+
+    #[test]
+    fn engine_restores_previous_runtime_state_and_disarms_after_rollback() {
+        let mut fixture = ApplyFixture::new(1);
+        let plan = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_address(NetworkAddressParams {
+                interface: "ens3".to_string(),
+                address: "192.0.2.20/24".to_string(),
+            })
+            .unwrap();
+        let mut engine = fixture.engine();
+        let report = execute_network(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RolledBack);
+        let content = fs::read_to_string(
+            fixture
+                .root
+                .join("etc/systemd/network/50-servctl-ens3.network"),
+        )
+        .unwrap();
+        assert!(content.contains("Address=192.0.2.10/24"));
+        assert!(
+            !NetworkRecoveryGuard::state_path(&fixture.recovery_root, &plan.operation_id).exists()
+        );
+        assert!(*fixture.watchdog_present_at_reload.borrow());
+    }
+
+    #[test]
+    fn runtime_readback_rejects_stale_values() {
+        let request = NetworkRequest::Address {
+            interface: "ens3".to_string(),
+            address: "192.0.2.20/24".to_string(),
+        };
+        let stale = "  Address: 192.0.2.10 on ens3\n";
+        let current = "  Address: 192.0.2.20 on ens3\n";
+        assert!(!runtime_matches(&request, stale));
+        assert!(runtime_matches(&request, current));
     }
 }

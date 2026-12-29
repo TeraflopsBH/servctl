@@ -1,6 +1,6 @@
 # ADR-0010: Network write backend selection
 
-- Status: **Accepted for M4-N3 planning with safety limits; M4-N4/M4-N5 and support approval pending**
+- Status: **Accepted for M4-N3 planning and the selected M4-N4 recovery design with safety limits; M4-N5 and support approval pending**
 - Date: 2026-12-29
 - Review: M4-N2; implements the M4 high-risk gate and ADR-0009 test-isolation policy
 - Owner approval: **approved 2026-12-29 for M4-N3 planning/implementation only** — no network apply or support claim is authorized
@@ -44,11 +44,11 @@ Read-only disposable Debian 13.8 QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a
 
 ## Consequences
 
-This ADR does not itself contain network mutation code. Read-only discovery and manager detection remain available and unchanged. Owner approval permits M4-N3 narrow-write planning and implementation, but no apply may be executed until the independent M4-N4 recovery mechanism is implemented and armed. Until then every network write operation remains absent, plan-only, or explicitly refused. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, the design must be revised rather than silently switching backends or editing generated configuration.
+Read-only discovery and manager detection remain available and unchanged. The M4-N4 recovery backend is implemented in this branch behind the CLI's closed live-apply gate; it is not armed on the development host and is not production evidence. Owner approval permits M4-N3 narrow-write planning/implementation and selection of the M4-N4 persistent recovery mechanism, but no network apply may be executed until the mechanism is armed for an eligible operation and the M4-N5 matrices pass with separate owner authorization. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, the design must be revised rather than silently switching backends or editing generated configuration.
 
 ## Verification
 
-Owner approval of the revised ADR was recorded on 2026-12-29. The M4-N3 plan-only increment is `fbb5ae0`; its exact snippet and refusal contract is recorded in `docs/architecture/networkd-adapter.md`. Next are M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
+Owner approval of the revised ADR was recorded on 2026-12-29. The M4-N3 plan-only increment is `fbb5ae0`; its exact snippet and refusal contract, and the M4-N4 recovery implementation contract, are recorded in `docs/architecture/networkd-adapter.md`. The current branch implements the recovery backend and fixture tests, but the M4-N5 disposable-VM matrices remain to be recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence. In particular, unrelated-interface verification and reboot/disconnect behavior remain mandatory VM gates; the CLI apply gate stays closed.
 
 ## Owner approval
 

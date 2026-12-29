@@ -5,6 +5,7 @@ mod hostname;
 mod native_file;
 mod network;
 mod network_mutation;
+mod network_recovery;
 mod packages;
 mod storage;
 mod system;

@@ -79,22 +79,26 @@ verified `rolled_back`.
 when unresolved records exist. The full operator procedure is in
 [operation-contract.md](operation-contract.md).
 
-## Recovery-gated networkd planning
+## Recovery-gated networkd planning and recovery
 
 `servctl network mutate address|route|dns ... --dry-run` emits the same schema-1
-plan envelope as other mutation previews. The current increment has no apply
-engine: a non-dry-run network mutation returns `unsupported_backend` (exit 4)
-before planning, native commands, or operation-state writes. The eligible
-persistent snippet and ownership rules are specified in
-[networkd-adapter.md](networkd-adapter.md). This refusal does not authorize or
-perform a network change.
+plan envelope as other mutation previews. The backend now implements the
+journaled apply/verification/recovery contract and the persistent M4-N4
+watchdog, but the CLI deliberately keeps live apply closed: a non-dry-run
+network mutation returns `unsupported_backend` (exit 4) before planning, native
+commands, or operation-state writes. The eligible persistent snippet and
+ownership rules are specified in [networkd-adapter.md](networkd-adapter.md).
+The internal `network recovery-run ID` command is used by the packaged systemd
+template; `network recovery-disarm ID` is the explicit clean-terminal operator
+path. Neither command is a live network apply. This refusal does not authorize
+or perform a network change.
 
 ## Mutation authorization
 
 The CLI principal does not receive a blanket set of mutation capabilities.
 Hostname set/recovery grants only `system.hostname.set`; account create/modify
-and linked account recovery grant only `system.accounts.set`; reconciliation
-retains its separate root check and selects the backend from the durable
-operation type. The mutation engine still verifies the exact capability set required by
+and linked account recovery grant only `system.accounts.set`; network mutation
+and network recovery grant only `network.set`; reconciliation retains its
+separate root check and selects the backend from the durable operation type. The mutation engine still verifies the exact capability set required by
 the bound plan. Interactive confirmation uses digest-bound operation and
 resource fields rather than the non-authoritative human-readable summary.

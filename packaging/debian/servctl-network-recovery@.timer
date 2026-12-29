@@ -1,0 +1,13 @@
+[Unit]
+Description=servctl independent network recovery timer for %i
+
+[Timer]
+OnBootSec=60s
+OnActiveSec=60s
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Persistent=true
+Unit=servctl-network-recovery@%i.service
+
+[Install]
+WantedBy=timers.target
