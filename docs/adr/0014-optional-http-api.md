@@ -105,6 +105,19 @@ advertised set is the read-only operations plus journal `list`/`show`.
 Disposable VM run `453157f9-b2a8-4ac7-8978-66e4de269f0a` passed the socket
 matrix including cross-user connect refusal and read-only unprivileged
 peers. `make check` passed **280 Rust tests**, **37 Python VM tests**, and
-**12 packaging tests**. Authenticated loopback HTTP (Axum) and any
-remote/TLS transport remain gated on the adversarial integration matrix and
-independent security review.
+**12 packaging tests**.
+
+M6 increment 2 (authenticated loopback HTTP) is implemented at `f1ab2ec`:
+Axum on loopback addresses only (non-loopback refused, T9), bearer tokens
+from root-only token files (mode 0600, ≥32 characters, constant-time
+comparison, T7), a single-threaded tokio runtime where HTTP tasks and the
+sequential executor share one thread through a channel, a global
+fixed-window rate limit (429), a pending-request bound (503), and a 64 KiB
+body limit (413). Endpoints: `POST /v1/execute`, `GET /v1/operations`,
+`GET /v1/operations/{id}`. Disposable VM run
+`fecd0f0b-b60d-497d-a78b-8c18a473abe0` passed on the first attempt with real
+HTTP requests (401 token failures, authenticated reads, mutation and
+forged-plan refusal, 413, 429 burst, liveness). `make check` passed **287
+Rust tests**, **37 Python VM tests**, and **12 packaging tests**.
+Authenticated mutation exposure and any remote/TLS transport remain gated on
+the full adversarial matrix and independent security review.

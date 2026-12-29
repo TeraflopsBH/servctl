@@ -119,6 +119,24 @@ exposes read-only operations and operation-journal status only — every
 mutation is refused. Authenticated loopback HTTP and remote transports are
 not yet implemented.
 
+### Loopback HTTP API (M6, optional)
+
+Authenticated loopback HTTP is available with ADR-0014 limits:
+
+```sh
+# Create a root-only bearer token (at least 32 characters):
+head -c 48 /dev/urandom | base64 > /run/servctl/api.token
+chmod 600 /run/servctl/api.token
+servctl api serve-http --listen 127.0.0.1:8089 --token-file /run/servctl/api.token
+```
+
+Only loopback listen addresses are accepted. Clients send
+`Authorization: Bearer <token>` with JSON requests to `POST /v1/execute`,
+`GET /v1/operations`, and `GET /v1/operations/{id}`. Rate limiting (60
+requests/minute), a 64 KiB body limit, and strict schemas apply. Every
+mutation is still refused; authenticated mutation exposure and remote/TLS
+transports remain gated.
+
 ### Recovery-gated networkd plans
 
 Networkd address, route, and DNS operations support dry-run plans for persistent,
