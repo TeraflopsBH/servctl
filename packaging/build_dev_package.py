@@ -43,9 +43,12 @@ def _executable(path: str) -> Path | None:
     if resolved is None:
         candidate = Path(path).expanduser()
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate.resolve()
+            # Preserve the executable name. In particular, rustup's cargo is
+            # a symlink to rustup and must be invoked as `cargo`, not as
+            # `rustup build` after resolving the symlink.
+            return Path(os.path.abspath(candidate))
         return None
-    return Path(resolved).resolve()
+    return Path(os.path.abspath(resolved))
 
 
 def find_cargo() -> Path:
@@ -140,7 +143,18 @@ def build(output_dir: Path, work_dir: Path, skip_builddeps: bool = False) -> lis
         environment["CARGO"] = str(cargo)
         # Keep Cargo output outside the source directory so native source
         # archives cannot accidentally contain generated build artifacts.
-        environment["CARGO_TARGET_DIR"] = str(staging / "cargo-target")
+        cargo_target = staging / "cargo-target"
+        environment["CARGO_TARGET_DIR"] = str(cargo_target)
+        # Rust release binaries contain source locations in panic strings.
+        # Remap both the random source staging directory and Cargo target
+        # directory to stable names so independent builds are comparable.
+        remap_flags = (
+            f"--remap-path-prefix={source_dir}=/usr/src/servctl "
+            f"--remap-path-prefix={cargo_target}=/usr/src/servctl/target"
+        )
+        environment["RUSTFLAGS"] = (
+            f"{environment.get('RUSTFLAGS', '')} {remap_flags}".strip()
+        )
         command = ["dpkg-buildpackage", "--no-sign", "--build=full"]
         if skip_builddeps:
             command.append("--no-check-builddeps")

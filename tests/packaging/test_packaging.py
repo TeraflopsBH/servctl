@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,6 +69,24 @@ class PackagingContractTests(unittest.TestCase):
             self.assertTrue((destination / "packaging/build_dev_package.py").is_file())
             self.assertFalse((destination / "target").exists())
             self.assertFalse((destination / ".vibe").exists())
+
+    def test_find_cargo_preserves_rustup_proxy_executable_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rustup = root / "rustup"
+            rustup.write_text("test proxy", encoding="utf-8")
+            rustup.chmod(0o755)
+            cargo = root / "cargo"
+            cargo.symlink_to(rustup)
+            previous = os.environ.get("CARGO")
+            os.environ["CARGO"] = str(cargo)
+            try:
+                self.assertEqual(BUILD.find_cargo(), cargo)
+            finally:
+                if previous is None:
+                    os.environ.pop("CARGO", None)
+                else:
+                    os.environ["CARGO"] = previous
 
     def test_artifact_copy_refuses_to_overwrite(self):
         with tempfile.TemporaryDirectory() as temporary:
