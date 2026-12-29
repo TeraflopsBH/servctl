@@ -28,7 +28,7 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 | **Final release dependency-license compatibility review** | Deferred | The bootstrap dependency/license audit is complete; a final release-scope review remains required before publication. |
 | **Live network apply/support scope** | **Approved with limits in ADR-0012** | Implementation is approved after the listed release gates; normal apply remains closed until those prerequisites are complete. |
 | **Protected storage target policy (ADR-0011)** | Proposed, pending owner review | Refuses mutation of root/boot/swap/held devices, requires stable target binding and destructive confirmation; no storage mutation authorized. |
-| **Runtime-state recovery material for M3-03/M3-04 (ADR-0013)** | Proposed, pending owner review | Schema 1 stays file-only; service/package mutations use recover-by-inverse with journal-bound previous-state evidence and no automatic package rollback; mutations remain blocked until approved. |
+| **Runtime-state recovery material for M3-03/M3-04 (ADR-0013)** | **Approved with limits 2026-12-29 for M3-03 service mutations only** | Schema 1 stays file-only; service mutations use recover-by-inverse with journal-bound previous-state evidence and quarantine on uncertainty. M3-04 package mutations remain blocked pending a separate owner decision; no automatic package rollback. |
 | **Optional HTTP API transport and threat model (ADR-0014)** | Proposed, pending owner and independent security review | Unix socket first, authenticated loopback HTTP, explicit remote TLS opt-in; no root network listener; adversarial tests required before the M6 gate. |
 
 ## Owner decision (2026-12-29)

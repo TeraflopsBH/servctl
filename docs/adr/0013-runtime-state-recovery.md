@@ -1,9 +1,9 @@
 # ADR-0013: Runtime-state recovery material for service and package mutations
 
-- Status: **Proposed — pending owner review**
+- Status: **Approved with limits for M3-03 service mutations; M3-04 package mutations remain gated**
 - Date: 2026-12-29
 - Review: M3-03/M3-04 design gate; implements ADR-0004 (operation lifecycle) and ADR-0005 (file state and locking)
-- Owner approval: **pending** — no service or package mutation is authorized or implemented by this ADR
+- Owner approval: **ADR-0013 approved 2026-12-29 for M3-03 service mutations only** — M3-04 package mutations require a separate owner decision; no package mutation is authorized by this approval
 
 ## Context
 
@@ -108,5 +108,9 @@ claim.
 
 ## Owner approval
 
-**Pending.** This document is a proposal for owner review, not an accepted
-decision.
+**ADR-0013 approved by the owner on 2026-12-29 for M3-03 service mutations
+only** (start/stop/restart/enable/disable with recover-by-inverse). M3-04
+package mutations remain blocked pending a separate owner decision, because
+this approval does not authorize package mutation or any automatic package
+rollback. All implementation remains subject to ADR-0004/ADR-0005 contracts
+and ADR-0009 disposable-VM evidence gates.
