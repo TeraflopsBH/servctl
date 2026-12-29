@@ -136,6 +136,24 @@ state. Sensitive `systemctl` and `networkctl` commands use the non-killing
 sensitive command path on timeout or output failure; an uncertain outcome is
 left for journal reconciliation rather than hidden by a generic SIGKILL.
 
+## Disposable-VM-only apply build (M4-N5)
+
+The production CLI and normal Debian package never enable live apply. For the
+M4-N5 disposable matrix only, a separate test binary may be built with:
+
+```sh
+CARGO_TARGET_DIR=target/network-apply-test \
+  cargo build -p servctl-cli --release --locked --features network-apply-test
+```
+
+That feature is not enabled by `make check` or the package build. The test binary
+additionally requires `SERVCTL_NETWORK_APPLY_TEST=1`, the exact disposable VM
+UUID `e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c` from DMI, and interface `servctl0`.
+Any other interface, UUID, environment, or a normal binary retains the
+`unsupported_backend` refusal before planning or state writes. The test binary
+and its hash must be recorded with the VM run; it is not a production or support
+artifact.
+
 ## Runtime verification and remaining gates
 
 File hashes alone are not sufficient for a disruptive network change. Verification

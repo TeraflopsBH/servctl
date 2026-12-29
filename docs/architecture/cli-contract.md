@@ -90,8 +90,10 @@ commands, or operation-state writes. The eligible persistent snippet and
 ownership rules are specified in [networkd-adapter.md](networkd-adapter.md).
 The internal `network recovery-run ID` command is used by the packaged systemd
 template; `network recovery-disarm ID` is the explicit clean-terminal operator
-path. Neither command is a live network apply. This refusal does not authorize
-or perform a network change.
+path. Neither command is a live network apply. The separate `network-apply-test`
+compile-time feature is restricted to the documented disposable VM UUID,
+`servctl0`, and an explicit test environment variable; it is not part of normal
+builds or packages. This refusal does not authorize or perform a network change.
 
 ## Mutation authorization
 

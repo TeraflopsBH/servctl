@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Disposable-VM-only network apply validation. Never enabled for release packages.
+network-apply-test = []
+
 [[bin]]
 name = "servctl"
 path = "src/main.rs"

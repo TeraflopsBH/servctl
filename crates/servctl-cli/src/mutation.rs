@@ -141,17 +141,37 @@ impl MutationFlavor {
     }
 }
 
+const NETWORK_APPLY_TEST_VM_UUID: &str = "e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c";
+
+/// Compile-time and runtime guards for the disposable M4-N5 VM only. The
+/// normal release binary has no apply path exposed by this function.
+fn network_apply_test_allowed(interface: &str) -> bool {
+    if !cfg!(feature = "network-apply-test")
+        || interface != "servctl0"
+        || std::env::var("SERVCTL_NETWORK_APPLY_TEST").ok().as_deref() != Some("1")
+    {
+        return false;
+    }
+    std::fs::read_to_string("/sys/class/dmi/id/product_uuid")
+        .is_ok_and(|uuid| uuid.trim() == NETWORK_APPLY_TEST_VM_UUID)
+}
+
 pub fn execute_network_mutation(
     command: NetworkMutationCommands,
     json: bool,
-    _context: &dyn ReadContext,
+    context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
-    let dry_run = match &command {
-        NetworkMutationCommands::Address(args) => args.dry_run,
-        NetworkMutationCommands::Route(args) => args.dry_run,
-        NetworkMutationCommands::Dns(args) => args.dry_run,
+    let (dry_run, yes) = match &command {
+        NetworkMutationCommands::Address(args) => (args.dry_run, args.yes),
+        NetworkMutationCommands::Route(args) => (args.dry_run, args.yes),
+        NetworkMutationCommands::Dns(args) => (args.dry_run, args.yes),
     };
-    if !dry_run {
+    let interface = match &command {
+        NetworkMutationCommands::Address(args) => args.interface.as_str(),
+        NetworkMutationCommands::Route(args) => args.interface.as_str(),
+        NetworkMutationCommands::Dns(args) => args.interface.as_str(),
+    };
+    if !dry_run && !network_apply_test_allowed(interface) {
         return Err(ServctlError::unsupported(
             "network apply is refused until M4-N5 disposable-VM evidence passes and separate owner approval is complete",
         ));
@@ -172,7 +192,40 @@ pub fn execute_network_mutation(
             nameserver: args.nameserver,
         })?,
     };
-    emit_plan(&plan, json)
+    if dry_run {
+        return emit_plan(&plan, json);
+    }
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::NetworkSet])?;
+    let now = now_unix();
+    let mut token = confirmation_token(&plan, &principal, yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_network_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
 }
 
 /// Run the persistent network recovery unit for one original operation.
