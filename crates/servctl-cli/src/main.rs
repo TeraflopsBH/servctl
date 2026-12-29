@@ -157,6 +157,10 @@ enum PackagesCommands {
     Status,
     /// Refresh APT package lists from the configured sources (M3-04).
     Refresh(mutation::PackagesRefreshArgs),
+    /// Install a package with explicit destructive confirmation (M3-04).
+    Install(mutation::PackagesMutationArgs),
+    /// Upgrade an installed package with explicit destructive confirmation (M3-04).
+    Upgrade(mutation::PackagesMutationArgs),
 }
 
 fn main() {
@@ -251,6 +255,12 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Packages(PackagesCommands::Refresh(args))) => {
             mutation::execute_packages_refresh(args, cli.json, &context)?;
+        }
+        Some(Commands::Packages(PackagesCommands::Install(args))) => {
+            mutation::execute_packages_mutation("install", args, cli.json, &context)?;
+        }
+        Some(Commands::Packages(PackagesCommands::Upgrade(args))) => {
+            mutation::execute_packages_mutation("upgrade", args, cli.json, &context)?;
         }
         Some(Commands::Operations(command)) => {
             mutation::execute_operations(command, cli.json, &context)?;

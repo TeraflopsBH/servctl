@@ -104,6 +104,9 @@ pub struct RecoveryArgs {
     /// Acknowledge an ordinary reviewed reversible recovery plan.
     #[arg(long)]
     yes: bool,
+    /// Explicitly confirm a destructive linked recovery plan.
+    #[arg(long)]
+    destructive_yes: bool,
 }
 
 type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
@@ -153,6 +156,78 @@ pub fn execute_packages_refresh(
     let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_packages_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
+pub struct PackagesMutationArgs {
+    /// Debian package name.
+    package: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+    /// Explicitly confirm the destructive package mutation.
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M3-04 package mutation (install or upgrade). Both are
+/// destructive plans: they require `--destructive-yes` (or an interactive
+/// destructive confirmation) and have no automatic rollback.
+pub fn execute_packages_mutation(
+    action: &str,
+    args: PackagesMutationArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let backend = PackagesMutationBackend::new();
+    let plan = match action {
+        "install" => backend.plan_install(&args.package)?,
+        "upgrade" => backend.plan_upgrade(&args.package)?,
+        _ => {
+            return Err(ServctlError::invalid_input(
+                "unknown package mutation action",
+            ));
+        }
+    };
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::PackagesSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, args.yes, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_packages_engine().execute(
         plan.clone(),
@@ -246,7 +321,7 @@ impl MutationFlavor {
             | "system.services.restart"
             | "system.services.enable"
             | "system.services.disable" => Ok(Self::Services),
-            "packages.refresh" => Ok(Self::Packages),
+            "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -697,7 +772,8 @@ fn execute_recover(
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([capability])?;
     let now = now_unix();
-    let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, args.yes, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = match flavor {
         MutationFlavor::Hostname => new_engine().recover(
@@ -947,6 +1023,62 @@ fn confirmation_token(
         }
     }
     ConfirmationToken::issue(plan, requester, now, 300)
+}
+
+/// Confirmation entry point for any mutation plan: standard plans use the
+/// ordinary `--yes` acknowledgement, destructive plans require the explicit
+/// `--destructive-yes` flag (or an interactive destructive confirmation).
+fn mutation_confirmation_token(
+    plan: &OperationPlan,
+    principal: &Principal,
+    yes: bool,
+    destructive_yes: bool,
+    now: u64,
+) -> Result<ConfirmationToken, ServctlError> {
+    match plan.confirmation {
+        ConfirmationPolicy::Standard => confirmation_token(plan, principal, yes, now),
+        ConfirmationPolicy::Destructive => {
+            destructive_confirmation_token(plan, principal, destructive_yes, now)
+        }
+    }
+}
+
+/// Issue a destructive confirmation token. Non-interactive use requires the
+/// explicit `--destructive-yes` flag after reviewing the plan; interactive
+/// use asks a separate destructive confirmation prompt.
+fn destructive_confirmation_token(
+    plan: &OperationPlan,
+    principal: &Principal,
+    destructive_yes: bool,
+    now: u64,
+) -> Result<ConfirmationToken, ServctlError> {
+    if plan.confirmation != ConfirmationPolicy::Destructive {
+        return Err(ServctlError::invalid_input(
+            "destructive confirmation requested for a non-destructive plan",
+        ));
+    }
+    let requester = principal.requester()?;
+    let confirmed = if destructive_yes {
+        true
+    } else {
+        if !std::io::stdin().is_terminal() {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "non-interactive destructive mutation requires --destructive-yes after reviewing the plan",
+            ));
+        }
+        eprintln!(
+            "DESTRUCTIVE authorization for operation {} ({})? This change has no automatic rollback. Continue? [y/N] ",
+            plan.operation_id.as_str(),
+            confirmation_description(plan)
+        );
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|error| {
+            ServctlError::internal(format!("unable to read confirmation: {error}"))
+        })?;
+        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    };
+    ConfirmationToken::issue_destructive(plan, requester, now, 300, confirmed)
 }
 
 fn emit_plan(plan: &OperationPlan, json: bool) -> Result<(), ServctlError> {
@@ -1751,6 +1883,97 @@ mod tests {
         for (code, expected) in cases {
             assert_eq!(code.exit_code(), expected, "{code:?}");
         }
+    }
+
+    #[test]
+    fn parses_packages_install_and_upgrade_destructive_flags() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "packages",
+            "install",
+            "m3-04-demo",
+            "--dry-run",
+            "--destructive-yes",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Packages(crate::PackagesCommands::Install(args))) => {
+                assert_eq!(args.package, "m3-04-demo");
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+                assert!(!args.yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "packages",
+            "upgrade",
+            "m3-04-demo",
+            "--destructive-yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Packages(crate::PackagesCommands::Upgrade(_)))
+        ));
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "operations",
+            "recover",
+            id,
+            "--destructive-yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Operations(OperationsCommands::Recover(args))) => {
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn destructive_confirmation_requires_destructive_plan_and_explicit_flag() {
+        let principal = Principal::new(
+            0,
+            IdentityAttribution::Attributed("alice".to_string()),
+            [Capability::PackagesSet],
+        );
+        let standard = OperationPlan {
+            schema_version: 1,
+            operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            parameters: Default::default(),
+            recovery_of: None,
+            changes: vec![],
+            resource_keys: vec!["hostname".to_string()],
+            preconditions: vec![],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: servctl_core::PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Reversible,
+            verification: servctl_core::VerificationPolicy::NativeReadback,
+            recovery: servctl_core::RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Standard,
+            summary: "standard plan".to_string(),
+            plan_digest: "b".repeat(64),
+        };
+        let error = destructive_confirmation_token(&standard, &principal, true, 100).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+
+        let destructive = OperationPlan {
+            confirmation: ConfirmationPolicy::Destructive,
+            risk: RiskClass::Irreversible,
+            ..standard
+        };
+        // Non-interactive test stdin is not a terminal: without the explicit
+        // flag the destructive confirmation must be refused.
+        let error =
+            destructive_confirmation_token(&destructive, &principal, false, 100).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthorizationDenied);
     }
 
     #[test]

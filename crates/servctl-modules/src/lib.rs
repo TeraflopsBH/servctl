@@ -80,6 +80,28 @@ impl PackagesModule {
                     risk: RiskClass::Reversible,
                     capabilities: vec![Capability::PackagesSet],
                 },
+                // M3-04 increment 2: destructive package mutations with
+                // explicit confirmation and native-repair-only recovery.
+                OperationDescriptor {
+                    id: "packages.install",
+                    operation_type: "mutation",
+                    request_schema: "packages.install.request.v1",
+                    plan_schema: "packages.install.plan.v1",
+                    output_schema: "packages.install.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::Irreversible,
+                    capabilities: vec![Capability::PackagesSet],
+                },
+                OperationDescriptor {
+                    id: "packages.upgrade",
+                    operation_type: "mutation",
+                    request_schema: "packages.upgrade.request.v1",
+                    plan_schema: "packages.upgrade.plan.v1",
+                    output_schema: "packages.upgrade.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::Irreversible,
+                    capabilities: vec![Capability::PackagesSet],
+                },
             ],
         }
     }
@@ -356,10 +378,14 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations.len(), 3);
         assert_eq!(mutations[0].id, "packages.refresh");
         assert_eq!(mutations[0].risk, RiskClass::Reversible);
         assert_eq!(mutations[0].capabilities, vec![Capability::PackagesSet]);
+        assert_eq!(mutations[1].id, "packages.install");
+        assert_eq!(mutations[1].risk, RiskClass::Irreversible);
+        assert_eq!(mutations[2].id, "packages.upgrade");
+        assert_eq!(mutations[2].risk, RiskClass::Irreversible);
     }
 
     #[test]
