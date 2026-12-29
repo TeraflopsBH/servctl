@@ -131,7 +131,7 @@ Schema 1 disables automatic audit rotation/deletion and automatic deletion of op
 | Servctl or native lock contention before intent | `lock_busy`, exit 5; no native mutation |
 | Native lock contention after intent | Do not blindly retry. After a native step starts, `execution_failed`/`failed`, exit 6 only if no relevant change is verified; otherwise, including before a step, `recovery_required`/`unknown`, exit 7 |
 | Insecure path, symlink, unknown schema, or corrupt state | `state_corrupt`, exit 7; fail closed and quarantine where possible |
-| Recovery/intent/pre-mutation audit cannot be persisted | No native call. If no intent is durable, `state_unavailable`/`audit_unavailable`, exit 6, `failed`; if intent is durable or its persistence is uncertain, `recovery_required`/`unknown`, exit 7; retain any intent for reconciliation |
+| Recovery/intent/pre-mutation audit cannot be persisted, including an uninspectable state path such as a non-directory ancestor | No native call. If no intent is durable, `state_unavailable`/`audit_unavailable`, exit 6, `failed`; if intent is durable or its persistence is uncertain, `recovery_required`/`unknown`, exit 7; retain any intent for reconciliation |
 | Native failure before a relevant write | `execution_failed`, exit 6 only when no relevant change is verified |
 | Timeout, kill, disconnect, or failure after a possible write | `partial_or_uncertain` error with `partially_applied`/`recovery_required`/`unknown` outcome, exit 7; reconcile without blind retry |
 | Verification mismatch or unexpected external edit | `recovery_required` or `unknown`, exit 7; do not overwrite; quarantine conflicting resources |
