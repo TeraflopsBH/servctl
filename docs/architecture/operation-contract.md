@@ -121,6 +121,8 @@ At execution the engine reauthorizes the exact confirmed plan, acquires the requ
 4. If reconciliation returns `recovery_required`, preview `operations recover OPERATION_ID --dry-run --json`, review the linked plan and recovery material, then explicitly run `operations recover OPERATION_ID --yes --json`. Recovery must create a new operation ID with `recovery_of` set to the original ID; never replay an uncertain write blindly.
 5. If native state is externally changed or ambiguous, recovery fails, or quarantine cannot be cleared, stop and preserve the journal, recovery material, and error output for operator review. Do not overwrite the external state or report clean success. A verified linked `rolled_back` result is required before quarantine is cleared.
 
+For a pre-intent `lock_busy` result, do not start another concurrent writer or kill the lock holder. Inspect read-only operation history, wait for the active writer to finish, and retry only with a newly reviewed plan. A lock or interruption after durable intent instead requires reconciliation and possible linked recovery; it must not be treated as a clean pre-intent refusal.
+
 Risk determines confirmation policy:
 
 - **Reversible:** verified prior state and a tested restoration procedure are required.
