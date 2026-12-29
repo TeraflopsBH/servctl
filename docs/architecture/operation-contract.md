@@ -53,7 +53,7 @@ The plan digest is lowercase hexadecimal SHA-256 over the RFC 8785 JSON Canonica
 
 Schema-1 plans may carry an optional string-to-string `parameters` map for non-secret typed request data required by an adapter. Empty maps are omitted so existing plans remain compatible; non-empty parameters are included in the digest and must have non-empty keys and values. Secrets must never be placed in parameters or public plan output. The hostname adapter's typed parameter and recovery boundary are specified in [hostname-adapter.md](hostname-adapter.md).
 
-Confirmation is engine-issued, single-use, time-limited, and bound to the operation ID, exact `plan_digest`, requester identity, and confirmation policy. Its binding digest is SHA-256 over JCS of those four fields. An expired, reused, wrong-requester, or different-plan token is `authorization_denied`. The engine revalidates native preconditions after confirmation; a token never authorizes a stale or silently replanned operation.
+Confirmation is engine-issued, single-use, time-limited, and bound to the operation ID, exact `plan_digest`, requester identity, and confirmation policy. Its binding digest is SHA-256 over JCS of those four fields. An expired, reused, wrong-requester, or different-plan token is `authorization_denied`. The engine revalidates native preconditions after confirmation; a token never authorizes a stale or silently replanned operation. Because schema-1 summaries are display text rather than digest authority, the interactive confirmation prompt is derived from the digest-bound operation type and resource keys instead of `plan.summary`; plan summaries are redacted when plans are loaded or emitted.
 
 ## 3. Lifecycle and legal transitions
 

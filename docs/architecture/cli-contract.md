@@ -78,3 +78,12 @@ verified `rolled_back`.
 `servctl doctor --json` includes a read-only `operations` check that warns
 when unresolved records exist. The full operator procedure is in
 [operation-contract.md](operation-contract.md).
+
+## Mutation authorization
+
+The CLI principal does not receive a blanket set of mutation capabilities.
+Hostname set/recovery grants only `system.hostname.set`, account create/modify
+grants only `system.accounts.set`, and reconciliation retains its separate root
+check. The mutation engine still verifies the exact capability set required by
+the bound plan. Interactive confirmation uses digest-bound operation and
+resource fields rather than the non-authoritative human-readable summary.
