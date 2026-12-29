@@ -19,6 +19,32 @@ pub struct PackageStatus {
     pub other: usize,
 }
 
+/// One local user account entry from read-only passwd inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UserEntry {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub gecos: String,
+    pub home: String,
+    pub shell: String,
+}
+
+/// One local group entry from read-only group inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupEntry {
+    pub name: String,
+    pub gid: u32,
+    pub members: Vec<String>,
+}
+
+/// Read-only local account directory (passwd and group files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountsDirectory {
+    pub users: Vec<UserEntry>,
+    pub groups: Vec<GroupEntry>,
+}
+
 /// One systemd service unit from read-only `systemctl` inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceUnitStatus {

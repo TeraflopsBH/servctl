@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    Capability, Config, PackageStatusReader, ServctlError, ServicesReader, SystemInfoReader,
+    AccountsReader, Capability, Config, PackageStatusReader, ServctlError, ServicesReader,
+    SystemInfoReader,
 };
 
 pub trait ReadContext {
@@ -9,28 +10,32 @@ pub trait ReadContext {
     fn system_info(&self) -> &dyn SystemInfoReader;
     fn package_status(&self) -> &dyn PackageStatusReader;
     fn services(&self) -> &dyn ServicesReader;
+    fn accounts(&self) -> &dyn AccountsReader;
     fn require(&self, capability: Capability) -> Result<(), ServctlError>;
 }
 
+/// Reader bundle supplied by the caller. New read-only domains are added here
+/// so `LocalReadContext::new` keeps one stable constructor shape.
+pub struct ReadBackends<'a> {
+    pub system: &'a dyn SystemInfoReader,
+    pub packages: &'a dyn PackageStatusReader,
+    pub services: &'a dyn ServicesReader,
+    pub accounts: &'a dyn AccountsReader,
+}
+
 pub struct LocalReadContext<'a> {
-    system: &'a dyn SystemInfoReader,
-    packages: &'a dyn PackageStatusReader,
-    services: &'a dyn ServicesReader,
+    backends: ReadBackends<'a>,
     capabilities: BTreeSet<Capability>,
     config: Config,
 }
 
 impl<'a> LocalReadContext<'a> {
     pub fn new(
-        system: &'a dyn SystemInfoReader,
-        packages: &'a dyn PackageStatusReader,
-        services: &'a dyn ServicesReader,
+        backends: ReadBackends<'a>,
         capabilities: impl IntoIterator<Item = Capability>,
     ) -> Self {
         Self {
-            system,
-            packages,
-            services,
+            backends,
             capabilities: capabilities.into_iter().collect(),
             config: Config::default(),
         }
@@ -48,15 +53,19 @@ impl ReadContext for LocalReadContext<'_> {
     }
 
     fn system_info(&self) -> &dyn SystemInfoReader {
-        self.system
+        self.backends.system
     }
 
     fn package_status(&self) -> &dyn PackageStatusReader {
-        self.packages
+        self.backends.packages
     }
 
     fn services(&self) -> &dyn ServicesReader {
-        self.services
+        self.backends.services
+    }
+
+    fn accounts(&self) -> &dyn AccountsReader {
+        self.backends.accounts
     }
 
     fn require(&self, capability: Capability) -> Result<(), ServctlError> {
@@ -114,17 +123,12 @@ impl ExecutionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PackageStatus, SystemInfo};
+    use crate::{AccountsDirectory, PackageStatus, SystemInfo};
 
     struct FakeSystem;
     struct FakePackages;
     struct FakeServices;
-
-    impl ServicesReader for FakeServices {
-        fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
-            Ok(Vec::new())
-        }
-    }
+    struct FakeAccounts;
 
     impl SystemInfoReader for FakeSystem {
         fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
@@ -151,12 +155,41 @@ mod tests {
         }
     }
 
+    impl ServicesReader for FakeServices {
+        fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl AccountsReader for FakeAccounts {
+        fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError> {
+            Ok(AccountsDirectory {
+                users: Vec::new(),
+                groups: Vec::new(),
+            })
+        }
+    }
+
+    fn backends<'a>(
+        system: &'a FakeSystem,
+        packages: &'a FakePackages,
+        services: &'a FakeServices,
+        accounts: &'a FakeAccounts,
+    ) -> ReadBackends<'a> {
+        ReadBackends {
+            system,
+            packages,
+            services,
+            accounts,
+        }
+    }
+
     #[test]
     fn read_context_enforces_capabilities() {
+        let (system, packages, services, accounts) =
+            (FakeSystem, FakePackages, FakeServices, FakeAccounts);
         let context = LocalReadContext::new(
-            &FakeSystem,
-            &FakePackages,
-            &FakeServices,
+            backends(&system, &packages, &services, &accounts),
             [Capability::SystemRead],
         );
         assert!(context.require(Capability::SystemRead).is_ok());
@@ -166,12 +199,12 @@ mod tests {
 
     #[test]
     fn read_context_carries_validated_configuration() {
+        let (system, packages, services, accounts) =
+            (FakeSystem, FakePackages, FakeServices, FakeAccounts);
         let config =
             crate::Config::parse("schema_version = 1\n[core]\nlog_level = \"debug\"\n").unwrap();
         let context = LocalReadContext::new(
-            &FakeSystem,
-            &FakePackages,
-            &FakeServices,
+            backends(&system, &packages, &services, &accounts),
             [Capability::SystemRead],
         )
         .with_config(config);

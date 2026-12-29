@@ -5,13 +5,18 @@ use std::process;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
-use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend};
-use servctl_core::{
-    BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck, DoctorReport, DoctorStatus,
-    Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry, PackageStatus, ReadContext,
-    ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
+use servctl_backends::{
+    AccountsBackend, HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
 };
-use servctl_modules::{HostnameModule, PackagesModule, ServicesModule, SystemModule};
+use servctl_core::{
+    AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
+    DoctorReport, DoctorStatus, Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry,
+    PackageStatus, ReadBackends, ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError,
+    SystemInfo,
+};
+use servctl_modules::{
+    AccountsModule, HostnameModule, PackagesModule, ServicesModule, SystemModule,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -40,6 +45,9 @@ enum Commands {
     /// Inspect package status without refreshing APT or changing dpkg state.
     #[command(subcommand)]
     Packages(PackagesCommands),
+    /// Read-only local user and group account inspection.
+    #[command(subcommand)]
+    Accounts(AccountsCommands),
     /// Inspect and recover durable operations.
     #[command(subcommand)]
     Operations(mutation::OperationsCommands),
@@ -65,6 +73,14 @@ enum ServicesCommands {
     List,
     /// Show one systemd service unit by name.
     Status { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum AccountsCommands {
+    /// List local user accounts from passwd without changing them.
+    Users,
+    /// List local groups from group without changing them.
+    Groups,
 }
 
 #[derive(Debug, Subcommand)]
@@ -114,10 +130,14 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
     let system_backend = SystemInfoBackend::new();
     let package_backend = PackageStatusBackend::new();
     let services_backend = SystemdBackend::new();
+    let accounts_backend = AccountsBackend::new();
     let context = LocalReadContext::new(
-        &system_backend,
-        &package_backend,
-        &services_backend,
+        ReadBackends {
+            system: &system_backend,
+            packages: &package_backend,
+            services: &services_backend,
+            accounts: &accounts_backend,
+        },
         [Capability::SystemRead, Capability::PackagesRead],
     )
     .with_config(config);
@@ -137,6 +157,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::System(SystemCommands::Services(command))) => {
             execute_services(command, cli.json, &engine, &context)?;
+        }
+        Some(Commands::Accounts(command)) => {
+            execute_accounts(command, cli.json, &engine, &context)?;
         }
         Some(Commands::Packages(PackagesCommands::Status)) => {
             let status = read_package_status(&engine, &context)?;
@@ -173,6 +196,7 @@ fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     registry.register(ServicesModule::descriptor())?;
     registry.register(HostnameModule::descriptor())?;
     registry.register(PackagesModule::descriptor())?;
+    registry.register(AccountsModule::descriptor())?;
     Ok(registry)
 }
 
@@ -182,6 +206,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(SystemdBackend::descriptor())?;
     registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
+    registry.register(AccountsBackend::descriptor())?;
     Ok(registry)
 }
 
@@ -219,6 +244,51 @@ fn read_services(
             "read engine returned the wrong services output type",
         )),
     }
+}
+
+fn read_accounts(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<AccountsDirectory, ServctlError> {
+    match engine.execute(ReadOperation::Accounts, context)? {
+        ReadOutput::Accounts(directory) => Ok(directory),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong accounts output type",
+        )),
+    }
+}
+
+fn execute_accounts(
+    command: AccountsCommands,
+    json: bool,
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let directory = read_accounts(engine, context)?;
+    match command {
+        AccountsCommands::Users => {
+            if json {
+                print_json(&Envelope::ok(directory.users))?;
+            } else {
+                for user in &directory.users {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        user.name, user.uid, user.gid, user.home, user.shell
+                    );
+                }
+            }
+        }
+        AccountsCommands::Groups => {
+            if json {
+                print_json(&Envelope::ok(directory.groups))?;
+            } else {
+                for group in &directory.groups {
+                    println!("{}\t{}\t{}", group.name, group.gid, group.members.join(","));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute_services(

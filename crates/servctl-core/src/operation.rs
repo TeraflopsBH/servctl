@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
-use crate::{PackageStatus, ServiceUnitStatus, SystemInfo};
+use crate::{AccountsDirectory, PackageStatus, ServiceUnitStatus, SystemInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +29,7 @@ pub enum ReadOperation {
     SystemInfo,
     PackagesStatus,
     SystemServices,
+    Accounts,
 }
 
 impl ReadOperation {
@@ -37,6 +38,7 @@ impl ReadOperation {
             Self::SystemInfo => "system.info",
             Self::PackagesStatus => "packages.status",
             Self::SystemServices => "system.services",
+            Self::Accounts => "accounts.directory",
         }
     }
 
@@ -45,6 +47,7 @@ impl ReadOperation {
             Self::SystemInfo => Capability::SystemRead,
             Self::PackagesStatus => Capability::PackagesRead,
             Self::SystemServices => Capability::SystemRead,
+            Self::Accounts => Capability::SystemRead,
         }
     }
 }
@@ -55,4 +58,5 @@ pub enum ReadOutput {
     SystemInfo(SystemInfo),
     PackagesStatus(PackageStatus),
     Services(Vec<ServiceUnitStatus>),
+    Accounts(AccountsDirectory),
 }

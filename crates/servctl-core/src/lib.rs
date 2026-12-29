@@ -25,7 +25,7 @@ pub use config::{
     CONFIG_SCHEMA_VERSION, Config, CoreConfig, DEFAULT_CONFIG_PATH, DiagnosticLogger,
     InterfaceConfig, LogLevel,
 };
-pub use context::{ExecutionContext, LocalReadContext, ReadContext};
+pub use context::{ExecutionContext, LocalReadContext, ReadBackends, ReadContext};
 pub use engine::ReadEngine;
 pub use error::{
     ApiError, ENVELOPE_SCHEMA_VERSION, Envelope, EnvelopeContext, ErrorCode, ErrorRecord,
@@ -33,7 +33,8 @@ pub use error::{
 };
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{
-    DoctorCheck, DoctorReport, DoctorStatus, PackageStatus, ServiceUnitStatus, SystemInfo,
+    AccountsDirectory, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry, PackageStatus,
+    ServiceUnitStatus, SystemInfo, UserEntry,
 };
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
@@ -46,7 +47,7 @@ pub use plan::{
     PlannedChange, PrivilegeLevel, RecoveryPolicy, StateFingerprint, VerificationPolicy,
     canonical_json, digest_json, is_sha256,
 };
-pub use port::{PackageStatusReader, ServicesReader, SystemInfoReader};
+pub use port::{AccountsReader, PackageStatusReader, ServicesReader, SystemInfoReader};
 pub use registry::{ModuleDescriptor, ModuleRegistry};
 pub use state::{
     AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,

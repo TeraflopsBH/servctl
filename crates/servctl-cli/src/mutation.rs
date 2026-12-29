@@ -5,12 +5,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend};
+use servctl_backends::{
+    AccountsBackend, HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+};
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
     MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport, Principal,
-    ReadContext, RiskClass, ServctlError,
+    ReadBackends, ReadContext, RiskClass, ServctlError,
 };
 
 #[derive(Debug, Subcommand)]
@@ -114,10 +116,14 @@ fn execute_set(
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
     let mutation_context = LocalReadContext::new(
-        &system,
-        &packages,
-        &services,
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+        },
         [Capability::SystemHostnameSet],
     )
     .with_config(context.config().clone());
@@ -151,10 +157,14 @@ fn execute_recover(
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
     let mutation_context = LocalReadContext::new(
-        &system,
-        &packages,
-        &services,
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+        },
         [Capability::SystemHostnameSet],
     )
     .with_config(context.config().clone());
@@ -183,10 +193,14 @@ fn execute_reconcile(
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
     let mutation_context = LocalReadContext::new(
-        &system,
-        &packages,
-        &services,
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+        },
         [Capability::SystemHostnameSet],
     )
     .with_config(context.config().clone());

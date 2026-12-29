@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — M3-05 read-only accounts discovery and ReadBackends context refactor
+
+Added the read-only portion of M3-05: the `accounts.directory` read operation with the `AccountsReader` port, `UserEntry`/`GroupEntry`/`AccountsDirectory` model types, `AccountsBackend` (root-joined `etc/passwd`/`etc/group` parsing that discards password fields), `AccountsModule` descriptor, and `servctl accounts users|groups --json` CLI commands through the shared read engine. Refactored `LocalReadContext::new` to accept a `ReadBackends` bundle (`system`, `packages`, `services`, `accounts`) and migrated every call site in the CLI, core/backend tests, TUI, and the M2-08 VM pause harness. The TUI operation list now also shows system services and accounts directory entries; it still executes no mutations. `make check` passed **145 Rust tests** (35 backend, 5 CLI, 86 core, 5 module, 14 TUI), **37 Python VM tests**, and **11 packaging tests**. Real-host read-only smoke checks returned valid JSON envelopes. Account create/modify remains open; M3-03/M3-04 mutations remain gated on the recovery-material ADR decision.
+
 ## 2026-12-24 — M2-08 reconciliation and QEMU fault/recovery development cases
 
 Added root-only `operations reconcile` through the shared mutation engine in commit `2538f48`, with correlation-aware auditing and truthful JSON/exit outcomes. Added the trusted QEMU adapter in `124b77d`, trusted guest-file upload support in `a40beba`, and a bounded host-controlled reboot phase in `0128235` with stable boot-ID/uptime checks and post-reboot `/tmp` re-upload.

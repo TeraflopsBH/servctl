@@ -54,6 +54,7 @@ impl ReadEngine {
             ReadOperation::SystemServices => {
                 context.services().read_services().map(ReadOutput::Services)
             }
+            ReadOperation::Accounts => context.accounts().read_accounts().map(ReadOutput::Accounts),
         }
     }
 }
@@ -63,16 +64,48 @@ mod tests {
     use super::*;
     use crate::backend::BackendDescriptor;
     use crate::context::LocalReadContext;
+    use crate::context::ReadBackends;
     use crate::operation::OperationDescriptor;
     use crate::registry::ModuleDescriptor;
     use crate::{
-        Capability, PackageStatus, PackageStatusReader, ServiceUnitStatus, ServicesReader,
-        SystemInfo, SystemInfoReader,
+        AccountsDirectory, AccountsReader, Capability, PackageStatus, PackageStatusReader,
+        ServiceUnitStatus, ServicesReader, SystemInfo, SystemInfoReader,
     };
 
     struct FakeSystem;
     struct FakePackages;
     struct FakeServices;
+    struct FakeAccounts;
+
+    impl AccountsReader for FakeAccounts {
+        fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError> {
+            Ok(AccountsDirectory {
+                users: vec![crate::UserEntry {
+                    name: "alice".to_string(),
+                    uid: 1000,
+                    gid: 1000,
+                    gecos: "Alice".to_string(),
+                    home: "/home/alice".to_string(),
+                    shell: "/bin/bash".to_string(),
+                }],
+                groups: vec![crate::GroupEntry {
+                    name: "alice".to_string(),
+                    gid: 1000,
+                    members: vec!["alice".to_string()],
+                }],
+            })
+        }
+    }
+
+    fn context(capabilities: impl IntoIterator<Item = Capability>) -> LocalReadContext<'static> {
+        let backends = ReadBackends {
+            system: &FakeSystem,
+            packages: &FakePackages,
+            services: &FakeServices,
+            accounts: &FakeAccounts,
+        };
+        LocalReadContext::new(backends, capabilities)
+    }
 
     impl ServicesReader for FakeServices {
         fn read_services(&self) -> Result<Vec<ServiceUnitStatus>, ServctlError> {
@@ -150,12 +183,7 @@ mod tests {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = engine_with_modules(registry);
-        let context = LocalReadContext::new(
-            &FakeSystem,
-            &FakePackages,
-            &FakeServices,
-            [Capability::SystemRead],
-        );
+        let context = context([Capability::SystemRead]);
         let output = engine.execute(ReadOperation::SystemInfo, &context).unwrap();
         assert!(matches!(output, ReadOutput::SystemInfo(_)));
     }
@@ -163,12 +191,7 @@ mod tests {
     #[test]
     fn rejects_an_unregistered_operation() {
         let engine = ReadEngine::new(ModuleRegistry::new(), BackendRegistry::new());
-        let context = LocalReadContext::new(
-            &FakeSystem,
-            &FakePackages,
-            &FakeServices,
-            [Capability::SystemRead],
-        );
+        let context = context([Capability::SystemRead]);
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();
@@ -180,12 +203,7 @@ mod tests {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = ReadEngine::new(registry, BackendRegistry::new());
-        let context = LocalReadContext::new(
-            &FakeSystem,
-            &FakePackages,
-            &FakeServices,
-            [Capability::SystemRead],
-        );
+        let context = context([Capability::SystemRead]);
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();
@@ -193,11 +211,60 @@ mod tests {
     }
 
     #[test]
+    fn dispatches_accounts_read_operation() {
+        let mut registry = ModuleRegistry::new();
+        registry
+            .register(ModuleDescriptor {
+                id: "accounts",
+                name: "Accounts",
+                description: "Accounts read operations",
+                version: "0.1.0",
+                capabilities: vec![Capability::SystemRead],
+                operations: vec![OperationDescriptor {
+                    id: "accounts.directory",
+                    operation_type: "read",
+                    request_schema: "accounts.directory.request.v1",
+                    plan_schema: "accounts.directory.plan.v1",
+                    output_schema: "accounts.directory.output.v1",
+                    resources: vec!["accounts"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                }],
+            })
+            .unwrap();
+        let mut backends = BackendRegistry::new();
+        backends
+            .register(BackendDescriptor {
+                id: "native-accounts-read",
+                version: "0.1.0",
+                description: "Native accounts read-only test backend",
+                operations: vec!["accounts.directory"],
+                resource_ownership: vec!["accounts"],
+                native_prerequisites: vec!["passwd", "group"],
+                lock_scope: "none-read-only",
+                recovery: "not-applicable",
+                interrupt_policy: "bounded-read",
+            })
+            .unwrap();
+        let engine = ReadEngine::new(registry, backends);
+        let context = context([Capability::SystemRead]);
+        let output = engine.execute(ReadOperation::Accounts, &context).unwrap();
+        match output {
+            ReadOutput::Accounts(directory) => {
+                assert_eq!(directory.users.len(), 1);
+                assert_eq!(directory.users[0].name, "alice");
+                assert_eq!(directory.groups.len(), 1);
+            }
+            other => panic!("unexpected output: {other:?}"),
+        }
+    }
+
+    #[test]
     fn enforces_context_capabilities_before_reading() {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = engine_with_modules(registry);
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, &FakeServices, []);
+        let context = context([]);
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();

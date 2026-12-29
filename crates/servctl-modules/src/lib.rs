@@ -96,6 +96,30 @@ impl ServicesModule {
     }
 }
 
+pub struct AccountsModule;
+
+impl AccountsModule {
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "accounts",
+            name: "Accounts",
+            description: "Read-only passwd and group account directory inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemRead],
+            operations: vec![OperationDescriptor {
+                id: "accounts.directory",
+                operation_type: "read",
+                request_schema: "accounts.directory.request.v1",
+                plan_schema: "accounts.directory.plan.v1",
+                output_schema: "accounts.directory.output.v1",
+                resources: vec!["accounts"],
+                risk: RiskClass::ReadOnly,
+                capabilities: vec![Capability::SystemRead],
+            }],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +158,19 @@ mod tests {
             services.operations[0].capabilities,
             vec![Capability::SystemRead]
         );
+    }
+
+    #[test]
+    fn accounts_descriptor_is_read_only() {
+        let accounts = AccountsModule::descriptor();
+        assert_eq!(accounts.id, "accounts");
+        assert_eq!(accounts.operations[0].id, "accounts.directory");
+        assert_eq!(accounts.operations[0].risk, RiskClass::ReadOnly);
+        assert_eq!(
+            accounts.operations[0].capabilities,
+            vec![Capability::SystemRead]
+        );
+        assert_eq!(accounts.operations[0].resources, vec!["accounts"]);
     }
 
     #[test]

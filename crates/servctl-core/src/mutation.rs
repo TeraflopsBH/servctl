@@ -967,10 +967,20 @@ mod tests {
     }
 
     struct FakeServices;
+    struct FakeAccounts;
 
     impl crate::ServicesReader for FakeServices {
         fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
             Ok(Vec::new())
+        }
+    }
+
+    impl crate::AccountsReader for FakeAccounts {
+        fn read_accounts(&self) -> Result<crate::AccountsDirectory, ServctlError> {
+            Ok(crate::AccountsDirectory {
+                users: Vec::new(),
+                groups: Vec::new(),
+            })
         }
     }
 
@@ -979,6 +989,7 @@ mod tests {
         system: FakeSystem,
         packages: FakePackages,
         services: FakeServices,
+        accounts: FakeAccounts,
     }
 
     impl TestContext {
@@ -988,6 +999,7 @@ mod tests {
                 system: FakeSystem,
                 packages: FakePackages,
                 services: FakeServices,
+                accounts: FakeAccounts,
             }
         }
     }
@@ -1007,6 +1019,10 @@ mod tests {
 
         fn services(&self) -> &dyn crate::ServicesReader {
             &self.services
+        }
+
+        fn accounts(&self) -> &dyn crate::AccountsReader {
+            &self.accounts
         }
 
         fn require(&self, _capability: Capability) -> Result<(), ServctlError> {

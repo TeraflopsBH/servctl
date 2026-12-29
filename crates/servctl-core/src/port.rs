@@ -1,4 +1,4 @@
-use crate::{PackageStatus, ServctlError, ServiceUnitStatus, SystemInfo};
+use crate::{AccountsDirectory, PackageStatus, ServctlError, ServiceUnitStatus, SystemInfo};
 
 pub trait SystemInfoReader {
     fn read_system_info(&self) -> Result<SystemInfo, ServctlError>;
@@ -11,4 +11,9 @@ pub trait PackageStatusReader {
 /// Read-only systemd service unit inspection.
 pub trait ServicesReader {
     fn read_services(&self) -> Result<Vec<ServiceUnitStatus>, ServctlError>;
+}
+
+/// Read-only local account directory inspection (passwd and group files).
+pub trait AccountsReader {
+    fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError>;
 }

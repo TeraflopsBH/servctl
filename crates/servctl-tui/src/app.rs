@@ -46,6 +46,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "operations history",
         summary: "read-only durable operation records",
     },
+    OperationItem {
+        id: "system services",
+        summary: "read-only systemd service unit inspection",
+    },
+    OperationItem {
+        id: "accounts directory",
+        summary: "read-only passwd and group account inspection",
+    },
 ];
 
 /// Which screen the application currently shows.

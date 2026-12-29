@@ -861,9 +861,10 @@ mod tests {
     use std::rc::Rc;
 
     use servctl_core::{
-        ConfirmationToken, CorrelationId, IdentityAttribution, LocalReadContext, MutationEngine,
-        OperationOutcome, OperationReport, OperationStore, PackageStatus, PackageStatusReader,
-        Principal, ServicesReader, SystemInfo, SystemInfoReader,
+        AccountsDirectory, AccountsReader, ConfirmationToken, CorrelationId, IdentityAttribution,
+        LocalReadContext, MutationEngine, OperationOutcome, OperationReport, OperationStore,
+        PackageStatus, PackageStatusReader, Principal, ReadBackends, ServicesReader, SystemInfo,
+        SystemInfoReader,
     };
 
     use super::*;
@@ -872,6 +873,16 @@ mod tests {
     struct FakeSystem;
     struct FakePackages;
     struct FakeServices;
+    struct FakeAccounts;
+
+    impl AccountsReader for FakeAccounts {
+        fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError> {
+            Ok(AccountsDirectory {
+                users: Vec::new(),
+                groups: Vec::new(),
+            })
+        }
+    }
 
     impl ServicesReader for FakeServices {
         fn read_services(&self) -> Result<Vec<servctl_core::ServiceUnitStatus>, ServctlError> {
@@ -1119,10 +1130,14 @@ mod tests {
         let system = FakeSystem;
         let packages = FakePackages;
         let services = FakeServices;
+        let accounts = FakeAccounts;
         let context = LocalReadContext::new(
-            &system,
-            &packages,
-            &services,
+            ReadBackends {
+                system: &system,
+                packages: &packages,
+                services: &services,
+                accounts: &accounts,
+            },
             [Capability::SystemHostnameSet],
         );
         let principal = Principal::new(
