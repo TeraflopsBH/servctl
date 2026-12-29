@@ -117,8 +117,12 @@ separate root check and selects the backend from the durable operation type. The
 the bound plan. Interactive confirmation uses digest-bound operation and
 resource fields rather than the non-authoritative human-readable summary.
 
-Destructive plans (M3-04 `packages.install`/`packages.upgrade` and their linked
-recoveries) use the separate destructive confirmation policy: non-interactive
-use requires the explicit `--destructive-yes` flag after reviewing the plan,
-and interactive use asks a separate destructive confirmation prompt. Ordinary
-`--yes` never authorizes a destructive plan.
+Destructive plans (M3-04 `packages.install`/`packages.upgrade`, M4-S2
+`storage.mount.set`, and their linked recoveries) use the separate destructive
+confirmation policy: non-interactive use requires the explicit
+`--destructive-yes` flag after reviewing the plan, and interactive use asks a
+separate destructive confirmation prompt. Ordinary `--yes` never authorizes a
+destructive plan. Storage apply is additionally default-closed: normal builds
+refuse every storage mutation, and the test-only apply gate requires the
+`storage-apply-test` feature, the disposable VM identity, and virtio/loop
+virtual media.

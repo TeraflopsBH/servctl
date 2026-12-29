@@ -55,3 +55,24 @@ mutation implementation (M4-S2). Partitioning and formatting (M4-S4) remain
 separately gated on isolated disposable virtual disk tests. No storage
 mutation has been performed on the development host; all mutation evidence
 must come from disposable VMs.
+
+## Implementation evidence (2026-12-29)
+
+M4-S2 increment 1 `storage.mount.set` is implemented at `f0bb6d9` with the
+policy as shared core validation in `servctl_core::storage_policy`
+(`assess_mount_target`, `binding_drift`, `binding_device_missing`). Every
+plan binds device path + filesystem UUID + device size + mount table entry
+and revalidates them immediately before the native action (`stale_plan` on
+drift or disappearance). Storage mutations use
+`ConfirmationPolicy::Destructive`; non-interactive use requires
+`--destructive-yes`. Apply is default-closed behind the `storage-apply-test`
+Cargo feature, the disposable M4-N5 VM DMI identity, and virtio/loop
+virtual media only, which enforces the physical-disk prohibition for normal
+builds and packages. Disposable VM run `67b3bc0e-e4f2-4331-9568-6eeaca90b47a`
+passed fixture coverage of every protected-target category (root device,
+root/boot targets, active swap, unknown identity) plus confirmed mount,
+no_change re-mount, automatic inverse-umount recovery of a wrong-source
+partial failure to `rolled_back`, and truthful reconciliation of a
+desired-state error to `succeeded`. `make check` passed **274 Rust tests**,
+**37 Python VM tests**, and **12 packaging tests**. Unmount and persistent
+mount configuration remain separate increments; M4-S4 stays gated.

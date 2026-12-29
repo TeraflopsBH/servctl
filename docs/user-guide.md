@@ -90,6 +90,20 @@ then use `servctl operations recover OPERATION_ID --destructive-yes` for native
 dpkg/apt repair. Recovery never restores or fabricates a previous package
 state.
 
+Storage mount mutations (M4-S2, ADR-0011) follow the same destructive
+confirmation model and additionally refuse protected targets (root, boot/EFI,
+active swap, devices with holders, unbound identities). Apply is
+default-closed to disposable test environments and refuses on normal builds:
+
+```sh
+servctl storage mount /dev/vdb1 /mnt/data --dry-run
+servctl storage mount /dev/vdb1 /mnt/data --destructive-yes
+```
+
+Every plan binds the device path, filesystem UUID, size, and mount table
+entry and revalidates them immediately before mounting; drift is refused with
+`stale_plan`. Recovery restores the previous mount state by inverse unmount.
+
 ### Recovery-gated networkd plans
 
 Networkd address, route, and DNS operations support dry-run plans for persistent,
