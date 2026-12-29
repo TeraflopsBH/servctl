@@ -750,12 +750,18 @@ impl NetworkMutationBackend {
 
     fn disarm_recovery(&self, plan: &OperationPlan) -> Result<(), ServctlError> {
         let operation_id = plan.recovery_of.as_ref().unwrap_or(&plan.operation_id);
-        NetworkRecoveryGuard::disarm(
-            &self.recovery_root,
-            self.require_root,
-            self.runner.as_ref(),
-            operation_id,
-        )
+        // A stale-plan or precondition refusal can happen before arm_recovery.
+        // Recovery has already verified the previous file and runtime state at
+        // this point, so a missing watchdog is a valid idempotent disarm.
+        match NetworkRecoveryGuard::read(&self.recovery_root, self.require_root, operation_id)? {
+            Some(_) => NetworkRecoveryGuard::disarm(
+                &self.recovery_root,
+                self.require_root,
+                self.runner.as_ref(),
+                operation_id,
+            ),
+            None => Ok(()),
+        }
     }
 
     /// Return whether this operation still has a bound persistent watchdog.
@@ -1931,6 +1937,33 @@ mod tests {
             !NetworkRecoveryGuard::state_path(&fixture.recovery_root, &plan.operation_id).exists()
         );
         assert!(*fixture.watchdog_present_at_reload.borrow());
+    }
+
+    #[test]
+    fn disarm_recovery_is_idempotent_when_no_watchdog_was_armed() {
+        let fixture = ApplyFixture::new(0);
+        let plan = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_address(NetworkAddressParams {
+                interface: "ens3".to_string(),
+                address: "192.0.2.20/24".to_string(),
+            })
+            .unwrap();
+        fs::create_dir_all(
+            fixture
+                .recovery_root
+                .join(plan.operation_id.as_str())
+                .join("recovery"),
+        )
+        .unwrap();
+        fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .disarm_recovery(&plan)
+            .unwrap();
     }
 
     #[test]
