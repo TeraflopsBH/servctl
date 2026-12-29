@@ -82,8 +82,9 @@ when unresolved records exist. The full operator procedure is in
 ## Mutation authorization
 
 The CLI principal does not receive a blanket set of mutation capabilities.
-Hostname set/recovery grants only `system.hostname.set`, account create/modify
-grants only `system.accounts.set`, and reconciliation retains its separate root
-check. The mutation engine still verifies the exact capability set required by
+Hostname set/recovery grants only `system.hostname.set`; account create/modify
+and linked account recovery grant only `system.accounts.set`; reconciliation
+retains its separate root check and selects the backend from the durable
+operation type. The mutation engine still verifies the exact capability set required by
 the bound plan. Interactive confirmation uses digest-bound operation and
 resource fields rather than the non-authoritative human-readable summary.
