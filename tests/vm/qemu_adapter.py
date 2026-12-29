@@ -197,19 +197,28 @@ class QemuAdapter:
             "target_verified": True,
         }
 
+    @staticmethod
+    def _receive_until(connection: socket.socket, marker: bytes, timeout: float = 5) -> bytes:
+        data = bytearray()
+        deadline = time.monotonic() + timeout
+        while marker not in data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("timed out waiting for QEMU monitor prompt")
+            connection.settimeout(remaining)
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+        return bytes(data)
+
     def _monitor(self, monitor: str, command: str) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(2)
+            connection.settimeout(5)
             connection.connect(monitor)
-            try:
-                connection.recv(4096)
-            except (socket.timeout, OSError):
-                pass
+            self._receive_until(connection, b"(qemu) ")
             connection.sendall((command + "\n").encode("ascii"))
-            try:
-                connection.recv(4096)
-            except (socket.timeout, OSError):
-                pass
+            self._receive_until(connection, b"(qemu) ")
         self._shutdown_requested = True
 
     def _kill_qemu_group(self) -> None:
@@ -409,7 +418,7 @@ class QemuAdapter:
                 except (OSError, socket.timeout) as exc:
                     error = f"unable to request QEMU shutdown: {exc}"
             try:
-                process.wait(timeout=90)
+                process.wait(timeout=120)
             except subprocess.TimeoutExpired:
                 self._kill_qemu_group()
                 error = "QEMU did not power off cleanly; forced termination was required"

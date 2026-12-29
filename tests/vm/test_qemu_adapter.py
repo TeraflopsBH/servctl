@@ -94,6 +94,42 @@ class QemuAdapterTests(unittest.TestCase):
         with self.assertRaises(QemuAdapterError):
             self.adapter().verify_target(self.manifest)
 
+    def test_monitor_waits_for_command_prompt_before_closing(self):
+        class FakeConnection:
+            def __init__(self):
+                self.responses = [
+                    b"QEMU monitor\\n",
+                    b"(qemu) ",
+                    b"system_powerdown\\r\\n(qemu) ",
+                ]
+                self.sent = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def settimeout(self, _timeout):
+                pass
+
+            def connect(self, _path):
+                pass
+
+            def recv(self, _size):
+                return self.responses.pop(0) if self.responses else b""
+
+            def sendall(self, data):
+                self.sent.append(data)
+
+        connection = FakeConnection()
+        adapter = self.adapter()
+        with patch("qemu_adapter.socket.socket", return_value=connection):
+            adapter._monitor("/tmp/test-monitor", "system_powerdown")
+        self.assertEqual(connection.sent, [b"system_powerdown\n"])
+        self.assertTrue(adapter._shutdown_requested)
+        self.assertEqual(connection.responses, [])
+
     def test_cleanup_allows_bounded_guest_shutdown_grace_period(self):
         adapter = self.adapter()
         process = Mock()
@@ -104,7 +140,7 @@ class QemuAdapterTests(unittest.TestCase):
         adapter._monitor = Mock()
         with patch("qemu_adapter.os.unlink"):
             self.assertIsNone(adapter._cleanup("/tmp/test-monitor", "acpi"))
-        process.wait.assert_called_once_with(timeout=90)
+        process.wait.assert_called_once_with(timeout=120)
 
     def test_relative_configuration_paths_are_refused(self):
         self.config["golden_image"] = "relative.qcow2"
