@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `ffc5d90d0af23d6bd8e968ace143132738d00444`
+**Development source revision:** `f93fc17af415e6d91d2229d1f4be666069b4268b`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -37,6 +37,9 @@ Mutation operations:
 - `accounts.user.create`
 - `accounts.user.modify`
 - `accounts.group.create`
+- `packages.refresh` — **M3-04 increment 1: APT package list refresh with
+  journaled runtime evidence and no automatic rollback; validated in the
+  disposable VM at `f93fc17`**
 - `system.services.start`, `system.services.stop`, `system.services.restart`,
   `system.services.enable`, and `system.services.disable` — **M3-03 service
   mutations with ADR-0013 recover-by-inverse; validated in the disposable VM
@@ -193,6 +196,14 @@ apply was validated in the disposable VM (run `8c7c6797-1000-4ae7-969a-1eff22344
 service start, account user create, account user modify, and hostname set each
 driven through plan confirmation and apply, with the journal recording every
 mutation succeeded); no TUI apply was executed on the development host.
+
+M3-04 increment 1 added `packages.refresh` at `f93fc17`: disposable VM run
+`55475aad-4baa-4895-a802-12631bc5c5ee` passed dry-run cleanliness, clean
+refresh, idempotent no_change, failed-with-unchanged-lists `failed`, partial
+failure `recovery_required` with reconciliation unresolved, and
+operator-driven recovery against an isolated local file repository. Package
+install/upgrade remain increment 2 under the same no-automatic-rollback
+policy.
 
 Packaging at the same revision was verified reproducible: two independent
 Debian 13 container builds produced byte-identical artifacts (main package

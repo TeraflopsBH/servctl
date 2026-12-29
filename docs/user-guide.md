@@ -52,7 +52,7 @@ read-only file.
   storage, doctor, operations list/show) need no root. They never change
   native state.
 - **Mutations** (hostname set, account create/modify, service
-  start/stop/restart/enable/disable, operations reconcile/recover) require root
+  start/stop/restart/enable/disable, package refresh, operations reconcile/recover) require root
   or sudo and the matching capability. On
   non-interactive stdin, mutations additionally require `--yes` after
   reviewing the plan; otherwise they are refused with
@@ -71,6 +71,7 @@ state or acquiring the mutation lock**:
 servctl system hostname set new-host --dry-run --json
 servctl accounts users create alice --dry-run
 servctl system services restart demo.service --dry-run
+servctl packages refresh --dry-run
 ```
 
 Review the plan, then apply with `--yes`.

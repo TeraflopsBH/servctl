@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — M3-04 increment 1 `packages.refresh` at `f93fc17`
+
+Implemented the first reviewed M3-04 increment under the owner-approved ADR-0013 no-automatic-rollback policy: `PackagesMutationBackend` refreshes APT package lists through bounded `apt-get update` in the engine runtime recovery mode (journaled previous list-state evidence, no file recovery material), with the new `packages.set` capability and `servctl packages refresh [--dry-run] [--yes] [--json]`. The readback status reflects whether the native update succeeded, so a failed refresh with unchanged lists truthfully ends `failed` while a partial failure ends `recovery_required` with reconciliation unresolved and no fabricated rollback. `make check` passed **249 Rust tests**, **37 Python VM tests**, and **12 packaging tests**. Disposable Debian 13.8 QEMU run `55475aad-4baa-4895-a802-12631bc5c5ee` passed the complete matrix against an isolated local file repository (dry-run, clean refresh, idempotent no_change, failed, partial recovery_required, operator-driven recovery); three earlier attempts are preserved as failed runs. Install/upgrade remain as increment 2.
+
 ## 2026-12-29 — Owner approvals for ADR-0011, ADR-0013 (M3-04), ADR-0014, and release gates
 
 Recorded the owner's approvals of 2026-12-29: ADR-0011 (protected storage
