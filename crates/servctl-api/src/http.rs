@@ -55,14 +55,14 @@ pub fn executor_channel() -> (
 /// Execute forwarded requests sequentially on the current thread. Runs until
 /// every HTTP sender is dropped.
 pub async fn run_executor_loop(
-    executor: Executor,
+    mut executor: Executor,
     mut receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
 ) {
     while let Some(message) = receiver.recv().await {
         // Token-authenticated HTTP peers map to the operator principal
         // (uid 0) with read capabilities only; mutations stay refused.
         let envelope = match serde_json::from_slice::<ApiRequest>(&message.payload) {
-            Ok(request) => executor.execute_request(0, &request),
+            Ok(request) => executor.execute_request(0, &request, true),
             Err(error) => Envelope::<serde_json::Value>::err(ServctlError::invalid_input(format!(
                 "malformed API request: {error}"
             ))),
@@ -488,10 +488,12 @@ mod tests {
                 let envelope = body_json(response).await;
                 assert_eq!(envelope["success"], true, "{envelope}");
 
+                // Mutations require an explicit confirmation word; without
+                // it they are refused before any native action (T1).
                 let mutation = serde_json::json!({
                     "schema_version": 1,
                     "operation": "packages.install",
-                    "parameters": {},
+                    "parameters": {"package": "demo"},
                 })
                 .to_string();
                 let response = app
@@ -501,7 +503,41 @@ mod tests {
                     .unwrap();
                 let envelope = body_json(response).await;
                 assert_eq!(envelope["success"], false);
-                assert_eq!(envelope["error"]["code"], "unsupported_backend");
+                assert_eq!(envelope["error"]["code"], "authorization_denied");
+
+                // A destructive plan rejects the ordinary confirmation word.
+                let destructive = serde_json::json!({
+                    "schema_version": 1,
+                    "operation": "packages.install",
+                    "parameters": {"package": "demo"},
+                    "confirmation": "yes",
+                })
+                .to_string();
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &destructive))
+                    .await
+                    .unwrap();
+                let envelope = body_json(response).await;
+                assert_eq!(envelope["success"], false);
+                assert_eq!(envelope["error"]["code"], "authorization_denied");
+
+                // A standard plan rejects the destructive confirmation word.
+                let standard = serde_json::json!({
+                    "schema_version": 1,
+                    "operation": "packages.refresh",
+                    "parameters": {},
+                    "confirmation": "destructive-yes",
+                })
+                .to_string();
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &standard))
+                    .await
+                    .unwrap();
+                let envelope = body_json(response).await;
+                assert_eq!(envelope["success"], false);
+                assert_eq!(envelope["error"]["code"], "authorization_denied");
 
                 // Forged plan fields never decode (T1/T2).
                 let forged = serde_json::json!({

@@ -25,13 +25,15 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use servctl_backends::{
-    AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend,
+    AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
+    PackagesMutationBackend, StorageBackend, StorageMutationBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
-    BackendRegistry, Capability, Config, Envelope, ErrorCode, FileOperationStore, FileStatePaths,
-    IdentityAttribution, LocalReadContext, OperationStore, Principal, ReadBackends, ReadEngine,
-    ReadOperation, ReadOutput, ServctlError,
+    BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
+    Envelope, EnvelopeContext, ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution,
+    LocalReadContext, MutationEngine, OperationOutcome, OperationPlan, OperationReport,
+    OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation, ReadOutput, ServctlError,
 };
 use servctl_modules::{
     AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, StorageModule,
@@ -61,6 +63,12 @@ pub struct ApiRequest {
     pub operation: String,
     #[serde(default)]
     pub parameters: BTreeMap<String, serde_json::Value>,
+    /// Operator confirmation for mutation requests: `"yes"` for standard
+    /// plans and `"destructive-yes"` for destructive plans. The executor
+    /// still issues and binds the confirmation token itself; clients never
+    /// supply tokens, plans, or digests (T1/T2).
+    #[serde(default)]
+    pub confirmation: Option<String>,
 }
 
 /// Map a peer UID to its executor-side principal. Root peers and unprivileged
@@ -94,11 +102,25 @@ pub fn read_operation_by_id(id: &str) -> Option<ReadOperation> {
 
 /// Validate a decoded request before any engine or native action (T5).
 /// Returns the read operation to execute, or a journal operation marker.
+/// The advertised mutation set for authenticated API transports. Each
+/// variant carries strictly validated string parameters; plans are built
+/// executor-side from these parameters only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MutationOperation {
+    HostnameSet { hostname: String },
+    ServiceAction { action: String, unit: String },
+    PackagesRefresh,
+    PackagesInstall { package: String },
+    PackagesUpgrade { package: String },
+    StorageMount { source: String, target: String },
+}
+
 #[derive(Debug)]
 pub enum ValidatedRequest {
     Read(ReadOperation),
     OperationsList,
     OperationsShow { operation_id: String },
+    Mutation(MutationOperation),
 }
 
 pub fn validate_request(request: &ApiRequest) -> Result<ValidatedRequest, ServctlError> {
@@ -110,14 +132,19 @@ pub fn validate_request(request: &ApiRequest) -> Result<ValidatedRequest, Servct
     }
     match request.operation.as_str() {
         "operations.list" => {
-            if !request.parameters.is_empty() {
+            if !request.parameters.is_empty() || request.confirmation.is_some() {
                 return Err(ServctlError::invalid_input(
-                    "operations.list takes no parameters",
+                    "operations.list takes no parameters or confirmation",
                 ));
             }
             Ok(ValidatedRequest::OperationsList)
         }
         "operations.show" => {
+            if request.confirmation.is_some() {
+                return Err(ServctlError::invalid_input(
+                    "operations.show does not accept confirmation",
+                ));
+            }
             if request.parameters.len() != 1 {
                 return Err(ServctlError::invalid_input(
                     "operations.show requires exactly one operation_id parameter",
@@ -134,22 +161,102 @@ pub fn validate_request(request: &ApiRequest) -> Result<ValidatedRequest, Servct
             Ok(ValidatedRequest::OperationsShow { operation_id })
         }
         id => {
+            if let Some(mutation) = parse_mutation_operation(id, &request.parameters)? {
+                return Ok(ValidatedRequest::Mutation(mutation));
+            }
             let operation = read_operation_by_id(id).ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::UnsupportedBackend,
                     format!(
-                        "operation {id} is not exposed by this transport increment; only the advertised read-only operation set and journal status are available"
+                        "operation {id} is not exposed by this API; only the advertised operation set is available"
                     ),
                 )
             })?;
-            if !request.parameters.is_empty() {
+            if !request.parameters.is_empty() || request.confirmation.is_some() {
                 return Err(ServctlError::invalid_input(format!(
-                    "read operation {id} takes no parameters"
+                    "read operation {id} takes no parameters or confirmation"
                 )));
             }
             Ok(ValidatedRequest::Read(operation))
         }
     }
+}
+
+fn expect_parameter_keys(
+    parameters: &BTreeMap<String, serde_json::Value>,
+    keys: &[&str],
+) -> Result<(), ServctlError> {
+    if parameters.len() != keys.len() || keys.iter().any(|key| !parameters.contains_key(*key)) {
+        return Err(ServctlError::invalid_input(format!(
+            "expected exactly these parameters: {}",
+            keys.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn string_parameter(
+    parameters: &BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, ServctlError> {
+    match parameters.get(key) {
+        Some(serde_json::Value::String(value)) => Ok(value.clone()),
+        _ => Err(ServctlError::invalid_input(format!(
+            "parameter {key} must be a string"
+        ))),
+    }
+}
+
+/// Parse the advertised mutation set with strict per-operation parameters.
+/// Returns `Ok(None)` for non-mutation operation IDs.
+fn parse_mutation_operation(
+    id: &str,
+    parameters: &BTreeMap<String, serde_json::Value>,
+) -> Result<Option<MutationOperation>, ServctlError> {
+    let mutation = match id {
+        "system.hostname.set" => {
+            expect_parameter_keys(parameters, &["hostname"])?;
+            MutationOperation::HostnameSet {
+                hostname: string_parameter(parameters, "hostname")?,
+            }
+        }
+        "system.services.start"
+        | "system.services.stop"
+        | "system.services.restart"
+        | "system.services.enable"
+        | "system.services.disable" => {
+            expect_parameter_keys(parameters, &["unit"])?;
+            MutationOperation::ServiceAction {
+                action: id.trim_start_matches("system.services.").to_string(),
+                unit: string_parameter(parameters, "unit")?,
+            }
+        }
+        "packages.refresh" => {
+            expect_parameter_keys(parameters, &[])?;
+            MutationOperation::PackagesRefresh
+        }
+        "packages.install" => {
+            expect_parameter_keys(parameters, &["package"])?;
+            MutationOperation::PackagesInstall {
+                package: string_parameter(parameters, "package")?,
+            }
+        }
+        "packages.upgrade" => {
+            expect_parameter_keys(parameters, &["package"])?;
+            MutationOperation::PackagesUpgrade {
+                package: string_parameter(parameters, "package")?,
+            }
+        }
+        "storage.mount.set" => {
+            expect_parameter_keys(parameters, &["source", "target"])?;
+            MutationOperation::StorageMount {
+                source: string_parameter(parameters, "source")?,
+                target: string_parameter(parameters, "target")?,
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(mutation))
 }
 
 /// Length-prefixed frame: 4-byte little-endian length + JSON payload.
@@ -192,6 +299,10 @@ pub struct Executor {
     network: NetworkBackend,
     storage: StorageBackend,
     config: Config,
+    hostname_engine: MutationEngine<FileOperationStore, HostnameBackend>,
+    services_engine: MutationEngine<FileOperationStore, SystemdMutationBackend>,
+    packages_engine: MutationEngine<FileOperationStore, PackagesMutationBackend>,
+    storage_engine: MutationEngine<FileOperationStore, StorageMutationBackend>,
 }
 
 impl Executor {
@@ -220,7 +331,23 @@ impl Executor {
             accounts: AccountsBackend::new(),
             network: NetworkBackend::new(),
             storage: StorageBackend::new(),
-            config,
+            config: config.clone(),
+            hostname_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                HostnameBackend::new(),
+            ),
+            services_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                SystemdMutationBackend::new(),
+            ),
+            packages_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                PackagesMutationBackend::new(),
+            ),
+            storage_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                StorageMutationBackend::new(),
+            ),
         })
     }
 
@@ -239,26 +366,41 @@ impl Executor {
         .with_config(self.config.clone())
     }
 
-    /// Re-authorize and execute one validated request for one peer (T1/T4).
-    /// The response never includes request bodies or secrets (T7).
+    /// Re-authorize and execute one request for one peer (T1/T4). Mutation
+    /// operations execute only when `allow_mutations` is set (authenticated
+    /// HTTP operator transport); the Unix-socket transport passes `false`.
     pub fn execute_request(
-        &self,
+        &mut self,
         peer_uid: u32,
         request: &ApiRequest,
+        allow_mutations: bool,
     ) -> Envelope<serde_json::Value> {
-        let result = self.execute_request_inner(peer_uid, request);
-        match result {
-            Ok(value) => Envelope::ok(value),
-            Err(error) => Envelope::err(error),
+        let validated = match validate_request(request) {
+            Ok(validated) => validated,
+            Err(error) => return Envelope::err(error),
+        };
+        match validated {
+            ValidatedRequest::Mutation(operation) => {
+                if !allow_mutations {
+                    return Envelope::err(ServctlError::new(
+                        ErrorCode::UnsupportedBackend,
+                        "mutation operations are not exposed by this transport",
+                    ));
+                }
+                self.execute_mutation(operation, request.confirmation.as_deref())
+            }
+            other => match self.execute_validated(peer_uid, other) {
+                Ok(value) => Envelope::ok(value),
+                Err(error) => Envelope::err(error),
+            },
         }
     }
 
-    fn execute_request_inner(
+    fn execute_validated(
         &self,
         peer_uid: u32,
-        request: &ApiRequest,
+        validated: ValidatedRequest,
     ) -> Result<serde_json::Value, ServctlError> {
-        let validated = validate_request(request)?;
         let principal = principal_for_peer(peer_uid);
         match validated {
             ValidatedRequest::Read(operation) => {
@@ -310,7 +452,292 @@ impl Executor {
                     ))
                 })
             }
+            ValidatedRequest::Mutation(_) => unreachable!("mutations are handled separately"),
         }
+    }
+
+    /// Execute one advertised mutation with an executor-issued confirmation
+    /// token. The client supplies only the operation, its strict parameters,
+    /// and the explicit confirmation word; plans and tokens are always
+    /// constructed and bound here (T1/T2).
+    fn execute_mutation(
+        &mut self,
+        operation: MutationOperation,
+        confirmation: Option<&str>,
+    ) -> Envelope<serde_json::Value> {
+        match self.execute_mutation_inner(operation, confirmation) {
+            Ok(envelope) => envelope,
+            Err(error) => Envelope::err(error),
+        }
+    }
+
+    fn execute_mutation_inner(
+        &mut self,
+        operation: MutationOperation,
+        confirmation: Option<&str>,
+    ) -> Result<Envelope<serde_json::Value>, ServctlError> {
+        let now = now_unix();
+        let principal = operator_principal();
+        let correlation_id = CorrelationId::new();
+        match operation {
+            MutationOperation::HostnameSet { hostname } => {
+                let plan = self.hostname_engine.backend().plan_set(&hostname)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.hostname_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::ServiceAction { action, unit } => {
+                let plan = self
+                    .services_engine
+                    .backend()
+                    .plan_unit_action(&action, &unit)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.services_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::PackagesRefresh => {
+                let plan = self.packages_engine.backend().plan_refresh()?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.packages_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::PackagesInstall { package } => {
+                let plan = self.packages_engine.backend().plan_install(&package)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.packages_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::PackagesUpgrade { package } => {
+                let plan = self.packages_engine.backend().plan_upgrade(&package)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.packages_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageMount { source, target } => {
+                let plan = self.storage_engine.backend().plan_mount(&source, &target)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.storage_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+        }
+    }
+}
+
+/// The authenticated API operator principal: root identity with the full
+/// capability set, re-authorized per operation by the engine.
+fn operator_principal() -> Principal {
+    Principal::new(
+        0,
+        IdentityAttribution::Attributed("api-operator".to_string()),
+        [
+            Capability::SystemRead,
+            Capability::PackagesRead,
+            Capability::PackagesSet,
+            Capability::SystemHostnameSet,
+            Capability::SystemAccountsSet,
+            Capability::SystemServicesSet,
+            Capability::NetworkSet,
+            Capability::StorageSet,
+        ],
+    )
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn report_error(report: &OperationReport) -> ServctlError {
+    if let Some(error) = report
+        .recovery_error
+        .as_ref()
+        .or(report.original_error.as_ref())
+    {
+        return ServctlError::new(error.code, error.message.clone());
+    }
+    let code = match report.outcome {
+        OperationOutcome::Cancelled => ErrorCode::Cancelled,
+        OperationOutcome::Rejected => ErrorCode::AuthorizationDenied,
+        _ => ErrorCode::PartialOrUncertain,
+    };
+    ServctlError::new(
+        code,
+        format!("operation ended with outcome {}", report.outcome.as_str()),
+    )
+}
+
+/// Execute a bound plan with an executor-issued confirmation token. Standard
+/// plans require the `"yes"` confirmation word; destructive plans require
+/// `"destructive-yes"`. Anything else is refused with authorization_denied.
+fn execute_with_engine<B: servctl_core::MutationBackend>(
+    engine: &mut MutationEngine<FileOperationStore, B>,
+    plan: OperationPlan,
+    confirmation: Option<&str>,
+    principal: &Principal,
+    correlation_id: CorrelationId,
+    now: u64,
+    context: &dyn servctl_core::ReadContext,
+) -> Result<Envelope<serde_json::Value>, ServctlError> {
+    let requester = principal.requester()?;
+    let mut token = match plan.confirmation {
+        ConfirmationPolicy::Standard => match confirmation {
+            Some("yes") => ConfirmationToken::issue(&plan, requester, now, 300)?,
+            _ => {
+                return Err(ServctlError::new(
+                    ErrorCode::AuthorizationDenied,
+                    "standard mutation requires confirmation \"yes\"",
+                ));
+            }
+        },
+        ConfirmationPolicy::Destructive => match confirmation {
+            Some("destructive-yes") => {
+                ConfirmationToken::issue_destructive(&plan, requester, now, 300, true)?
+            }
+            _ => {
+                return Err(ServctlError::new(
+                    ErrorCode::AuthorizationDenied,
+                    "destructive mutation requires confirmation \"destructive-yes\"",
+                ));
+            }
+        },
+    };
+    let report = engine.execute(
+        plan.clone(),
+        context,
+        principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    let envelope_context = EnvelopeContext {
+        operation_id: Some(report.operation_id.clone()),
+        correlation_id: Some(correlation_id),
+        plan_digest: Some(plan.plan_digest.clone()),
+        outcome: Some(report.outcome),
+        recovery_of: plan.recovery_of.clone(),
+    };
+    let value = serde_json::to_value(&report)
+        .map_err(|error| ServctlError::internal(format!("unable to serialize report: {error}")))?;
+    if matches!(
+        report.outcome,
+        OperationOutcome::Succeeded | OperationOutcome::NoChange
+    ) {
+        Ok(Envelope::ok_with_context(value, envelope_context))
+    } else {
+        Ok(Envelope::err_with_context(
+            report_error(&report),
+            envelope_context,
+        ))
     }
 }
 
@@ -345,7 +772,10 @@ pub fn peer_credentials(stream: &UnixStream) -> Result<(u32, u32), ServctlError>
 
 /// Handle one accepted connection: one framed request, one framed response.
 /// Request bodies are never logged (T7).
-pub fn handle_connection(stream: &mut UnixStream, executor: &Executor) -> Result<(), ServctlError> {
+pub fn handle_connection(
+    stream: &mut UnixStream,
+    executor: &mut Executor,
+) -> Result<(), ServctlError> {
     let (peer_uid, _peer_gid) = peer_credentials(stream)?;
     let payload = read_frame(stream)?;
     let request: ApiRequest = match serde_json::from_slice(&payload) {
@@ -357,7 +787,7 @@ pub fn handle_connection(stream: &mut UnixStream, executor: &Executor) -> Result
             return write_envelope(stream, &envelope);
         }
     };
-    let envelope = executor.execute_request(peer_uid, &request);
+    let envelope = executor.execute_request(peer_uid, &request, false);
     write_envelope(stream, &envelope)
 }
 
@@ -425,7 +855,7 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
     // unprivileged peers are supported through an explicit operator choice of
     // a group-owned socket; peer credentials remain the identity authority.
     set_socket_permissions(socket_path)?;
-    let executor = Executor::new(config)?;
+    let mut executor = Executor::new(config)?;
     for stream in listener.incoming() {
         let mut stream = match stream {
             Ok(stream) => stream,
@@ -439,7 +869,7 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
         let timeout = Some(std::time::Duration::from_secs(SOCKET_IO_TIMEOUT_SECONDS));
         let _ = stream.set_read_timeout(timeout);
         let _ = stream.set_write_timeout(timeout);
-        let _ = handle_connection(&mut stream, &executor);
+        let _ = handle_connection(&mut stream, &mut executor);
     }
     Ok(())
 }
@@ -461,6 +891,7 @@ mod tests {
             schema_version: API_SCHEMA_VERSION,
             operation: operation.to_string(),
             parameters: BTreeMap::new(),
+            confirmation: None,
         }
     }
 
@@ -500,20 +931,28 @@ mod tests {
         let forged_digest =
             br#"{"schema_version":1,"operation":"system.info","request_digest":"abc"}"#;
         assert!(serde_json::from_slice::<ApiRequest>(forged_digest).is_err());
-        // Every mutation operation is refused for every peer (T10).
-        for operation in [
-            "packages.install",
-            "packages.upgrade",
-            "packages.refresh",
-            "storage.mount.set",
-            "system.hostname.set",
-            "system.services.restart",
-            "accounts.user.create",
-            "network.networkd.address.set",
-        ] {
-            let error = validate_request(&request(operation)).unwrap_err();
-            assert_eq!(error.code, ErrorCode::UnsupportedBackend, "{operation}");
-        }
+        // Known mutation operations parse into the advertised set with
+        // strict parameters; unknown operations stay unsupported (T10).
+        let mut install = request("packages.install");
+        install.parameters.insert(
+            "package".to_string(),
+            serde_json::Value::String("demo".to_string()),
+        );
+        assert!(matches!(
+            validate_request(&install).unwrap(),
+            ValidatedRequest::Mutation(MutationOperation::PackagesInstall { .. })
+        ));
+        let bad_install = request("packages.install");
+        assert_eq!(
+            validate_request(&bad_install).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            validate_request(&request("totally.unknown"))
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedBackend
+        );
         // Read operations take no parameters (T5).
         let mut with_params = request("system.info");
         with_params
@@ -557,11 +996,11 @@ mod tests {
 
     #[test]
     fn socket_connection_executes_reads_and_refuses_mutations_end_to_end() {
-        let executor = Executor::new(Config::default()).unwrap();
+        let mut executor = Executor::new(Config::default()).unwrap();
         // Each case uses a synchronous socket pair: the client writes one
         // framed request, the executor handles the peer end, and the client
         // reads one framed response. No threads or shared state are needed.
-        fn exchange(executor: &Executor, payload: &[u8]) -> serde_json::Value {
+        fn exchange(executor: &mut Executor, payload: &[u8]) -> serde_json::Value {
             let (mut client, mut server) = UnixStream::pair().unwrap();
             write_frame(&mut client, payload).unwrap();
             handle_connection(&mut server, executor).unwrap();
@@ -571,25 +1010,28 @@ mod tests {
         // 1. Valid read request returns a success envelope (system.info
         // reads only host facts; no mutation is possible through the API).
         let envelope = exchange(
-            &executor,
+            &mut executor,
             &serde_json::to_vec(&request("system.info")).unwrap(),
         );
         assert_eq!(envelope["success"], true, "{envelope}");
         assert!(envelope["data"].is_object(), "{envelope}");
-        // 2. Mutation operation is refused with an error envelope (T10).
-        let envelope = exchange(
-            &executor,
-            &serde_json::to_vec(&request("packages.install")).unwrap(),
+        // 2. Mutation operation is refused with an error envelope (T10):
+        // the socket transport never allows mutations.
+        let mut install = request("packages.install");
+        install.parameters.insert(
+            "package".to_string(),
+            serde_json::Value::String("demo".to_string()),
         );
+        let envelope = exchange(&mut executor, &serde_json::to_vec(&install).unwrap());
         assert_eq!(envelope["success"], false);
         assert_eq!(envelope["error"]["code"], "unsupported_backend");
         // 3. Malformed JSON is rejected with an error envelope (T5).
-        let envelope = exchange(&executor, b"{not json");
+        let envelope = exchange(&mut executor, b"{not json");
         assert_eq!(envelope["success"], false);
         assert_eq!(envelope["error"]["code"], "invalid_input");
         // 4. Journal status is available read-only.
         let envelope = exchange(
-            &executor,
+            &mut executor,
             &serde_json::to_vec(&request("operations.list")).unwrap(),
         );
         assert_eq!(envelope["success"], true);
