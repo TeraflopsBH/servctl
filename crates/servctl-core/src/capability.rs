@@ -10,6 +10,7 @@ pub enum Capability {
     SystemAccountsSet,
     SystemServicesSet,
     NetworkSet,
+    StorageSet,
 }
 
 impl Capability {
@@ -22,6 +23,7 @@ impl Capability {
             Self::SystemAccountsSet => "system.accounts.set",
             Self::SystemServicesSet => "system.services.set",
             Self::NetworkSet => "network.set",
+            Self::StorageSet => "storage.set",
         }
     }
 }

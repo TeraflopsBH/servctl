@@ -11,6 +11,9 @@ license.workspace = true
 network-apply = []
 # Disposable-VM-only network apply validation. Never enabled for release packages.
 network-apply-test = []
+# Disposable-VM-only storage apply validation (ADR-0011). Never enabled for
+# release packages; the backend gate also pins the disposable VM identity.
+storage-apply-test = ["servctl-backends/storage-apply-test"]
 
 [[bin]]
 name = "servctl"

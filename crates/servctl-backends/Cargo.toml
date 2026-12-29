@@ -11,3 +11,8 @@ libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[features]
+# Test-only gate for storage mutation apply on the disposable M4-N5 VM.
+# Never enabled in normal builds or packages.
+storage-apply-test = []

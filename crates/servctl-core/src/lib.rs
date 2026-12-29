@@ -14,6 +14,7 @@ pub mod plan;
 pub mod port;
 pub mod registry;
 pub mod state;
+pub mod storage_policy;
 
 pub use authorization::{
     ConfirmationToken, IdentityAttribution, Principal, authorize_execution,
@@ -56,4 +57,8 @@ pub use registry::{ModuleDescriptor, ModuleRegistry};
 pub use state::{
     AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,
     RecoveryMaterial, RecoveryResource, STATE_SCHEMA_VERSION, StepEvent,
+};
+pub use storage_policy::{
+    DeviceIdentity, StorageSafetySnapshot, TargetAssessment, assess_mount_target,
+    binding_device_missing, binding_drift,
 };

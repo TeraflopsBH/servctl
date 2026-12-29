@@ -96,7 +96,7 @@ impl StorageBackend {
     }
 }
 
-fn valid_device_name(name: &str) -> bool {
+pub(crate) fn valid_device_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -118,7 +118,7 @@ fn flatten_devices(entries: &[Value]) -> Vec<Value> {
     devices
 }
 
-fn parse_lsblk(json: &str) -> Result<Vec<BlockDevice>, ServctlError> {
+pub(crate) fn parse_lsblk(json: &str) -> Result<Vec<BlockDevice>, ServctlError> {
     let value: Value = serde_json::from_str(json).map_err(|error| {
         ServctlError::new(
             ErrorCode::StateCorrupt,
@@ -192,7 +192,7 @@ fn unescape_mount_path(path: &str) -> String {
         .replace("\\134", "\\")
 }
 
-fn parse_mountinfo(content: &str) -> Vec<MountEntry> {
+pub(crate) fn parse_mountinfo(content: &str) -> Vec<MountEntry> {
     let mut mounts = Vec::new();
     for line in content.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -214,7 +214,7 @@ fn parse_mountinfo(content: &str) -> Vec<MountEntry> {
     mounts
 }
 
-fn parse_swaps(content: &str) -> Vec<SwapEntry> {
+pub(crate) fn parse_swaps(content: &str) -> Vec<SwapEntry> {
     let mut swaps = Vec::new();
     for line in content.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();

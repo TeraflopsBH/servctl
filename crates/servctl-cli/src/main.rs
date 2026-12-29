@@ -8,7 +8,7 @@ use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
     NetworkMutationBackend, PackageStatusBackend, PackagesMutationBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    StorageMutationBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -149,6 +149,8 @@ enum StorageCommands {
     Mounts,
     /// List swap areas from procfs without changing them.
     Swaps,
+    /// Mount a block device at a target with destructive confirmation (M4-S2).
+    Mount(mutation::StorageMountArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -308,6 +310,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(NetworkBackend::descriptor())?;
     registry.register(NetworkMutationBackend::descriptor())?;
     registry.register(StorageBackend::descriptor())?;
+    registry.register(StorageMutationBackend::descriptor())?;
     Ok(registry)
 }
 
@@ -518,6 +521,7 @@ fn execute_storage(
                 }
             }
         }
+        StorageCommands::Mount(args) => mutation::execute_storage_mount(args, json, context)?,
     }
     Ok(())
 }

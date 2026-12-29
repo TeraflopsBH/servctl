@@ -9,7 +9,8 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    StorageBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    StorageBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -113,6 +114,7 @@ type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
 type NetworkEngine = MutationEngine<FileOperationStore, NetworkMutationBackend>;
 type ServicesEngine = MutationEngine<FileOperationStore, SystemdMutationBackend>;
 type PackagesEngine = MutationEngine<FileOperationStore, PackagesMutationBackend>;
+type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
 
 #[derive(Debug, Args)]
 pub struct PackagesRefreshArgs {
@@ -241,6 +243,67 @@ pub fn execute_packages_mutation(
 }
 
 #[derive(Debug, Args)]
+pub struct StorageMountArgs {
+    /// Device path below /dev (for example /dev/vdb1).
+    source: String,
+    /// Absolute mount target path.
+    target: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M4-S2 storage mount mutation under the ADR-0011
+/// protected-target policy and stable target binding. Apply is
+/// default-closed to the disposable test VM with virtio/loop media.
+pub fn execute_storage_mount(
+    args: StorageMountArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageMutationBackend::new().plan_mount(&args.source, &args.target)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_storage_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
 pub struct ServiceMutationArgs {
     /// systemd service unit name (for example demo.service).
     unit: String,
@@ -304,6 +367,7 @@ enum MutationFlavor {
     Network,
     Services,
     Packages,
+    Storage,
 }
 
 impl MutationFlavor {
@@ -322,6 +386,7 @@ impl MutationFlavor {
             | "system.services.enable"
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
+            "storage.mount.set" => Ok(Self::Storage),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -335,6 +400,7 @@ impl MutationFlavor {
             Self::Network => Capability::NetworkSet,
             Self::Services => Capability::SystemServicesSet,
             Self::Packages => Capability::PackagesSet,
+            Self::Storage => Capability::StorageSet,
         }
     }
 }
@@ -746,6 +812,7 @@ fn execute_recover(
         MutationFlavor::Network => new_network_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Services => new_services_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Packages => new_packages_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::Storage => new_storage_engine().recovery_plan(&operation_id)?,
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -809,6 +876,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::Packages => new_packages_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Storage => new_storage_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -886,6 +961,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::Storage => new_storage_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
     }?;
     let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
@@ -916,6 +996,13 @@ fn new_packages_engine() -> PackagesEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         PackagesMutationBackend::new(),
+    )
+}
+
+fn new_storage_engine() -> StorageEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        StorageMutationBackend::new(),
     )
 }
 
@@ -1974,6 +2061,35 @@ mod tests {
         let error =
             destructive_confirmation_token(&destructive, &principal, false, 100).unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthorizationDenied);
+    }
+
+    #[test]
+    fn parses_storage_mount_and_flavor_dispatch() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "storage",
+            "mount",
+            "/dev/vdb1",
+            "/mnt/test",
+            "--dry-run",
+            "--destructive-yes",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Storage(crate::StorageCommands::Mount(args))) => {
+                assert_eq!(args.source, "/dev/vdb1");
+                assert_eq!(args.target, "/mnt/test");
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert_eq!(
+            MutationFlavor::from_operation_type("storage.mount.set").unwrap(),
+            MutationFlavor::Storage
+        );
+        assert_eq!(MutationFlavor::Storage.capability(), Capability::StorageSet);
     }
 
     #[test]

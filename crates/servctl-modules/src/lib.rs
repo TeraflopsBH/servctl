@@ -320,9 +320,9 @@ impl StorageModule {
         ModuleDescriptor {
             id: "storage",
             name: "Storage",
-            description: "Read-only block device, mount, and swap inspection",
+            description: "Block device, mount, and swap inspection with ADR-0011 protected storage mutations",
             version: "0.1.0",
-            capabilities: vec![Capability::SystemRead],
+            capabilities: vec![Capability::SystemRead, Capability::StorageSet],
             operations: vec![
                 OperationDescriptor {
                     id: "storage.block_devices",
@@ -353,6 +353,18 @@ impl StorageModule {
                     resources: vec!["storage"],
                     risk: RiskClass::ReadOnly,
                     capabilities: vec![Capability::SystemRead],
+                },
+                // M4-S2 increment 1 (ADR-0011 protected-target policy,
+                // stable binding, destructive confirmation, inverse umount).
+                OperationDescriptor {
+                    id: "storage.mount.set",
+                    operation_type: "mutation",
+                    request_schema: "storage.mount.set.request.v1",
+                    plan_schema: "storage.mount.set.plan.v1",
+                    output_schema: "storage.mount.set.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::StorageSet],
                 },
             ],
         }
@@ -476,11 +488,25 @@ mod tests {
     fn storage_descriptor_is_read_only() {
         let storage = StorageModule::descriptor();
         assert_eq!(storage.id, "storage");
-        assert_eq!(storage.operations.len(), 3);
-        for operation in &storage.operations {
+        assert_eq!(storage.operations.len(), 4);
+        let reads: Vec<_> = storage
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "read")
+            .collect();
+        assert_eq!(reads.len(), 3);
+        for operation in &reads {
             assert_eq!(operation.risk, RiskClass::ReadOnly);
-            assert_eq!(operation.operation_type, "read");
         }
+        let mutations: Vec<_> = storage
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "mutation")
+            .collect();
+        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations[0].id, "storage.mount.set");
+        assert_eq!(mutations[0].risk, RiskClass::Recoverable);
+        assert_eq!(mutations[0].capabilities, vec![Capability::StorageSet]);
     }
 
     #[test]
