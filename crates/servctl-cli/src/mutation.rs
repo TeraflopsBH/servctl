@@ -256,6 +256,65 @@ pub struct StorageMountArgs {
     destructive_yes: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct StorageUnmountArgs {
+    /// Absolute mount target path to unmount.
+    target: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M4-S2 storage unmount mutation under the ADR-0011
+/// protected-target policy and stable binding. Recovery remounts the
+/// previous source.
+pub fn execute_storage_unmount(
+    args: StorageUnmountArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageMutationBackend::new().plan_unmount(&args.target)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_storage_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
 /// Plan or apply one M4-S2 storage mount mutation under the ADR-0011
 /// protected-target policy and stable target binding. Apply is
 /// default-closed to the disposable test VM with virtio/loop media.
@@ -386,7 +445,7 @@ impl MutationFlavor {
             | "system.services.enable"
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
-            "storage.mount.set" => Ok(Self::Storage),
+            "storage.mount.set" | "storage.unmount.set" => Ok(Self::Storage),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -2090,6 +2149,31 @@ mod tests {
             MutationFlavor::Storage
         );
         assert_eq!(MutationFlavor::Storage.capability(), Capability::StorageSet);
+    }
+
+    #[test]
+    fn parses_storage_unmount_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "storage",
+            "unmount",
+            "/mnt/test",
+            "--dry-run",
+            "--destructive-yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Storage(crate::StorageCommands::Unmount(args))) => {
+                assert_eq!(args.target, "/mnt/test");
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert_eq!(
+            MutationFlavor::from_operation_type("storage.unmount.set").unwrap(),
+            MutationFlavor::Storage
+        );
     }
 
     #[test]

@@ -181,6 +181,8 @@ enum StorageCommands {
     Swaps,
     /// Mount a block device at a target with destructive confirmation (M4-S2).
     Mount(mutation::StorageMountArgs),
+    /// Unmount a target with destructive confirmation (M4-S2).
+    Unmount(mutation::StorageUnmountArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -558,6 +560,7 @@ fn execute_storage(
             }
         }
         StorageCommands::Mount(args) => mutation::execute_storage_mount(args, json, context)?,
+        StorageCommands::Unmount(args) => mutation::execute_storage_unmount(args, json, context)?,
     }
     Ok(())
 }

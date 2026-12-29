@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use servctl_core::storage_policy::{
     DeviceIdentity, StorageSafetySnapshot, TargetAssessment, assess_mount_target,
-    binding_device_missing, binding_drift,
+    assess_unmount_target, binding_device_missing, binding_drift,
 };
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ErrorCode, ExecutionContext, MountEntry,
@@ -43,6 +43,7 @@ const UMOUNT_COMMAND: &str = "/usr/bin/umount";
 const MAX_LSBLK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STORAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const STORAGE_MOUNT_OPERATION: &str = "storage.mount.set";
+pub const STORAGE_UNMOUNT_OPERATION: &str = "storage.unmount.set";
 
 /// Disposable M4-N5 VM identity (ADR-0009 test isolation).
 const STORAGE_APPLY_TEST_VM_UUID: &str = "e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c";
@@ -151,8 +152,8 @@ impl StorageMutationBackend {
         BackendDescriptor {
             id: "storage-native-mutation",
             version: "0.1.0",
-            description: "ADR-0011 protected storage mount mutation with stable binding and inverse umount recovery",
-            operations: vec![STORAGE_MOUNT_OPERATION],
+            description: "ADR-0011 protected storage mount/unmount mutations with stable binding and inverse recovery",
+            operations: vec![STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 LSBLK_COMMAND,
@@ -320,7 +321,16 @@ impl StorageMutationBackend {
         if let Some(drift) = binding_drift(&snapshot, source, expected_uuid, expected_size) {
             return Err(ServctlError::new(ErrorCode::StalePlan, drift));
         }
-        match assess_mount_target(&snapshot, source, target) {
+        let assessment = match plan.operation_type.as_str() {
+            STORAGE_MOUNT_OPERATION => assess_mount_target(&snapshot, source, target),
+            STORAGE_UNMOUNT_OPERATION => assess_unmount_target(&snapshot, source, target),
+            _ => {
+                return Err(ServctlError::invalid_input(
+                    "storage backend received a different operation type",
+                ));
+            }
+        };
+        match assessment {
             TargetAssessment::Allowed => Ok(snapshot),
             TargetAssessment::Refused(reasons) => Err(ServctlError::invalid_input(
                 TargetAssessment::refusal_message(&reasons),
@@ -391,14 +401,105 @@ impl StorageMutationBackend {
         .bind()
     }
 
+    /// Build the typed unmount plan. The source is taken from the current
+    /// mount table entry and bound like a mount plan; the desired state is
+    /// the same target unmounted, and recovery remounts the previous source.
+    pub fn plan_unmount(&self, target: &str) -> Result<OperationPlan, ServctlError> {
+        if !target.starts_with('/') || target.len() > 4096 || target.contains("..") {
+            return Err(ServctlError::invalid_input(
+                "storage unmount target must be an absolute path without traversal",
+            ));
+        }
+        if target
+            .chars()
+            .any(|character| character.is_control() || character == ' ')
+        {
+            return Err(ServctlError::invalid_input(
+                "storage unmount target must not contain control characters or spaces",
+            ));
+        }
+        let snapshot = self.safety_snapshot()?;
+        let Some(mount) = snapshot.mounts.iter().find(|mount| mount.target == target) else {
+            return Err(ServctlError::invalid_input(format!(
+                "mount target {target} is not mounted"
+            )));
+        };
+        let source = mount.source.clone();
+        match assess_unmount_target(&snapshot, &source, target) {
+            TargetAssessment::Allowed => {}
+            TargetAssessment::Refused(reasons) => {
+                return Err(ServctlError::invalid_input(
+                    TargetAssessment::refusal_message(&reasons),
+                ));
+            }
+        }
+        let device = snapshot
+            .devices
+            .iter()
+            .find(|device| device.path == source)
+            .ok_or_else(|| {
+                ServctlError::invalid_input(
+                    "unmount source is not a bound block device; refusing unstable identity",
+                )
+            })?;
+        let current = self.read_mount_state(&source, target)?;
+        let desired = MountState {
+            source: source.clone(),
+            target: target.to_string(),
+            mounted: false,
+        };
+        let parameters = BTreeMap::from([
+            ("source".to_string(), source.clone()),
+            ("target".to_string(), target.to_string()),
+            (
+                "device_uuid".to_string(),
+                device.fs_uuid.clone().unwrap_or_else(|| "none".to_string()),
+            ),
+            ("device_size".to_string(), device.size_bytes.to_string()),
+        ]);
+        let request_digest = compute_request_digest(STORAGE_UNMOUNT_OPERATION, &parameters)?;
+        OperationPlan {
+            schema_version: 1,
+            operation_id: servctl_core::OperationId::new(),
+            operation_type: STORAGE_UNMOUNT_OPERATION.to_string(),
+            request_digest,
+            parameters,
+            recovery_of: None,
+            changes: vec![PlannedChange {
+                resource_key: target.to_string(),
+                action: "unmount".to_string(),
+                before_digest: current.digest(),
+                after_digest: desired.digest(),
+                summary: format!(
+                    "unmount {target} ({source}) with explicit destructive confirmation; inverse mount recovery restores the previous mount state"
+                ),
+            }],
+            resource_keys: vec![target.to_string()],
+            preconditions: vec![current.fingerprint()],
+            capabilities: vec![Capability::StorageSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: servctl_core::RiskClass::Recoverable,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: servctl_core::ConfirmationPolicy::Destructive,
+            summary: format!("unmount {target}"),
+            plan_digest: String::new(),
+        }
+        .bind()
+    }
+
     fn validate_plan(&self, plan: &OperationPlan) -> Result<(String, String), ServctlError> {
         plan.validate_mutation()?;
         plan.verify_digest()?;
-        if plan.operation_type != STORAGE_MOUNT_OPERATION {
-            return Err(ServctlError::invalid_input(
-                "storage backend received a different operation type",
-            ));
-        }
+        let expected_action = match plan.operation_type.as_str() {
+            STORAGE_MOUNT_OPERATION => "mount",
+            STORAGE_UNMOUNT_OPERATION => "unmount",
+            _ => {
+                return Err(ServctlError::invalid_input(
+                    "storage backend received a different operation type",
+                ));
+            }
+        };
         let source = plan.parameters.get("source").cloned().ok_or_else(|| {
             ServctlError::invalid_input("storage plan is missing the source parameter")
         })?;
@@ -426,7 +527,7 @@ impl StorageMutationBackend {
             || plan.preconditions[0].resource_key != target
             || plan.changes.len() != 1
             || plan.changes[0].resource_key != target
-            || plan.changes[0].action != "mount"
+            || plan.changes[0].action != expected_action
         {
             return Err(ServctlError::invalid_input(
                 "storage plan has unexpected resources or changes",
@@ -501,19 +602,28 @@ impl MutationBackend for StorageMutationBackend {
                 "current mount state does not match the approved plan preconditions",
             ));
         }
+        let unmount = plan.operation_type == STORAGE_UNMOUNT_OPERATION;
         let desired = MountState {
             source: source.clone(),
             target: target.clone(),
-            mounted: true,
+            mounted: !unmount,
         };
         if before.digest() == desired.digest() {
             return Ok(ApplyOutcome::NoChange);
         }
-        let output = self.run_native(MOUNT_COMMAND, &[&source, &target], false)?;
+        let output = if unmount {
+            self.run_native(UMOUNT_COMMAND, &[&target], false)?
+        } else {
+            self.run_native(MOUNT_COMMAND, &[&source, &target], false)?
+        };
         if !output.success() {
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
-                format!("mount {source} {target} failed: {}", output.stderr.trim()),
+                format!(
+                    "native storage {} failed: {}",
+                    if unmount { "umount" } else { "mount" },
+                    output.stderr.trim()
+                ),
             ));
         }
         let after = self.read_mount_state(&source, &target)?;
@@ -995,9 +1105,70 @@ mod tests {
     }
 
     #[test]
+    fn plan_unmount_binds_policy_and_refuses_protected_targets() {
+        let (fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        // Mount first so the unmount plan has a mounted target.
+        let mount_plan = backend.plan_mount("/dev/vdb1", "/mnt/test").unwrap();
+        backend.apply(&mount_plan, &mut context).unwrap();
+        let plan = backend.plan_unmount("/mnt/test").unwrap();
+        assert_eq!(plan.operation_type, STORAGE_UNMOUNT_OPERATION);
+        assert_eq!(plan.changes[0].action, "unmount");
+        assert_eq!(plan.risk, RiskClass::Recoverable);
+        assert_eq!(plan.confirmation, ConfirmationPolicy::Destructive);
+        assert_eq!(plan.recovery, RecoveryPolicy::RestorePreviousState);
+        plan.verify_digest().unwrap();
+        // Unmounted target is refused.
+        assert!(backend.plan_unmount("/mnt/other").is_err());
+        // Root target and root device are refused.
+        assert!(backend.plan_unmount("/").is_err());
+        // Swap-backed source is refused.
+        let swap_mount = backend.plan_mount("/dev/dm-2", "/mnt/swap");
+        assert!(
+            swap_mount.is_err(),
+            "swap source must be refused for mount too"
+        );
+        drop(fixture);
+    }
+
+    #[test]
+    fn apply_unmount_and_inverse_mount_recovery_roundtrip() {
+        let (_fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let mount_plan = backend.plan_mount("/dev/vdb1", "/mnt/test").unwrap();
+        backend.apply(&mount_plan, &mut context).unwrap();
+        let unmount_plan = backend.plan_unmount("/mnt/test").unwrap();
+        let evidence = backend
+            .capture_previous_state(&unmount_plan, &NullContext)
+            .unwrap();
+        assert_eq!(evidence.get("mounted").unwrap(), "true");
+        assert_eq!(
+            backend.apply(&unmount_plan, &mut context).unwrap(),
+            ApplyOutcome::Changed
+        );
+        assert_eq!(
+            backend.verify(&unmount_plan, &NullContext).unwrap().status,
+            VerificationStatus::Matches
+        );
+        // Inverse recovery remounts the previous source.
+        let outcome = backend
+            .recover_runtime(&unmount_plan, &evidence, &mut context)
+            .unwrap();
+        match outcome {
+            RecoveryOutcome::Restored(fingerprints) => {
+                assert_eq!(fingerprints[0].digest, unmount_plan.preconditions[0].digest);
+            }
+            other => panic!("expected Restored, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn descriptor_declares_the_mutation_operation() {
         let descriptor = StorageMutationBackend::descriptor();
-        assert_eq!(descriptor.operations, vec![STORAGE_MOUNT_OPERATION]);
+        assert_eq!(
+            descriptor.operations,
+            vec![STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION]
+        );
         assert_eq!(descriptor.lock_scope, "host-wide-servctl-mutation");
     }
 }

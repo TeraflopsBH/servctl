@@ -27,7 +27,9 @@ pub use network_mutation::{
 pub use packages::PackageStatusBackend;
 pub use packages_mutation::{PACKAGES_REFRESH_OPERATION, PackagesMutationBackend};
 pub use storage::StorageBackend;
-pub use storage_mutation::{STORAGE_MOUNT_OPERATION, StorageMutationBackend};
+pub use storage_mutation::{
+    STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION, StorageMutationBackend,
+};
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;
 pub use systemd_mutation::{

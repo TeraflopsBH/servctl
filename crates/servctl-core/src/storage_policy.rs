@@ -105,6 +105,74 @@ pub fn assess_mount_target(
     }
 }
 
+/// Evaluate whether an unmount mutation may touch `source` at `target`.
+/// Root/boot targets, root/boot/swap source devices, held devices, and
+/// targets that are not mounted are always refused.
+pub fn assess_unmount_target(
+    snapshot: &StorageSafetySnapshot,
+    source: &str,
+    target: &str,
+) -> TargetAssessment {
+    let mut reasons: Vec<String> = Vec::new();
+    if matches!(target, "/" | "/boot" | "/boot/efi") {
+        reasons.push(format!(
+            "mount target {target} is a protected root/boot target"
+        ));
+    }
+    let Some(mount) = snapshot.mounts.iter().find(|mount| mount.target == target) else {
+        reasons.push(format!("mount target {target} is not mounted"));
+        return TargetAssessment::Refused(reasons);
+    };
+    if mount.source != source {
+        reasons.push(format!(
+            "bound source {source} does not match the mounted source {}",
+            mount.source
+        ));
+    }
+    if snapshot
+        .mounts
+        .iter()
+        .any(|entry| entry.target == "/" && entry.source == mount.source)
+    {
+        reasons.push(format!(
+            "source device {} is the root filesystem backing device",
+            mount.source
+        ));
+    }
+    if snapshot.mounts.iter().any(|entry| {
+        matches!(entry.target.as_str(), "/boot" | "/boot/efi") && entry.source == mount.source
+    }) {
+        reasons.push(format!(
+            "source device {} is a boot or EFI system partition",
+            mount.source
+        ));
+    }
+    if snapshot.swap_paths.iter().any(|path| path == &mount.source) {
+        reasons.push(format!(
+            "source device {} is an active swap area",
+            mount.source
+        ));
+    }
+    if let Some(device) = snapshot
+        .devices
+        .iter()
+        .find(|device| device.path == mount.source)
+    {
+        if !device.holders.is_empty() {
+            reasons.push(format!(
+                "source device {} has holders ({}); in-use device relationships are protected",
+                mount.source,
+                device.holders.join(", ")
+            ));
+        }
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -245,6 +313,44 @@ mod tests {
             assess_mount_target(&same, "/dev/vdb1", "/mnt/data"),
             TargetAssessment::Allowed
         );
+    }
+
+    #[test]
+    fn unmount_assessment_refuses_protected_and_unmounted_targets() {
+        let mut snap = snapshot();
+        snap.mounts.push(mount("/dev/vdb1", "/mnt/data"));
+        assert_eq!(
+            assess_unmount_target(&snap, "/dev/vdb1", "/mnt/data"),
+            TargetAssessment::Allowed
+        );
+        // Root target and root device are refused.
+        assert!(matches!(
+            assess_unmount_target(&snap, "/dev/sda2", "/"),
+            TargetAssessment::Refused(_)
+        ));
+        // Boot target is refused even for a non-boot source.
+        assert!(matches!(
+            assess_unmount_target(&snap, "/dev/vdb1", "/boot"),
+            TargetAssessment::Refused(_)
+        ));
+        // Unmounted target is refused.
+        assert!(matches!(
+            assess_unmount_target(&snap, "/dev/vdb1", "/mnt/other"),
+            TargetAssessment::Refused(_)
+        ));
+        // Swap-backed source is refused.
+        snap.mounts.push(mount("/dev/dm-2", "/mnt/swap"));
+        assert!(matches!(
+            assess_unmount_target(&snap, "/dev/dm-2", "/mnt/swap"),
+            TargetAssessment::Refused(_)
+        ));
+        // Held device is refused.
+        let mut held = snapshot();
+        held.mounts.push(mount("/dev/dm-2", "/mnt/held"));
+        assert!(matches!(
+            assess_unmount_target(&held, "/dev/dm-2", "/mnt/held"),
+            TargetAssessment::Refused(_)
+        ));
     }
 
     #[test]

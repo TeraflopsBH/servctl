@@ -113,6 +113,7 @@ pub enum MutationOperation {
     PackagesInstall { package: String },
     PackagesUpgrade { package: String },
     StorageMount { source: String, target: String },
+    StorageUnmount { target: String },
 }
 
 #[derive(Debug)]
@@ -251,6 +252,12 @@ fn parse_mutation_operation(
             expect_parameter_keys(parameters, &["source", "target"])?;
             MutationOperation::StorageMount {
                 source: string_parameter(parameters, "source")?,
+                target: string_parameter(parameters, "target")?,
+            }
+        }
+        "storage.unmount.set" => {
+            expect_parameter_keys(parameters, &["target"])?;
+            MutationOperation::StorageUnmount {
                 target: string_parameter(parameters, "target")?,
             }
         }
@@ -595,6 +602,30 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.packages_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageUnmount { target } => {
+                let plan = self.storage_engine.backend().plan_unmount(&target)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.storage_engine,
                     plan,
                     confirmation,
                     &principal,

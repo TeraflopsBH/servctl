@@ -366,6 +366,16 @@ impl StorageModule {
                     risk: RiskClass::Recoverable,
                     capabilities: vec![Capability::StorageSet],
                 },
+                OperationDescriptor {
+                    id: "storage.unmount.set",
+                    operation_type: "mutation",
+                    request_schema: "storage.unmount.set.request.v1",
+                    plan_schema: "storage.unmount.set.plan.v1",
+                    output_schema: "storage.unmount.set.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::StorageSet],
+                },
             ],
         }
     }
@@ -485,10 +495,10 @@ mod tests {
     }
 
     #[test]
-    fn storage_descriptor_is_read_only() {
+    fn storage_descriptor_separates_reads_from_mutations() {
         let storage = StorageModule::descriptor();
         assert_eq!(storage.id, "storage");
-        assert_eq!(storage.operations.len(), 4);
+        assert_eq!(storage.operations.len(), 5);
         let reads: Vec<_> = storage
             .operations
             .iter()
@@ -503,10 +513,12 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations.len(), 2);
         assert_eq!(mutations[0].id, "storage.mount.set");
         assert_eq!(mutations[0].risk, RiskClass::Recoverable);
         assert_eq!(mutations[0].capabilities, vec![Capability::StorageSet]);
+        assert_eq!(mutations[1].id, "storage.unmount.set");
+        assert_eq!(mutations[1].risk, RiskClass::Recoverable);
     }
 
     #[test]
