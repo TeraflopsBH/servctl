@@ -2093,6 +2093,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_api_serve_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "api",
+            "serve",
+            "--socket",
+            "/run/servctl/api.sock",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Api(crate::ApiCommands::Serve(_)))
+        ));
+    }
+
+    #[test]
     fn envelopes_follow_the_schema1_success_error_split() {
         let context = EnvelopeContext {
             operation_id: Some(OperationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap()),

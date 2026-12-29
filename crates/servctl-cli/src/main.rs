@@ -61,8 +61,25 @@ enum Commands {
     /// Inspect and recover durable operations.
     #[command(subcommand)]
     Operations(mutation::OperationsCommands),
+    /// Optional local API transport (ADR-0014, M6).
+    #[command(subcommand)]
+    Api(ApiCommands),
     /// Run read-only diagnostics.
     Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+enum ApiCommands {
+    /// Serve the local Unix-socket API (read-only operation set and journal
+    /// status; every mutation is refused in this increment).
+    Serve(ApiServeArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct ApiServeArgs {
+    /// Absolute path of the Unix socket to bind.
+    #[arg(long)]
+    socket: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -220,7 +237,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         },
         [Capability::SystemRead, Capability::PackagesRead],
     )
-    .with_config(config);
+    .with_config(config.clone());
     logger.log(LogLevel::Debug, "read engine initialized")?;
 
     match cli.command {
@@ -266,6 +283,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Operations(command)) => {
             mutation::execute_operations(command, cli.json, &context)?;
+        }
+        Some(Commands::Api(ApiCommands::Serve(args))) => {
+            servctl_api::serve(&args.socket, config)?;
         }
         Some(Commands::Doctor) => {
             let report = doctor(&engine, &context);

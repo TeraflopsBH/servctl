@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/servctl-core",
+    "crates/servctl-api",
     "crates/servctl-backends",
     "crates/servctl-modules",
     "crates/servctl-cli",

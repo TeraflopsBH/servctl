@@ -21,6 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 servctl-core = { path = "../servctl-core" }
+servctl-api = { path = "../servctl-api" }
 servctl-backends = { path = "../servctl-backends" }
 servctl-modules = { path = "../servctl-modules" }
 libc.workspace = true
