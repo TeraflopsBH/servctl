@@ -280,7 +280,7 @@ Release scope is decided using test evidence, not by the number of completed mod
 - [x] User guides for installation, privilege, dry-run, auditing, recovery and uninstall (`docs/user-guide.md`).
 - [ ] VM test evidence for every advertised mutation, package lifecycle, upgrades with state and unresolved journal behavior.
 - [x] Security review of native execution, filesystem paths, privilege and secret redaction; dependency/license audit. **Completed 2026-12-29**: the dependency/license audit (`docs/development/license-audit.md`: 130 packages, all permissive, no copyleft in the Linux build) and native security review (`docs/development/security-review.md`) are complete. Confirmed redaction, command-timeout, file-mode, read-path, and capability findings were fixed with regression tests and disposable Debian 13 QEMU evidence at `d78c6e8`; residual hardening items and all publication/signing/CI gates remain explicitly tracked.
-- [ ] Release version/package revision selected; locked reproducible-build process documented and artifacts checked.
+- [~] Locked reproducible-build process documented and artifacts checked (`docs/development/reproducible-build.md`: two independent Debian 13 builds at `e3cee33` produced identical binary/source artifacts). Final release version/package revision selection remains an owner decision.
 - [ ] Repository Release/InRelease signed, package indexes generated from final artifacts, signatures/checksums verified; no same-version replacement.
 - [ ] Standalone artifacts authenticated with signed manifest/detached signatures and trusted key documentation.
 - [ ] Installer verified on supported fresh VM; apt install/upgrade path on existing VM verified.

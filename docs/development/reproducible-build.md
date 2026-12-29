@@ -1,0 +1,88 @@
+# Reproducible development package builds
+
+Date: 2026-12-29  
+Verified source revision: `e3cee33258a1935a9d34115a6cc4800e6f2bc497`
+
+## Scope
+
+This is a development reproducibility check for the unsigned `0.1.0` package.
+It does **not** select a final release version or package revision, approve a
+release MSRV, sign an artifact, or authorize publication. Those remain owner
+decisions under ADR-0002 and ADR-0007.
+
+The build uses the repository-pinned Rust/Cargo `1.101.0`, `Cargo.lock` with
+`--locked`, Debian 13 amd64, `SOURCE_DATE_EPOCH=1798153200` (the development
+changelog timestamp), `TZ=UTC`, and `LC_ALL=C`.
+
+## Build changes
+
+`packaging/build_dev_package.py` now:
+
+- preserves the executable name of a rustup `cargo` symlink instead of
+  resolving it to `rustup` and accidentally invoking `rustup build`;
+- remaps the random source staging directory and Cargo target directory with
+  Rust `--remap-path-prefix`, preventing random paths from entering panic and
+  source strings in release binaries; and
+- retains the existing isolated source staging, locked release build, and
+  no-overwrite artifact behavior.
+
+A packaging regression test covers the rustup proxy case. The two-build check
+below covers the path-remapping behavior end to end.
+
+## Procedure
+
+Use a fresh output/work directory for each build; artifact copying deliberately
+refuses to overwrite an existing file. In the verified Debian 13 environment the
+required build/test tools were `debhelper`, `python3`, `curl`, `ca-certificates`,
+`qemu-utils`, `qemu-system-x86`, and `openssh-client`, plus rustup toolchain
+`1.101.0` with `rustfmt` and `clippy`.
+
+```sh
+export SOURCE_DATE_EPOCH=1798153200
+export TZ=UTC LC_ALL=C
+
+python3 packaging/build_dev_package.py \
+  --output-dir target/repro/artifacts1 --work-dir target/repro/work1 \
+  --skip-builddeps
+python3 packaging/build_dev_package.py \
+  --output-dir target/repro/artifacts2 --work-dir target/repro/work2 \
+  --skip-builddeps
+
+for name in \
+  servctl_0.1.0_amd64.deb \
+  servctl-dbgsym_0.1.0_amd64.deb \
+  servctl_0.1.0.dsc \
+  servctl_0.1.0.tar.xz
+do
+  cmp "target/repro/artifacts1/$name" "target/repro/artifacts2/$name"
+  sha256sum "target/repro/artifacts1/$name"
+done
+```
+
+The same procedure was run in two independent staging directories in a
+Disposable Debian 13 container. The main package, debug-symbol package, source
+`.dsc`, and source tarball were byte-identical. Extracted `/usr/bin/servctl`
+binaries were also identical.
+
+## Verified hashes
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `servctl_0.1.0_amd64.deb` | `367074688b474e4833e1359fb7415889c109a9c5cd91c82a45634a9c60039c00` |
+| `servctl-dbgsym_0.1.0_amd64.deb` | `355266f5f4c7374569ae0b7adc9614f1e655c64f7dd5a6f24798a1fe9e078e0d` |
+| `servctl_0.1.0.dsc` | `9257491eeeea4488465f1552ff9f1403668585e998740a85e4df071d30937be5` |
+| `servctl_0.1.0.tar.xz` | `e5c3688d5acc08774c439cc399802a8d200d9bf0df2b9535495ab0eb2b064697` |
+| extracted `/usr/bin/servctl` | `6d3a7f19d452f681b5bf0596cfb0f4c72e249e5dd8ac505b177314a22366ec9a` |
+
+Local comparison output is in `target/repro-build/comparison.txt` (ignored build
+artifact, not committed evidence). `.buildinfo` and `.changes` files are not
+part of this comparison because they contain independent build paths; they are
+not the binary/source artifacts being promoted here. A future release process
+must define their normalization or exclude them explicitly.
+
+## Remaining release gates
+
+Final release version/package revision, release MSRV/toolchain approval,
+supported-platform matrix, signing keys and provenance, repository metadata,
+and owner publication approval remain open. This development check is not a
+signed release or a same-version replacement authorization.

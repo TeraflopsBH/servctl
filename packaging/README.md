@@ -4,6 +4,9 @@ This directory contains the owner-approved **local debhelper development package
 workflow** from ADR-0007. It is intentionally unsigned and is not a production
 package, repository, installer, or support claim.
 
+For the locked, path-remapped two-build reproducibility procedure and verified
+hashes, see [the reproducible-build record](../docs/development/reproducible-build.md).
+
 ## Prerequisites
 
 Use a Debian build environment with the dependencies declared in
