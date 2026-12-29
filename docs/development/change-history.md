@@ -185,3 +185,17 @@ context, mutation, backend, CLI, TUI, and test-harness call sites were updated.
 Parser, bullet, malformed-line, command-failure, and descriptor tests pass, and
 real-host read-only smoke checks returned valid JSON envelopes. Mutation
 operations (start/stop/restart/enable/disable) remain open.
+
+## 2026-12-29 — M3-03 mutation design gate (recovery material for non-file state)
+
+Analysis of the M3-03 service mutation slice found an architecture blocker:
+schema-1 `RecoveryMaterial` resources are native files that the engine copies
+and digest-verifies, while systemd active/enabled state is runtime state with
+no native file representation. Implementing start/stop/restart/enable/disable
+by writing untracked state files outside the engine journal would violate the
+journal-first safety contract and was not done. The mutation portion is now
+explicitly gated on an ADR decision: either extend the engine with abstract
+(non-file) recovery material or approve an alternative recovery policy. The
+same review applies to M3-04 package install/upgrade mutations. File-backed
+work (for example M3-05 account creation/modification via passwd/group files)
+remains compatible with the current recovery model.
