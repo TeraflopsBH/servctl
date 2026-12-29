@@ -108,8 +108,10 @@ authorize or perform a network change.
 
 The CLI principal does not receive a blanket set of mutation capabilities.
 Hostname set/recovery grants only `system.hostname.set`; account create/modify
-and linked account recovery grant only `system.accounts.set`; network mutation
-and network recovery grant only `network.set`; reconciliation retains its
+and linked account recovery grant only `system.accounts.set`; service
+start/stop/restart/enable/disable and linked service recovery grant only
+`system.services.set`; network mutation and network recovery grant only
+`network.set`; reconciliation retains its
 separate root check and selects the backend from the durable operation type. The mutation engine still verifies the exact capability set required by
 the bound plan. Interactive confirmation uses digest-bound operation and
 resource fields rather than the non-authoritative human-readable summary.

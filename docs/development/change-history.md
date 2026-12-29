@@ -2,6 +2,27 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — M3-03 service mutations with ADR-0013 inverse recovery at `cfc49f1`
+
+Implemented the owner-approved ADR-0013 increment for M3-03 service mutations.
+The mutation engine gained a runtime recovery mode: runtime-state operations
+persist intent without file recovery material, journal previous-state evidence
+before the first native mutation, and recover by converging native state back
+to that evidence (automatically or through a linked recovery operation with
+the evidence copied into the recovery journal). Added `SystemdMutationBackend`
+with bounded `systemctl` queries and sensitive mutation commands, the
+`system.services.set` capability, and `servctl system services
+start|stop|restart|enable|disable UNIT [--dry-run] [--yes] [--json]` with
+recoverable risk, native readback verification, and downtime guidance. Masked
+units, transient active states, non-`.service` units, and servctl's own units
+are refused. `make check` passed **237 Rust tests**, **37 Python VM tests**,
+and **12 packaging tests**. Disposable Debian 13.8 QEMU run
+`135ad3c8-b730-4a18-a8d3-57cac0e22cf2` passed the complete matrix, including
+injected-failure explicit and automatic inverse recovery to the exact previous
+state; two earlier test-script attempts are preserved as failed runs. No
+service mutation was performed on the development host, and M3-04 package
+mutations remain blocked pending a separate owner decision.
+
 ## 2026-12-29 — Proposed ADRs for M3-03/M3-04 recovery material and the M6 API
 
 Drafted two proposals for owner review. [ADR-0013](../adr/0013-runtime-state-recovery.md)

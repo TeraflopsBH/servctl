@@ -44,8 +44,9 @@ read-only file.
 - **Read-only commands** (system info, packages, services, accounts, network,
   storage, doctor, operations list/show) need no root. They never change
   native state.
-- **Mutations** (hostname set, account create/modify, operations
-  reconcile/recover) require root or sudo and the matching capability. On
+- **Mutations** (hostname set, account create/modify, service
+  start/stop/restart/enable/disable, operations reconcile/recover) require root
+  or sudo and the matching capability. On
   non-interactive stdin, mutations additionally require `--yes` after
   reviewing the plan; otherwise they are refused with
   `authorization_denied` (exit 3).
@@ -62,6 +63,7 @@ state or acquiring the mutation lock**:
 ```sh
 servctl system hostname set new-host --dry-run --json
 servctl accounts users create alice --dry-run
+servctl system services restart demo.service --dry-run
 ```
 
 Review the plan, then apply with `--yes`.
@@ -84,6 +86,18 @@ generated, conflicting, or unknown ownership is refused. Non-dry-run network
 mutation commands are refused in normal builds. A separate test-only build passed
 the M4-N5 disposable-VM matrices at `ac2b823`; this does not authorize live apply
 or a support claim. See [the networkd adapter contract](architecture/networkd-adapter.md).
+
+## Service mutations (M3-03)
+
+`servctl system services start|stop|restart|enable|disable UNIT --yes` changes
+systemd service state with ADR-0013 recover-by-inverse: immediately before the
+first native mutation, servctl journals the unit's previous active/enabled
+state as operation evidence, and recovery converges the unit back to that
+state with inverse `systemctl` operations. Stop and restart plans carry
+downtime guidance. Masked units, transient active states, non-`.service`
+units, and servctl's own units are refused. If an operation ends
+`recovery_required`, use the standard linked recovery workflow below; the
+original history is preserved.
 
 ## Auditing and history
 
@@ -111,7 +125,9 @@ If an operation is interrupted or its outcome is uncertain:
 
 Recovery restores exact previous bytes verified by digest and never
 overwrites external or ambiguous edits; such states are refused with
-`recovery_failed` and preserved for operator review. Linked recovery uses a new
+`recovery_failed` and preserved for operator review. For service mutations
+(ADR-0013), recovery instead converges the unit back to its journaled previous
+active/enabled state with inverse `systemctl` operations. Linked recovery uses a new
 operation ID and does not rewrite the original history. For networkd operations,
 the packaged timer invokes `network recovery-run ID`; `network recovery-disarm ID`
 is available only after a clean terminal readback and is an idempotent no-op when

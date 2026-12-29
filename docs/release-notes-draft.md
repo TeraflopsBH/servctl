@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `8ca68428f48423dc6c32483cd07af281e94c208a`
+**Development source revision:** `cfc49f1630e70228947a6d30bf35564166b1a60c`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -37,6 +37,10 @@ Mutation operations:
 - `accounts.user.create`
 - `accounts.user.modify`
 - `accounts.group.create`
+- `system.services.start`, `system.services.stop`, `system.services.restart`,
+  `system.services.enable`, and `system.services.disable` — **M3-03 service
+  mutations with ADR-0013 recover-by-inverse; validated in the disposable VM
+  at `cfc49f1`**
 - `network.networkd.address.set`, `network.networkd.route.set`, and
   `network.networkd.dns.set` — **dry-run plans and M4-N4 recovery backend;
   normal builds keep live CLI apply disabled. The guarded M4-N5 disposable-VM
@@ -53,7 +57,7 @@ linked recovery uses the operation's durable recovery material.
 
 | Environment | Current evidence and claim |
 | --- | --- |
-| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for advertised reads, hostname/account mutations, package lifecycle, the guarded M4-N5 network recovery matrices at `ac2b823`, and the limited `network-apply` release-candidate matrices at `8ca6842`. This is not a universal production support claim or live-apply authorization. |
+| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for advertised reads, hostname/account/service mutations, package lifecycle, the guarded M4-N5 network recovery matrices at `ac2b823`, the limited `network-apply` release-candidate matrices at `8ca6842`, and the M3-03 service mutation matrix at `cfc49f1`. This is not a universal production support claim or live-apply authorization. |
 | Debian 13 arm64 | Approved initial development/validation target, but no arm64 VM evidence has been recorded. |
 | Debian 12 amd64 | Compatibility candidate only; no support claim or mutation evidence. |
 | Zorin OS and other non-Debian/derivative hosts | Safe read-only diagnostics may be useful, but native mutation is not supported or authorized. |
@@ -108,14 +112,17 @@ does not enable them.
 
 ## Known limitations
 
-- Service, package, and storage mutations are not implemented or advertised.
-  Networkd address/route/DNS operations provide dry-run plans and the M4-N4
-  recovery backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, and
-  the default-closed `network-apply` release-candidate feature passed limited
-  QEMU matrices at `8ca6842`, but normal builds still refuse live network apply
-  until the owner separately authorizes it and the ADR-0012 release gates are
-  complete. ADR-0010 is approved only for M4-N3 planning/implementation
-  with those limits; ADR-0011 remains proposed. ADR-0012 records the limited
+- Package and storage mutations are not implemented or advertised. Service
+  mutations (M3-03) are implemented under ADR-0013 with recover-by-inverse and
+  passed the disposable-VM matrix at `cfc49f1`; M3-04 package mutations remain
+  blocked pending a separate owner decision. Networkd address/route/DNS
+  operations provide dry-run plans and the M4-N4 recovery backend. The M4-N5
+  disposable-VM matrices passed at `ac2b823`, and the default-closed
+  `network-apply` release-candidate feature passed limited QEMU matrices at
+  `8ca6842`, but normal builds still refuse live network apply until the owner
+  separately authorizes it and the ADR-0012 release gates are complete.
+  ADR-0010 is approved only for M4-N3 planning/implementation with those
+  limits; ADR-0011 remains proposed. ADR-0012 records the limited
   live-apply/support approval with release gates still pending.
 - User/group deletion, UID/GID changes on existing users, and destructive
   account operations remain deferred.
@@ -166,6 +173,16 @@ release-candidate QEMU runs passed clean/gates
 `8a42271b-1667-435d-ae7f-6865aebae57b`. These results are development evidence
 for the named guarded configurations, not release acceptance or production
 support.
+
+At source revision `cfc49f1630e70228947a6d30bf35564166b1a60c`, `make check`
+passed **237 Rust tests**, **37 Python VM-harness tests**, and **12 packaging
+tests**. The M3-03 disposable Debian 13.8 QEMU run
+`135ad3c8-b730-4a18-a8d3-57cac0e22cf2` passed dry-run cleanliness, clean and
+idempotent start/stop, enable/disable readback, masked/protected/non-service
+refusals, injected-failure `recovery_required` with linked inverse recovery to
+the exact previous state, and automatic inverse recovery of a partial apply.
+Two earlier test-script attempts are preserved as failed runs and are not
+counted as passes. No service mutation was performed on the development host.
 
 Disposition evidence also includes the M2-08 matrix in
 [the development matrix](development/m2-08-matrix.md), hostname/account

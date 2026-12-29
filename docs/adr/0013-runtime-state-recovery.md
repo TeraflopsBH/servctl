@@ -101,10 +101,22 @@ signature-trust, and interrupted-dpkg handling tests.
 
 ## Verification
 
-Owner review of this ADR; then fixture tests for previous-state capture,
-inverse recovery, quarantine on uncertainty, and the no-automatic-package-
-rollback rule, plus disposable-VM matrices per ADR-0009 before any support
-claim.
+Owner approval was given on 2026-12-29 for M3-03 service mutations only. The
+implementation at `cfc49f1630e70228947a6d30bf35564166b1a60c` adds the engine's
+runtime recovery mode (journaled previous-state evidence plus inverse
+recovery), the `SystemdMutationBackend`, and the five service mutation
+operations. `make check` passed **237 Rust tests**, **37 Python VM tests**, and
+**12 packaging tests**, including engine tests for evidence-before-apply
+ordering, automatic inverse recovery, fail-closed missing evidence, and
+file-store linked recovery with evidence copying. Disposable Debian 13.8 QEMU
+run `135ad3c8-b730-4a18-a8d3-57cac0e22cf2` passed the full M3-03 matrix:
+dry-run cleanliness, clean/idempotent start/stop, enable/disable readback,
+masked/protected/non-service refusals, injected-failure `recovery_required`
+with linked inverse recovery to the exact previous state, and automatic
+inverse recovery of a partial apply with original `recovery_required` history
+preserved. Two earlier test-script attempts are preserved as failed runs and
+are not counted as passes. M3-04 package mutations remain blocked pending a
+separate owner decision; no automatic package rollback exists.
 
 ## Owner approval
 
