@@ -161,7 +161,7 @@ CI must also run the documented Debian VM suite and package lifecycle tests, usi
 
 **Goal:** exercise the operation model with a bounded but real native write before expanding functionality.
 
-**Current implementation note (2026-12-24):** the M2-01–M2-05 core contracts, fake-backend failure matrix, file-state/lock/journal/audit/recovery primitives, M2-06 hostname adapter, and M2-07 CLI/history/linked-recovery commands are implemented with local tests. One native M2-06 Debian QEMU/KVM hostname acceptance run and one M2-07 mutation CLI VM run passed; the complete ADR-0009 M2-08 evidence matrix remains open. No development-host hostname mutation was performed or is authorized by this note.
+**Current implementation note (2026-12-24):** the M2-01–M2-05 core contracts, fake-backend failure matrix, file-state/lock/journal/audit/recovery primitives, M2-06 hostname adapter, M2-07 CLI/history/linked-recovery commands, root-only reconciliation, and the trusted QEMU adapter are implemented with local tests. One native M2-06 Debian QEMU/KVM hostname acceptance run, one M2-07 mutation CLI VM run, and individual M2-08 crash/reboot development runs passed; the complete ADR-0009 M2-08 evidence matrix remains open. No development-host hostname mutation was performed or is authorized by this note.
 
 ### 6.1 Implementation order (dependencies are strict)
 

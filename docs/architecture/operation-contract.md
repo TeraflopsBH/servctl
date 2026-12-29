@@ -113,6 +113,14 @@ The CLI exposes `system hostname set`, `operations list`, `operations show`, `op
 
 At execution the engine reauthorizes the exact confirmed plan, acquires the required lock, and revalidates every precondition. Before intent, a fingerprint mismatch produces `stale_plan` and `rejected` (exit 5); the operator must preview and confirm a new plan. A mismatch after intent follows reconciliation/quarantine rather than `rejected`. Recovery must likewise detect unexpected external edits before overwriting anything.
 
+### Operator recovery procedure
+
+1. Preserve the original operation ID and its JSON/history output. Do not retry the original apply while its journal is unresolved; a disconnected terminal or timeout does not prove that native work stopped.
+2. Use read-only `operations list --json` and `operations show OPERATION_ID --json` to inspect the durable record. After a reboot or control-channel loss, wait for a stable new boot and a verified independent control channel before continuing.
+3. As root, run `operations reconcile OPERATION_ID --json`. Reconciliation takes the engine lock and reads actual native state; it does not replay the write. Check both the JSON outcome and exit code. Verified `succeeded`, `no_change`, or `rolled_back` is successful; `recovery_required`, `failed`, and unresolved outcomes remain errors.
+4. If reconciliation returns `recovery_required`, preview `operations recover OPERATION_ID --dry-run --json`, review the linked plan and recovery material, then explicitly run `operations recover OPERATION_ID --yes --json`. Recovery must create a new operation ID with `recovery_of` set to the original ID; never replay an uncertain write blindly.
+5. If native state is externally changed or ambiguous, recovery fails, or quarantine cannot be cleared, stop and preserve the journal, recovery material, and error output for operator review. Do not overwrite the external state or report clean success. A verified linked `rolled_back` result is required before quarantine is cleared.
+
 Risk determines confirmation policy:
 
 - **Reversible:** verified prior state and a tested restoration procedure are required.

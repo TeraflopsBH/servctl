@@ -39,7 +39,7 @@ Recovery and history commands are privileged and audited where required. Retenti
 
 ## Verification
 
-Temporary-directory core tests cover lock exclusion between handles, permissions and symlink refusal, corrupt state, durable intent/recovery material, audit redaction/failure, legal transitions, and conservative reconciliation. Cross-process native lock coexistence, crash/interruption boundaries, reboot reconciliation, full-disk/unwritable audit, external edits, recovery failure, and quarantine clearing still require integration and disposable-VM tests. Those tests must prove that required pre-mutation failures do not reach native mutation and that uncertain outcomes are never reported as clean success.
+Temporary-directory core tests cover lock exclusion between handles, permissions and symlink refusal, corrupt state, durable intent/recovery material, audit redaction/failure, legal transitions, and conservative reconciliation. Cross-process native lock coexistence, additional crash/interruption boundaries, full-disk/unwritable audit, external edits, recovery failure, and quarantine clearing still require integration and disposable-VM tests; individual crash/reboot reconciliation and linked-recovery cases have separate development evidence. Those tests must prove that required pre-mutation failures do not reach native mutation and that uncertain outcomes are never reported as clean success.
 
 ## Owner approval
 

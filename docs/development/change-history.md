@@ -2,6 +2,14 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-24 — M2-08 reconciliation and QEMU fault/recovery development cases
+
+Added root-only `operations reconcile` through the shared mutation engine in commit `2538f48`, with correlation-aware auditing and truthful JSON/exit outcomes. Added the trusted QEMU adapter in `124b77d`, trusted guest-file upload support in `a40beba`, and a bounded host-controlled reboot phase in `0128235` with stable boot-ID/uptime checks and post-reboot `/tmp` re-upload.
+
+Individual disposable Debian 13.8 QEMU/KVM cases passed: crash-after-intent run `a2fab828-81eb-4b21-ba35-afb52549b2e4` preserved an unresolved journal and recovered through a linked operation; crash-after-native-write run `5293b20a-434a-4086-baeb-2433f9de948a` preserved the known partial state during reconciliation and restored exact original hashes through linked recovery; reboot run `0d5a02bf-037c-4b79-83cc-ab157c94e370` observed a new stable boot, reconciled without native replay, and restored through a separate operation. The earlier reboot attempt `8cfc5ea6-d57f-4c5e-9482-faaa985daf42` is retained as a failed test run because its assertion incorrectly expected a static-only partial state after Debian boot had applied the static hostname to the kernel. The corrected run rejects ambiguous state and records the actual reconciliation path. Evidence and validated manifests are under `target/vm-evidence/qemu-debian-13/runs/`.
+
+Added the operator recovery procedure to `docs/architecture/operation-contract.md`: preserve the original ID/history, inspect read-only state, reconcile under the engine lock without replay, preview and explicitly perform linked recovery when required, and stop on external/ambiguous state or failed quarantine clearing. The latest `make check` passed **112 Rust tests** (23 backend, 5 CLI, 81 core, 3 module), **27 Python VM tests**, and **11 packaging tests**, plus formatting, Clippy with warnings denied, and the locked release build. The complete M2-08 fault matrix, broader provider orchestration, thin installer, production signing/publication/CI, and release acceptance remain open.
+
 ## 2026-12-24 — M2-07 mutation CLI and linked recovery VM acceptance
 
 Added the M2-07 CLI slice in commit `37aaf89943e82ac0c09972c633dd8e69889b6258`: `system hostname set` preview/apply, `operations list/show/recover`, JSON envelopes, confirmation, and consistent exit-code handling through the shared mutation engine, with no direct CLI native writes. The linked recovery APIs and quarantine handling are in commits `a5b336a` and `45e95ea`.
