@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Installer and APT repository VM validation
+
+Recorded two disposable Debian 13.8 QEMU checks at `e3cee33` in `docs/development/reproducible-build.md`: fresh local `install.sh` run `a91de137-c943-4009-b729-6d2447feff8a` and signed local `file://` repository run `b582a53f-b9da-4565-ae1f-b459013aa99d`. The latter installed 0.1.0 through `install.sh --install-repo`, published a synthetic 0.1.1 package, and completed a real APT upgrade to 0.1.1 with idempotence and native-file preservation. The synthetic variant changes package metadata only; its binary still reports 0.1.0. Failed expectation run `b1022acc-0dbe-45cb-afe5-97a183e1432f` is preserved. No external repository, production key, or development-host package mutation was used. Production publication and signing remain owner-gated.
+
 ## 2026-12-29 — Disposable VM package lifecycle validation
 
 Recorded disposable Debian 13.8 QEMU run `5981024b-fb69-4551-89d8-a7d064098955` at `e3cee33` in `docs/development/reproducible-build.md`. Using an offline Debian 13 tool bundle confined to the disposable guest, the reproducibly built package passed fresh install, modified-conffile upgrade, downgrade refusal and explicit downgrade, reinstall, removal, purge, clean reinstall, native-file/service preservation, signed repository acceptance/download, and tampered-signature rejection. No production credentials or keys were used, and no development-host package mutation was performed. Earlier setup/tool-failure runs remain preserved. The separate `install.sh` fresh-VM workflow and actual APT repository install/upgrade path remain open release checks.

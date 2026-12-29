@@ -93,9 +93,20 @@ rejection. The package under test was the reproducibly built
 `servctl_0.1.0_amd64.deb` hash listed above. Earlier setup/tool-failure runs
 are preserved under `target/vm-evidence/qemu-debian-13/runs/`.
 
-This is VM evidence for the package lifecycle, not proof that the separate
-`install.sh` workflow or an actual APT repository install/upgrade has passed;
-those release checks remain open.
+Two additional runs completed the installer checks:
+
+- `a91de137-c943-4009-b729-6d2447feff8a`: `install.sh --install-local`
+  installed the package in a fresh VM, was idempotent on reinstall, ran the
+  packaged binary, purged cleanly, and preserved native files.
+- `b582a53f-b9da-4565-ae1f-b459013aa99d`: `install.sh --install-repo`
+  configured a local signed `file://` repository and installed 0.1.0; after
+  publishing 0.1.1, a real `apt-get install --only-upgrade servctl` selected
+  0.1.1. The synthetic variant changes package metadata only, so its binary
+  still reports 0.1.0. No external repository or production key was used.
+  Failed expectation run `b1022acc-0dbe-45cb-afe5-97a183e1432f` is preserved.
+
+These are development VM results for the named local package/repository, not
+production publication approval.
 
 ## Remaining release gates
 
