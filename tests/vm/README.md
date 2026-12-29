@@ -6,6 +6,25 @@ adapter. Tests do **not** start a VM, execute a test command, select a hyperviso
 or select a CI provider. The default runner still refuses execution without a
 trusted adapter.
 
+## Provider registry and generic runner
+
+`provider_registry.py` maps hypervisor IDs to trusted adapter classes. Only
+`qemu-kvm` is registered today; adding another hypervisor means adding an
+adapter module that implements the `VmAdapter` protocol above plus one
+reviewed registry entry. `provider_runner.py` is the generic entry point:
+
+```sh
+python3 tests/vm/provider_runner.py MANIFEST --config PROVIDER_CONFIG.json
+python3 tests/vm/provider_runner.py MANIFEST --config PROVIDER_CONFIG.json --provider qemu-kvm
+```
+
+The provider is taken from the manifest hypervisor (or an explicit `--provider`
+that must match it); unknown providers and provider/manifest mismatches are
+refused with exit 2 before any execution. `qemu_runner.py` remains as a
+backward-compatible wrapper pinned to `qemu-kvm` and delegates to
+`provider_runner.py`. Registry and runner behavior is covered by
+`test_provider_runner.py` with a registered fake provider.
+
 ## Commands
 
 ```sh

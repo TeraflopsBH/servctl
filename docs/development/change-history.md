@@ -131,3 +131,16 @@ wrong-key rejection. Results: `target/installer-evidence/results-c7e66a9b-5c54-4
 These are container-only development results, not ADR-0009 VM evidence or
 release acceptance. Production signing, repository addresses, and key provenance
 remain deferred owner decisions under ADR-0007.
+
+## 2026-12-29 — Provider registry and generic VM runner (BOOT-06 portion)
+
+Added `tests/vm/provider_registry.py` and `tests/vm/provider_runner.py`: the
+VM runner entry point now resolves the hypervisor through a reviewed provider
+registry instead of a hardcoded adapter import. Unknown providers and
+provider/manifest mismatches are refused with exit 2 before execution.
+`qemu_runner.py` remains a backward-compatible wrapper pinned to `qemu-kvm`.
+The QEMU adapter is unchanged and still implements the `VmAdapter` protocol;
+further hypervisors plug in through the registry. Ten new tests cover
+registration, unknown-provider refusal, config validation, provider mismatch,
+and a registered fake provider running end-to-end through `VmRunner`; all 37
+Python VM tests and the complete `make check` pass.
