@@ -68,8 +68,9 @@ Review the plan, then apply with `--yes`.
 
 ### Recovery-gated networkd plans
 
-The current networkd increment is **plan-only**. It supports dry-run plans for
-persistent, servctl-owned snippets; it does not apply network changes:
+Networkd address, route, and DNS operations support dry-run plans for persistent,
+servctl-owned snippets and include the M4-N4 recovery backend. Normal builds and
+packages do not enable live network apply:
 
 ```sh
 servctl network mutate address ens3 192.0.2.20/24 --dry-run --json
@@ -80,8 +81,9 @@ servctl network mutate dns ens3 192.0.2.54 --dry-run
 The target must be an existing strict `/etc/systemd/network/50-servctl-INTERFACE.network`
 snippet with exact interface ownership and active networkd binding. Wildcard,
 generated, conflicting, or unknown ownership is refused. Non-dry-run network
-mutation commands are refused until M4-N4 independent recovery is implemented
-and armed. See [the networkd adapter contract](architecture/networkd-adapter.md).
+mutation commands are refused in normal builds. A separate test-only build passed
+the M4-N5 disposable-VM matrices at `ac2b823`; this does not authorize live apply
+or a support claim. See [the networkd adapter contract](architecture/networkd-adapter.md).
 
 ## Auditing and history
 
@@ -109,8 +111,12 @@ If an operation is interrupted or its outcome is uncertain:
 
 Recovery restores exact previous bytes verified by digest and never
 overwrites external or ambiguous edits; such states are refused with
-`recovery_failed` and preserved for operator review. The full operator
-procedure is in [operation-contract.md](../architecture/operation-contract.md).
+`recovery_failed` and preserved for operator review. Linked recovery uses a new
+operation ID and does not rewrite the original history. For networkd operations,
+the packaged timer invokes `network recovery-run ID`; `network recovery-disarm ID`
+is available only after a clean terminal readback and is an idempotent no-op when
+the watchdog is already absent. The full operator procedure is in
+[operation-contract.md](../architecture/operation-contract.md).
 
 ## Uninstall
 
@@ -136,10 +142,10 @@ enable them.
 - Hostname and local account create/modify mutations are implemented. Service,
   package, and storage mutations are not implemented or advertised. Networkd
   address/route/DNS operations provide dry-run plans and the M4-N4 recovery
-  backend, but no live network apply is enabled until the M4-N5 VM gates pass
-  and the owner separately authorizes it.
+  backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, but normal
+  builds still refuse live network apply until the owner separately authorizes it.
 - ADR-0010 is approved only for M4-N3 planning/implementation and the selected
-  persistent M4-N4 recovery design; no network apply is authorized yet. ADR-0011
-  remains a proposal pending owner review.
-- VM evidence covers the declared Debian 13.8 QEMU configuration; it is
-  development evidence, not a universal support claim.
+  persistent M4-N4 recovery design; no production network apply is authorized.
+  ADR-0011 remains a proposal pending owner review.
+- VM evidence covers the declared Debian 13.8 QEMU configuration and guarded
+  test-only apply build; it is development evidence, not a universal support claim.

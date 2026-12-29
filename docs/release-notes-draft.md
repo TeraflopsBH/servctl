@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `1dc0e2e65d4ab4e9721f4cddb593c892f0d6d785`
+**Development source revision:** `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -39,7 +39,8 @@ Mutation operations:
 - `accounts.group.create`
 - `network.networkd.address.set`, `network.networkd.route.set`, and
   `network.networkd.dns.set` — **dry-run plans and M4-N4 recovery backend;
-  live CLI apply remains disabled**
+  normal builds keep live CLI apply disabled. The guarded M4-N5 disposable-VM
+  matrices passed at `ac2b823`, but separate owner authorization is still required**
 
 The generic operations CLI also provides `list`, `show`, `reconcile`, and
 `recover`. Reconciliation inspects native state without replaying writes;
@@ -49,7 +50,7 @@ linked recovery uses the operation's durable recovery material.
 
 | Environment | Current evidence and claim |
 | --- | --- |
-| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for the advertised read operations, hostname/account mutations, recovery, and package lifecycle. This is not a universal production support claim. |
+| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for advertised reads, hostname/account mutations, package lifecycle, and the guarded M4-N5 network recovery matrices at `ac2b823`. This is not a universal production support claim or live-apply authorization. |
 | Debian 13 arm64 | Approved initial development/validation target, but no arm64 VM evidence has been recorded. |
 | Debian 12 amd64 | Compatibility candidate only; no support claim or mutation evidence. |
 | Zorin OS and other non-Debian/derivative hosts | Safe read-only diagnostics may be useful, but native mutation is not supported or authorized. |
@@ -106,10 +107,10 @@ does not enable them.
 
 - Service, package, and storage mutations are not implemented or advertised.
   Networkd address/route/DNS operations provide dry-run plans and the M4-N4
-  recovery backend; no live network apply is enabled until M4-N5 VM evidence
-  passes and the owner separately authorizes it. ADR-0010
-  is approved only for M4-N3 planning/implementation with those limits; ADR-0011
-  remains proposed.
+  recovery backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, but
+  normal builds still refuse live network apply until the owner separately
+  authorizes it. ADR-0010 is approved only for M4-N3 planning/implementation
+  with those limits; ADR-0011 remains proposed.
 - User/group deletion, UID/GID changes on existing users, and destructive
   account operations remain deferred.
 - M3-03/M3-04 runtime-state mutations remain gated on a recovery-material
@@ -127,18 +128,30 @@ does not enable them.
 
 ## Verification behind this draft
 
-At source revision `1dc0e2e`, `make check` passed formatting, Clippy with
-warnings denied, **208 Rust tests**, **37 Python VM-harness tests**, **12
-packaging tests**, and the locked release build.
+At source revision `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b`, `make check`
+passed formatting, Clippy with warnings denied, **223 Rust tests**, **37 Python
+VM-harness tests**, **12 packaging tests**, and the locked release build.
 
-Disposition evidence includes the M2-08 matrix in
+The guarded M4-N5 disposable Debian 13.8 QEMU matrix passed clean apply
+`12f97044-bbd8-4b7a-81dc-e60c06cf9c97`, external drift
+`8f49ee3d-e17f-4654-8415-6ffd673ba68a`, SSH disconnect
+`37bff293-72f8-4725-8d8a-27ec92f06edf`, host reboot
+`90ccaaf4-03cc-4174-a573-c17672bead1a`, confirmation/expiry
+`c77aa804-c09a-4168-9f0d-b8c1175ec9d9`, persistent timer/service recovery
+`e947e8f6-06a8-4b09-9e0d-c48e26923f46`, unrelated-interface preservation
+`0347c716-aab5-4729-96c7-cdac91f1e2eb`, lock contention
+`03959340-bac5-424f-ac56-b4086cdebe3e`, injected reload failure
+`22e6349d-0744-4886-a8bc-a8fb3d95e144`, and clean/idempotent disarm
+`eb09f7d8-8e38-4a40-b6d2-0cd9f8f48a0a`. Container lifecycle run
+`90e376cb-a0ae-4b37-865d-f8ca9b286c9a` passed all 13 steps; the ac2b823 package
+SHA256 is `a5a858cd0fed240b566bc2046ee708b2c77f67575230acd811eba1036a8544ee`.
+Failed test-script attempts remain preserved and are not counted as passes.
+
+Disposition evidence also includes the M2-08 matrix in
 [the development matrix](development/m2-08-matrix.md), hostname/account
-mutation and linked-recovery runs, and disposable Debian 13.8 QEMU package
-lifecycle runs `5981024b-fb69-4551-89d8-a7d064098955` and
-`f038ecd2-87e4-4d46-a1db-df2767a28a82`. The latter verifies removal/purge
-preservation of operation state, audit data, recovery material, and the native
-hostname. These results are development evidence for the named configuration,
-not release acceptance.
+mutation and linked-recovery runs, and earlier disposable package lifecycle
+runs. These results are development evidence for the named guarded
+configurations, not release acceptance or production support.
 
 Before publication, the owner must approve the final release scope and support
 matrix, complete production signing/repository/artifact authentication, and

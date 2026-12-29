@@ -154,14 +154,25 @@ Any other interface, UUID, environment, or a normal binary retains the
 and its hash must be recorded with the VM run; it is not a production or support
 artifact.
 
-## Runtime verification and remaining gates
+## Runtime verification and M4-N5 evidence
 
 File hashes alone are not sufficient for a disruptive network change. Verification
 uses `networkctl status` for the target's actual address, gateway, and DNS values,
 in addition to the exact snippet fingerprint. During recovery, previous runtime
 values are derived from the preserved snippet in recovery material.
 
-M4-N5 must still test the eligible isolated VM target for arming, apply failure,
-terminal disconnect, lock contention, clean-outcome disarm/no-op, recovery, and
-reboot. The current CLI gate remains closed until those matrices pass and the
-owner separately authorizes apply/support/release.
+At `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b`, the guarded disposable Debian
+13.8 QEMU target passed clean apply, external drift, SSH disconnect, host-controlled
+reboot, confirmation/expiry, persistent timer/service recovery, unrelated-interface
+preservation, lock contention, injected reload failure, and clean/idempotent disarm
+matrices. The passed run IDs are `12f97044-bbd8-4b7a-81dc-e60c06cf9c97`,
+`8f49ee3d-e17f-4654-8415-6ffd673ba68a`, `37bff293-72f8-4725-8d8a-27ec92f06edf`,
+`90ccaaf4-03cc-4174-a573-c17672bead1a`, `c77aa804-c09a-4168-9f0d-b8c1175ec9d9`,
+`e947e8f6-06a8-4b09-9e0d-c48e26923f46`, `0347c716-aab5-4729-96c7-cdac91f1e2eb`,
+`03959340-bac5-424f-ac56-b4086cdebe3e`, `22e6349d-0744-4886-a8bc-a8fb3d95e144`,
+and `eb09f7d8-8e38-4a40-b6d2-0cd9f8f48a0a`. Failed test-script attempts remain
+preserved under `target/vm-evidence/` and are not counted as passes.
+
+The normal CLI gate remains closed. These are development results for one guarded
+VM configuration, not production use or a support claim; the owner must separately
+authorize any live apply, support, or release.

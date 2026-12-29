@@ -90,10 +90,16 @@ commands, or operation-state writes. The eligible persistent snippet and
 ownership rules are specified in [networkd-adapter.md](networkd-adapter.md).
 The internal `network recovery-run ID` command is used by the packaged systemd
 template; `network recovery-disarm ID` is the explicit clean-terminal operator
-path. Neither command is a live network apply. The separate `network-apply-test`
-compile-time feature is restricted to the documented disposable VM UUID,
-`servctl0`, and an explicit test environment variable; it is not part of normal
-builds or packages. This refusal does not authorize or perform a network change.
+path. Recovery uses a new linked operation ID and does not rewrite the original
+history. A missing watchdog is an idempotent no-op only after the required clean
+readback; an unresolved original operation is still refused by `recovery-disarm`.
+At `ac2b823`, disposable-VM runs verified clean disarm/no-op, persistent timer
+recovery, disconnect, reboot, drift, lock, failure, preservation, and confirmation
+expiry behavior. Neither recovery command is a live network apply. The separate
+`network-apply-test` compile-time feature is restricted to the documented
+disposable VM UUID, `servctl0`, and an explicit test environment variable; it is
+not part of normal builds or packages. This refusal does not authorize or perform
+a network change.
 
 ## Mutation authorization
 

@@ -60,7 +60,7 @@ swap inspection through `lsblk --json`, procfs, and sysfs; they never change
 storage configuration.
 
 Networkd address, route, and DNS changes provide **dry-run plans** and the
-M4-N4 recovery backend; live apply remains disabled:
+M4-N4 recovery backend; normal builds and packages keep live apply disabled:
 
 ```sh
 servctl network mutate address ens3 192.0.2.20/24 --dry-run
@@ -69,9 +69,11 @@ servctl network mutate dns ens3 192.0.2.54 --dry-run
 ```
 
 The target must be an existing strict servctl-owned persistent snippet with
-active networkd binding. Non-dry-run network mutation commands are refused until
-the M4-N5 disposable-VM matrices pass and the owner separately authorizes apply;
-see the [networkd adapter contract](docs/architecture/networkd-adapter.md).
+active networkd binding. Non-dry-run network mutation commands are refused in
+normal builds. A separate `network-apply-test` build passed the M4-N5 disposable
+Debian 13.8 QEMU matrices at `ac2b823`; this is development evidence for one
+guarded VM configuration, not production use or support authorization. See the
+[networkd adapter contract](docs/architecture/networkd-adapter.md).
 
 Account mutations go through the same durable operation engine as hostname
 changes, with exact-file recovery material for `etc/passwd` and `etc/group`:

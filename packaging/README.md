@@ -157,3 +157,17 @@ Run the packaging contract tests and the complete local checks with:
 make package-test
 make check
 ```
+
+## Current `ac2b823` development evidence
+
+The `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b` package
+`servctl_0.1.0_amd64.deb` has SHA256
+`a5a858cd0fed240b566bc2046ee708b2c77f67575230acd811eba1036a8544ee`.
+Container lifecycle run `90e376cb-a0ae-4b37-865d-f8ca9b286c9a` passed all 13
+steps, including modified-conffile preservation, native operation/audit/recovery
+preservation, signed-repository acceptance, and tampered-signature rejection.
+The guarded M4-N5 disposable-VM matrix also passed at this revision; exact run
+IDs and limitations are recorded in `docs/development/bootstrap-status.md` and
+`docs/architecture/networkd-adapter.md`. The package remains unsigned, and no
+production repository, signing, publication, live-apply, or support claim is
+made.
