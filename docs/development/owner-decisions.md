@@ -26,12 +26,13 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 | **Production signing and publication infrastructure** | Deferred | Production signing keys, package repository, CI provider, and release endpoints remain deferred under ADR-0007. |
 | **Production package identity and key provenance** | Deferred | Package name, production key provenance, and release policy remain owner decisions under ADR-0007. |
 | **Final release dependency-license compatibility review** | Deferred | The bootstrap dependency/license audit is complete; a final release-scope review remains required before publication. |
+| **Live network apply/support scope** | **Proposed in ADR-0012** | Owner must approve the limited Debian 13 amd64 networkd scope and release prerequisites; normal apply remains closed. |
 
 ## Owner decision (2026-12-29)
 
 | Decision | Status | Scope and limits |
 |---|---|---|
-| **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation; M4-N4 mechanism selected** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. The owner selected an operation-bound persistent systemd template timer/service for M4-N4. M4-N4 implementation and M4-N5 disposable-VM development evidence are recorded at `ac2b823`. **No production network apply, production use, or support claim is authorized.** Separate live-apply, support, and release approval remains required. See [ADR-0010](../adr/0010-network-write-backend.md). |
+| **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation; M4-N4 mechanism selected** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. The owner selected an operation-bound persistent systemd template timer/service for M4-N4. M4-N4 implementation and M4-N5 disposable-VM development evidence are recorded at `ac2b823`. **No production network apply, production use, or support claim is authorized.** Separate live-apply, support, and release approval remains required; see [ADR-0012](../adr/0012-network-apply-support.md). See [ADR-0010](../adr/0010-network-write-backend.md). |
 
 ## Boundary statement
 

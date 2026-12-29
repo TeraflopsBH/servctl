@@ -2,6 +2,16 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Proposed network apply/support scope
+
+Drafted [ADR-0012](adr/0012-network-apply-support.md) as a **proposed, pending
+owner review** decision for a limited Debian 13 amd64 networkd live-apply
+increment. It records the ac2b823 M4-N5 development evidence, keeps the normal
+CLI/package gate closed, and lists the release version, support matrix, signing,
+artifact authentication, CI/provider, and normal-build requirements that must be
+approved before any live apply or support claim. No apply enablement or
+production authorization was made.
+
 ## 2026-12-29 — M4-N5 disposable-VM recovery evidence at `ac2b823`
 
 Recorded the completed guarded network recovery validation at `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b`. The ac2b823 Debian package SHA256 is `a5a858cd0fed240b566bc2046ee708b2c77f67575230acd811eba1036a8544ee`; container lifecycle run `90e376cb-a0ae-4b37-865d-f8ca9b286c9a` passed all 13 steps. `make check` passed **223 Rust tests**, **37 Python VM tests**, and **12 packaging tests**.
