@@ -1036,16 +1036,14 @@ impl OperationStore for FileOperationStore {
         }
         let new_recovery =
             RecoveryMaterial::new(plan.operation_id.clone(), recovery.resources.clone())?;
-        let operation_dir = self.operation_dir(&plan.operation_id);
-        let recovery_dir = self.recovery_dir(&plan.operation_id);
-        let material_dir = recovery_dir.join("material");
-        self.ensure_directory(&operation_dir)?;
-        self.ensure_directory(&recovery_dir)?;
-        self.ensure_directory(&material_dir)?;
         let source_dir = self.recovery_dir(&original_id).join("material");
         let source_metadata = fs::symlink_metadata(&source_dir)
             .map_err(|error| state_io("unable to inspect original recovery material", error))?;
         self.check_directory(&source_dir, &source_metadata)?;
+        // Verify every original recovery source before creating any recovery
+        // operation state, so a refused recovery cannot leave a journal-less
+        // operation directory behind.
+        let mut verified = Vec::with_capacity(recovery.resources.len());
         for (index, resource) in recovery.resources.iter().enumerate() {
             let file_name = format!("{index:04}.bin");
             let source_path = source_dir.join(&file_name);
@@ -1060,13 +1058,31 @@ impl OperationStore for FileOperationStore {
                     "original recovery material digest does not match its manifest",
                 ));
             }
-            self.write_new_bytes(&material_dir.join(file_name), &bytes)?;
+            verified.push((file_name, bytes));
         }
-        self.write_json_new(&recovery_dir.join("manifest.json"), &new_recovery)?;
-        self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
-        let journal = JournalFile::new(plan, OperationState::IntentPersisted);
-        self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
-        Ok(())
+        let operation_dir = self.operation_dir(&plan.operation_id);
+        let operation_dir_existed = fs::symlink_metadata(&operation_dir).is_ok();
+        let recovery_dir = self.recovery_dir(&plan.operation_id);
+        let material_dir = recovery_dir.join("material");
+        let write_result = (|| {
+            self.ensure_directory(&operation_dir)?;
+            self.ensure_directory(&recovery_dir)?;
+            self.ensure_directory(&material_dir)?;
+            for (file_name, bytes) in &verified {
+                self.write_new_bytes(&material_dir.join(file_name), bytes)?;
+            }
+            self.write_json_new(&recovery_dir.join("manifest.json"), &new_recovery)?;
+            self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
+            let journal = JournalFile::new(plan, OperationState::IntentPersisted);
+            self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
+            Ok(())
+        })();
+        if write_result.is_err() && !operation_dir_existed {
+            // The recovery operation never persisted intent or a journal;
+            // remove any partial directory so operation listing stays readable.
+            let _ = fs::remove_dir_all(&operation_dir);
+        }
+        write_result
     }
 
     fn clear_quarantine(
@@ -1549,6 +1565,46 @@ mod tests {
         let error = store.persist_intent(&plan, &material).unwrap_err();
         assert_eq!(error.code, ErrorCode::StateCorrupt);
         assert!(!store.intent_path(&plan.operation_id).exists());
+    }
+
+    #[test]
+    fn refused_recovery_leaves_no_journal_less_operation_directory() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let original = plan(&digest);
+        let material = recovery(&original, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_intent(&original, &material).unwrap();
+        store
+            .finish(
+                &original,
+                OperationOutcome::RecoveryRequired,
+                Some(ServctlError::execution("crashed after intent").record()),
+                None,
+            )
+            .unwrap();
+        // Tamper with the durable recovery material after intent persisted.
+        let material_file = store
+            .recovery_dir(&original.operation_id)
+            .join("material/0000.bin");
+        let mut tampered = fs::read(&material_file).unwrap();
+        tampered.extend_from_slice(b"tampered\n");
+        fs::write(&material_file, tampered).unwrap();
+        let mut recovery_plan = plan(&digest);
+        recovery_plan.operation_id =
+            OperationId::parse("523e4567-e89b-12d3-a456-426614174001").unwrap();
+        recovery_plan.recovery_of = Some(original.operation_id.clone());
+        recovery_plan.plan_digest = String::new();
+        let recovery_plan = recovery_plan.bind().unwrap();
+        let error = store.persist_recovery_intent(&recovery_plan).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt, "{error:?}");
+        // The refused recovery must not leave a journal-less directory that
+        // breaks operation listing.
+        assert!(!store.operation_dir(&recovery_plan.operation_id).exists());
+        let records = store.list_operations().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].operation_id, original.operation_id);
     }
 
     #[test]
