@@ -49,8 +49,10 @@ The `system services` commands are read-only systemd inspection through the
 shared read engine; they never start, stop, or enable units. The `accounts`
 list commands are read-only passwd/group inspection; password fields are never
 returned. The `network` commands are read-only interface, route, and resolver
-inspection through `ip -json` and `resolv.conf`; they never change network
-configuration.
+inspection through `ip -json`, `nmcli`, and native configuration files; they
+never change network configuration. Interface output includes the detected
+manager (`network_manager`, `systemd_networkd`, `ifupdown`, `conflict`, or
+`unknown`).
 
 Account mutations go through the same durable operation engine as hostname
 changes, with exact-file recovery material for `etc/passwd` and `etc/group`:

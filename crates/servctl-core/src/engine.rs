@@ -100,6 +100,7 @@ mod tests {
                     prefix_len: 24,
                     scope: "global".to_string(),
                 }],
+                manager: crate::InterfaceManager::Unknown,
             }])
         }
         fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError> {

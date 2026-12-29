@@ -10,13 +10,14 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use servctl_core::{
-    BackendDescriptor, DnsConfig, ErrorCode, NetworkAddress, NetworkInterface, NetworkReader,
-    RouteEntry, ServctlError,
+    BackendDescriptor, DnsConfig, ErrorCode, InterfaceManager, NetworkAddress, NetworkInterface,
+    NetworkReader, RouteEntry, ServctlError,
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
 
 const IP_COMMAND: &str = "/usr/bin/ip";
+const NMCLI_COMMAND: &str = "/usr/bin/nmcli";
 const MAX_IP_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct NetworkBackend {
@@ -131,6 +132,7 @@ fn parse_interfaces(json: &str) -> Result<Vec<NetworkInterface>, ServctlError> {
                 .unwrap_or("unknown")
                 .to_ascii_lowercase(),
             addresses,
+            manager: InterfaceManager::Unknown,
         });
     }
     Ok(interfaces)
@@ -164,6 +166,20 @@ fn parse_routes(json: &str) -> Result<Vec<RouteEntry>, ServctlError> {
     Ok(routes)
 }
 
+/// Parse `nmcli -t -f DEVICE device status` output: one device name per
+/// line with terse-mode escaping.
+fn parse_nmcli_devices(output: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        names.insert(line.replace("\\:", ":").replace("\\\\", "\\"));
+    }
+    names
+}
+
 fn parse_resolv_conf(content: &str) -> DnsConfig {
     let mut nameservers = Vec::new();
     for line in content.lines() {
@@ -181,9 +197,167 @@ fn parse_resolv_conf(content: &str) -> DnsConfig {
     DnsConfig { nameservers }
 }
 
+impl NetworkBackend {
+    /// Detect which network manager controls each interface, read-only.
+    /// NetworkManager is queried through `nmcli` when available (with a
+    /// keyfile fallback); systemd-networkd and ifupdown are detected from
+    /// their native configuration files. An interface claimed by more than
+    /// one manager is reported as `conflict`; an unclaimed interface is
+    /// `unknown`, never assumed unmanaged.
+    fn detect_managers(&self, interfaces: &mut [NetworkInterface]) {
+        let networkd = self.networkd_managed_names();
+        let ifupdown = self.ifupdown_managed_names();
+        let networkmanager = self.networkmanager_managed_names();
+        for interface in interfaces {
+            let mut managers = Vec::new();
+            if networkmanager.contains(&interface.name) {
+                managers.push(InterfaceManager::NetworkManager);
+            }
+            if networkd.contains(&interface.name) {
+                managers.push(InterfaceManager::SystemdNetworkd);
+            }
+            if ifupdown.contains(&interface.name) {
+                managers.push(InterfaceManager::Ifupdown);
+            }
+            interface.manager = match managers.as_slice() {
+                [] => InterfaceManager::Unknown,
+                [manager] => *manager,
+                _ => InterfaceManager::Conflict,
+            };
+        }
+    }
+
+    /// Exact interface names claimed by systemd-networkd .network files.
+    /// Match patterns containing wildcards are ignored rather than guessed.
+    fn networkd_managed_names(&self) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for relative in ["etc/systemd/network", "run/systemd/network"] {
+            let directory = self.root.join(relative);
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("network") {
+                    continue;
+                }
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let mut in_match = false;
+                for line in content.lines() {
+                    let line = line.trim();
+                    if line.starts_with('[') {
+                        in_match = line == "[Match]";
+                        continue;
+                    }
+                    if in_match && !line.starts_with('#') {
+                        if let Some((key, value)) = line.split_once('=') {
+                            if key.trim() == "Name" {
+                                for name in value.split_whitespace() {
+                                    if !name.contains(['*', '?']) {
+                                        names.insert(name.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Interface names claimed by ifupdown /etc/network/interfaces stanzas.
+    fn ifupdown_managed_names(&self) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let path = self.root.join("etc/network/interfaces");
+        let Ok(content) = fs::read_to_string(path) else {
+            return names;
+        };
+        for line in content.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("iface") {
+                if let Some(name) = parts.next() {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// Interface names managed by NetworkManager: `nmcli` device status when
+    /// the tool exists, otherwise connection keyfiles as a fallback.
+    fn networkmanager_managed_names(&self) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let nmcli = self.root.join(NMCLI_COMMAND.trim_start_matches('/'));
+        if nmcli.is_file() {
+            if let Ok(output) = self.run_nmcli() {
+                names.extend(parse_nmcli_devices(&output));
+            }
+            if !names.is_empty() {
+                return names;
+            }
+        }
+        // Keyfile fallback: [connection] interface-name=NAME entries.
+        let directory = self.root.join("etc/NetworkManager/system-connections");
+        if let Ok(entries) = fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("nmconnection")
+                {
+                    continue;
+                }
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                for line in content.lines() {
+                    if let Some((key, value)) = line.trim().split_once('=') {
+                        if key.trim() == "interface-name" {
+                            let name = value.trim();
+                            if !name.is_empty() {
+                                names.insert(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    fn run_nmcli(&self) -> Result<String, ServctlError> {
+        let output = self.runner.run(CommandRequest {
+            program: PathBuf::from(NMCLI_COMMAND),
+            args: vec![
+                "-t".to_string(),
+                "-f".to_string(),
+                "DEVICE".to_string(),
+                "device".to_string(),
+                "status".to_string(),
+            ],
+            max_output_bytes: MAX_IP_OUTPUT_BYTES,
+            timeout_seconds: 30,
+        })?;
+        if !output.success() {
+            return Err(ServctlError::execution(format!(
+                "nmcli device status failed: {}",
+                output.stderr.trim()
+            )));
+        }
+        Ok(output.stdout)
+    }
+}
+
 impl NetworkReader for NetworkBackend {
     fn read_interfaces(&self) -> Result<Vec<NetworkInterface>, ServctlError> {
-        parse_interfaces(&self.run_ip(&["-json", "address", "show"])?)
+        let mut interfaces = parse_interfaces(&self.run_ip(&["-json", "address", "show"])?)?;
+        self.detect_managers(&mut interfaces);
+        Ok(interfaces)
     }
 
     fn read_routes(&self) -> Result<Vec<RouteEntry>, ServctlError> {
@@ -329,6 +503,161 @@ mod tests {
         let config = backend.read_dns().unwrap();
         assert_eq!(config.nameservers, vec!["192.0.2.53"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    struct FakeNetworkRunner {
+        ip_output: String,
+        nmcli_output: Option<String>,
+    }
+
+    impl CommandRunner for FakeNetworkRunner {
+        fn run(
+            &self,
+            request: CommandRequest,
+        ) -> Result<crate::command::CommandOutput, ServctlError> {
+            let program = request.program.to_string_lossy();
+            let (stdout, code) = if program.ends_with("nmcli") {
+                match &self.nmcli_output {
+                    Some(output) => (output.clone(), 0),
+                    None => (String::new(), 1),
+                }
+            } else {
+                (self.ip_output.clone(), 0)
+            };
+            Ok(crate::command::CommandOutput {
+                code: Some(code),
+                signal: None,
+                stdout,
+                stderr: String::new(),
+            })
+        }
+    }
+
+    fn manager_fixture(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("servctl-network-mgr-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("etc")).unwrap();
+        root
+    }
+
+    fn interfaces_by_name(
+        root: &std::path::Path,
+        nmcli_output: Option<String>,
+    ) -> Vec<NetworkInterface> {
+        let backend = NetworkBackend::with_runner_and_root(
+            Box::new(FakeNetworkRunner {
+                ip_output: ADDRESSES_JSON.to_string(),
+                nmcli_output,
+            }),
+            root.to_path_buf(),
+        );
+        backend.read_interfaces().unwrap()
+    }
+
+    fn interface_manager(interfaces: &[NetworkInterface], name: &str) -> InterfaceManager {
+        interfaces
+            .iter()
+            .find(|interface| interface.name == name)
+            .unwrap()
+            .manager
+    }
+
+    #[test]
+    fn detects_systemd_networkd_from_match_files() {
+        let root = manager_fixture("networkd");
+        fs::create_dir_all(root.join("etc/systemd/network")).unwrap();
+        fs::write(
+            root.join("etc/systemd/network/eth0.network"),
+            "[Match]\nName=eth0\n\n[Network]\nDHCP=yes\n",
+        )
+        .unwrap();
+        let interfaces = interfaces_by_name(&root, None);
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::SystemdNetworkd
+        );
+        assert_eq!(
+            interface_manager(&interfaces, "lo"),
+            InterfaceManager::Unknown
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_networkd_wildcard_patterns() {
+        let root = manager_fixture("networkd-pattern");
+        fs::create_dir_all(root.join("etc/systemd/network")).unwrap();
+        fs::write(
+            root.join("etc/systemd/network/pattern.network"),
+            "[Match]\nName=eth*\n",
+        )
+        .unwrap();
+        let interfaces = interfaces_by_name(&root, None);
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::Unknown
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_ifupdown_and_conflicts() {
+        let root = manager_fixture("ifupdown");
+        fs::create_dir_all(root.join("etc/network")).unwrap();
+        fs::write(
+            root.join("etc/network/interfaces"),
+            "auto eth0\niface eth0 inet dhcp\n",
+        )
+        .unwrap();
+        let interfaces = interfaces_by_name(&root, None);
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::Ifupdown
+        );
+        // Claiming the same interface through networkd is a conflict.
+        fs::create_dir_all(root.join("etc/systemd/network")).unwrap();
+        fs::write(
+            root.join("etc/systemd/network/eth0.network"),
+            "[Match]\nName=eth0\n",
+        )
+        .unwrap();
+        let interfaces = interfaces_by_name(&root, None);
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::Conflict
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_networkmanager_through_nmcli() {
+        let root = manager_fixture("networkmanager");
+        fs::create_dir_all(root.join("usr/bin")).unwrap();
+        fs::write(root.join("usr/bin/nmcli"), b"#!/bin/false\n").unwrap();
+        let interfaces = interfaces_by_name(&root, Some("eth0\n".to_string()));
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::NetworkManager
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn networkmanager_keyfile_fallback() {
+        let root = manager_fixture("networkmanager-keyfile");
+        fs::create_dir_all(root.join("etc/NetworkManager/system-connections")).unwrap();
+        fs::write(
+            root.join("etc/NetworkManager/system-connections/eth0.nmconnection"),
+            "[connection]\nid=Wired connection 1\ninterface-name=eth0\n\n[ipv4]\nmethod=auto\n",
+        )
+        .unwrap();
+        let interfaces = interfaces_by_name(&root, None);
+        assert_eq!(
+            interface_manager(&interfaces, "eth0"),
+            InterfaceManager::NetworkManager
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

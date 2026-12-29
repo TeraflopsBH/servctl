@@ -84,6 +84,19 @@ pub struct NetworkAddress {
     pub scope: String,
 }
 
+/// Which network manager controls an interface, as detected read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceManager {
+    NetworkManager,
+    SystemdNetworkd,
+    Ifupdown,
+    /// More than one manager claims the interface; operator review required.
+    Conflict,
+    /// No detected manager; ownership is unknown, not proven unmanaged.
+    Unknown,
+}
+
 /// One network interface with its assigned addresses (read-only inspection).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NetworkInterface {
@@ -92,6 +105,7 @@ pub struct NetworkInterface {
     pub mtu: u32,
     pub operstate: String,
     pub addresses: Vec<NetworkAddress>,
+    pub manager: InterfaceManager,
 }
 
 /// One routing table entry (read-only inspection).

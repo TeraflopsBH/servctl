@@ -321,8 +321,14 @@ fn execute_network(
             } else {
                 for interface in &interfaces {
                     println!(
-                        "{}\t{}\t{}\t{}",
-                        interface.name, interface.mtu, interface.operstate, interface.mac
+                        "{}\t{}\t{}\t{}\t{}",
+                        interface.name,
+                        interface.mtu,
+                        interface.operstate,
+                        interface.mac,
+                        serde_json::to_string(&interface.manager)
+                            .map(|manager| manager.trim_matches('"').to_string())
+                            .unwrap_or_else(|_| "unknown".to_string())
                     );
                     for address in &interface.addresses {
                         println!(

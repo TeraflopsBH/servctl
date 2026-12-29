@@ -34,8 +34,8 @@ pub use error::{
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{
     AccountsDirectory, DnsConfig, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry,
-    NetworkAddress, NetworkInterface, PackageStatus, RouteEntry, ServiceUnitStatus, SystemInfo,
-    UserEntry,
+    InterfaceManager, NetworkAddress, NetworkInterface, PackageStatus, RouteEntry,
+    ServiceUnitStatus, SystemInfo, UserEntry,
 };
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
