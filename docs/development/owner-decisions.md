@@ -31,7 +31,7 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 
 | Decision | Status | Scope and limits |
 |---|---|---|
-| **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation; M4-N4 mechanism selected** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. The owner selected an operation-bound persistent systemd template timer/service for M4-N4. **No network apply, production use, or support claim is authorized.** M4-N4 implementation/arming, M4-N5, and separate support/release approval remain required. See [ADR-0010](../adr/0010-network-write-backend.md). |
+| **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation; M4-N4 mechanism selected** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. The owner selected an operation-bound persistent systemd template timer/service for M4-N4. M4-N4 implementation and M4-N5 disposable-VM development evidence are recorded at `ac2b823`. **No production network apply, production use, or support claim is authorized.** Separate live-apply, support, and release approval remains required. See [ADR-0010](../adr/0010-network-write-backend.md). |
 
 ## Boundary statement
 
