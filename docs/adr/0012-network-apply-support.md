@@ -1,9 +1,9 @@
 # ADR-0012: Network apply and support scope
 
-- Status: **Proposed — pending owner review**
+- Status: **Approved with limits for implementation; production apply and support remain gated on the listed release prerequisites**
 - Date: 2026-12-29
 - Review: M4-N2/M4-N5; implements ADR-0010 and ADR-0009
-- Owner approval: **pending** — no live network apply or support claim is authorized by this ADR
+- Owner approval: **limited scope approved 2026-12-29 for implementation after the listed release gates** — no production apply, publication, or support claim is authorized yet
 
 ## Context
 
@@ -22,11 +22,11 @@ network mutation. The test-only feature requires the compile-time feature,
 `SERVCTL_NETWORK_APPLY_TEST=1`, the disposable VM DMI UUID, and interface
 `servctl0`; it is not a production apply mechanism.
 
-## Decision proposed for owner review
+## Decision approved with limits
 
-Consider a **limited Debian 13 amd64 live-apply increment** only after the owner
-explicitly approves this ADR and the release prerequisites below. The proposed
-scope is deliberately narrow:
+The owner approved a **limited Debian 13 amd64 live-apply increment for
+implementation after the release prerequisites below**. The approved scope is
+deliberately narrow:
 
 - operations `network.networkd.address.set`, `network.networkd.route.set`, and
   `network.networkd.dns.set` only;
@@ -39,9 +39,9 @@ scope is deliberately narrow:
   migration, wildcard/generated targets, bridges, VLANs, bonds, firewall rules,
   storage mutations, service mutations, or package mutations.
 
-This proposal does not itself enable apply. The normal CLI and package gate must
-remain closed until the owner makes an explicit approval decision and the
-following conditions are complete:
+This approval does not itself enable production apply. The normal CLI and
+package gate must remain closed until the following release conditions are
+complete:
 
 1. Final release version/package revision and release MSRV/toolchain policy are
    approved.
@@ -62,7 +62,7 @@ following conditions are complete:
 
 - **Keep the normal gate closed and finish release infrastructure first.** This
   avoids treating one guarded VM matrix as production approval and remains the
-  default while this ADR is pending.
+  default until the release gates are complete.
 - **Authorize only the limited scope above after explicit owner approval and the
   listed release gates.** This permits a reviewable release increment without
   implying universal network or platform support.
@@ -72,21 +72,24 @@ following conditions are complete:
 
 ## Consequences
 
-Until owner approval is recorded, normal non-dry-run network mutation returns
-`unsupported_backend` before planning, native commands, or operation-state writes.
-Read-only discovery and dry-run planning remain available. No production host
-mutation, repository publication, signing-key creation, or support claim is
-authorized by this document.
+Normal non-dry-run network mutation remains refused in default builds and
+packages. The new `network-apply` feature is disabled by default and must not be
+enabled in packages until the release conditions above are complete. Read-only
+discovery and dry-run planning remain available. No production host mutation,
+repository publication, signing-key creation, or support claim is authorized by
+this document.
 
 ## Verification
 
-Owner review of this ADR; then a normal-build gate test, a release-candidate
-Debian 13 amd64 VM matrix covering apply/readback/recovery and unrelated-interface
-preservation, and any additional architecture/backend evidence required by the
-approved support matrix. The existing ac2b823 results are development evidence
-for one guarded configuration, not release acceptance.
+Default-feature and `network-apply`/`network-apply-test` CLI tests pass, including
+the Debian 13 amd64 scope checks. A release-candidate Debian 13 amd64 VM matrix
+covering apply/readback/recovery and unrelated-interface preservation, plus any
+additional architecture/backend evidence required by the approved support matrix,
+remains required. The existing ac2b823 results are development evidence for one
+guarded configuration, not release acceptance.
 
 ## Owner approval
 
-**Pending.** This document is a proposal for owner review, not an accepted
-decision or authorization for live apply, production use, publication, or support.
+**Limited scope approved by the owner on 2026-12-29 for implementation after the
+listed release gates.** This is not authorization for production apply, production
+use, publication, or support until those gates are complete.

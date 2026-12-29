@@ -154,6 +154,27 @@ Any other interface, UUID, environment, or a normal binary retains the
 and its hash must be recorded with the VM run; it is not a production or support
 artifact.
 
+## Limited release-candidate apply build (ADR-0012)
+
+The owner approved a limited Debian 13 amd64 live-apply scope for implementation
+after the ADR-0012 release gates. The separate `network-apply` Cargo feature is
+therefore available for a release-candidate build, but it is **disabled by
+default and is not enabled in packages**. It uses the existing bounded system
+information read to require `ID=debian`, a Debian 13 or 13.x version, and
+`amd64`; it does not use the disposable VM DMI, environment, or interface test
+guards. The backend still requires an exact eligible persistent networkd target,
+root/sudo, plan-bound confirmation, and an armed recovery watchdog.
+
+```sh
+CARGO_TARGET_DIR=target/network-apply-release \
+  cargo build -p servctl-cli --release --locked --features network-apply
+```
+
+Normal builds without this feature retain `unsupported_backend`. Enabling the
+feature in a production package still requires the final release version/MSRV,
+support matrix, signing/repository/artifact authentication, CI/provider, and
+normal-build approvals listed in ADR-0012.
+
 ## Runtime verification and M4-N5 evidence
 
 File hashes alone are not sufficient for a disruptive network change. Verification

@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+# Limited Debian 13 amd64 release-candidate apply scope (ADR-0012).
+# Disabled by default and not enabled in packages until release gates complete.
+network-apply = []
 # Disposable-VM-only network apply validation. Never enabled for release packages.
 network-apply-test = []
 

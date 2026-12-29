@@ -110,8 +110,8 @@ does not enable them.
   recovery backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, but
   normal builds still refuse live network apply until the owner separately
   authorizes it. ADR-0010 is approved only for M4-N3 planning/implementation
-  with those limits; ADR-0011 and the proposed ADR-0012 live-apply/support scope
-  remain pending owner review.
+  with those limits; ADR-0011 remains proposed. ADR-0012 records the limited
+  live-apply/support approval with release gates still pending.
 - User/group deletion, UID/GID changes on existing users, and destructive
   account operations remain deferred.
 - M3-03/M3-04 runtime-state mutations remain gated on a recovery-material

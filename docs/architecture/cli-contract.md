@@ -98,8 +98,11 @@ recovery, disconnect, reboot, drift, lock, failure, preservation, and confirmati
 expiry behavior. Neither recovery command is a live network apply. The separate
 `network-apply-test` compile-time feature is restricted to the documented
 disposable VM UUID, `servctl0`, and an explicit test environment variable; it is
-not part of normal builds or packages. This refusal does not authorize or perform
-a network change.
+not part of normal builds or packages. The `network-apply` feature is a separate
+default-closed release-candidate path for ADR-0012's limited Debian 13 amd64
+scope and is not enabled in packages until the release gates complete. Normal
+builds without either feature retain `unsupported_backend`; this refusal does not
+authorize or perform a network change.
 
 ## Mutation authorization
 

@@ -26,7 +26,7 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 | **Production signing and publication infrastructure** | Deferred | Production signing keys, package repository, CI provider, and release endpoints remain deferred under ADR-0007. |
 | **Production package identity and key provenance** | Deferred | Package name, production key provenance, and release policy remain owner decisions under ADR-0007. |
 | **Final release dependency-license compatibility review** | Deferred | The bootstrap dependency/license audit is complete; a final release-scope review remains required before publication. |
-| **Live network apply/support scope** | **Proposed in ADR-0012** | Owner must approve the limited Debian 13 amd64 networkd scope and release prerequisites; normal apply remains closed. |
+| **Live network apply/support scope** | **Approved with limits in ADR-0012** | Implementation is approved after the listed release gates; normal apply remains closed until those prerequisites are complete. |
 
 ## Owner decision (2026-12-29)
 

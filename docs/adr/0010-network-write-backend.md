@@ -1,6 +1,6 @@
 # ADR-0010: Network write backend selection
 
-- Status: **Accepted for M4-N3 planning and the selected M4-N4 recovery design with safety limits; M4-N5 development evidence recorded; live apply/support decision proposed in ADR-0012 and pending**
+- Status: **Accepted for M4-N3 planning and the selected M4-N4 recovery design with safety limits; M4-N5 development evidence recorded; limited live apply/support approved with limits in ADR-0012 with release gates pending**
 - Date: 2026-12-29
 - Review: M4-N2; implements the M4 high-risk gate and ADR-0009 test-isolation policy
 - Owner approval: **approved 2026-12-29 for M4-N3 planning/implementation only** — no network apply or support claim is authorized
@@ -44,7 +44,7 @@ Read-only disposable Debian 13.8 QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a
 
 ## Consequences
 
-Read-only discovery and manager detection remain available and unchanged. The M4-N4 recovery backend is implemented behind the CLI's closed live-apply gate and was armed only in the guarded disposable-VM test configuration; it is not production evidence. M4-N5 matrices passed at `ac2b823`, but normal apply remains closed. [ADR-0012](0012-network-apply-support.md) proposes a limited live-apply/support scope for explicit owner review; it is not an approved decision. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, the design must be revised rather than silently switching backends or editing generated configuration.
+Read-only discovery and manager detection remain available and unchanged. The M4-N4 recovery backend is implemented behind the CLI's closed live-apply gate and was armed only in the guarded disposable-VM test configuration; it is not production evidence. M4-N5 matrices passed at `ac2b823`, but normal apply remains closed. [ADR-0012](0012-network-apply-support.md) records the owner’s limited live-apply/support approval with release gates still pending; it is not production authorization. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, the design must be revised rather than silently switching backends or editing generated configuration.
 
 ## Verification
 

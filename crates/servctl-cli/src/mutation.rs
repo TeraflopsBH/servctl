@@ -15,8 +15,8 @@ use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
     MutationBackend, MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport,
-    Principal, ReadBackends, ReadContext, RiskClass, ServctlError, VerificationStatus,
-    redact_sensitive_values,
+    Principal, ReadBackends, ReadContext, RiskClass, ServctlError, SystemInfoReader,
+    VerificationStatus, redact_sensitive_values,
 };
 
 #[derive(Debug, Subcommand)]
@@ -156,6 +156,30 @@ fn network_apply_test_allowed(interface: &str) -> bool {
         .is_ok_and(|uuid| uuid.trim() == NETWORK_APPLY_TEST_VM_UUID)
 }
 
+fn release_platform_allowed(os_id: &str, os_version: &str, architecture: &str) -> bool {
+    os_id == "debian"
+        && (os_version == "13" || os_version.starts_with("13."))
+        && architecture == "amd64"
+}
+
+fn network_apply_release_allowed() -> bool {
+    let Ok(info) = SystemInfoBackend::new().read_system_info() else {
+        return false;
+    };
+    release_platform_allowed(&info.os_id, &info.os_version, &info.architecture)
+}
+
+fn network_apply_allowed(interface: &str) -> bool {
+    // The disposable test gate takes precedence if both features are built.
+    if cfg!(feature = "network-apply-test") {
+        return network_apply_test_allowed(interface);
+    }
+    if cfg!(feature = "network-apply") {
+        return network_apply_release_allowed();
+    }
+    false
+}
+
 pub fn execute_network_mutation(
     command: NetworkMutationCommands,
     json: bool,
@@ -171,9 +195,9 @@ pub fn execute_network_mutation(
         NetworkMutationCommands::Route(args) => args.interface.as_str(),
         NetworkMutationCommands::Dns(args) => args.interface.as_str(),
     };
-    if !dry_run && !network_apply_test_allowed(interface) {
+    if !dry_run && !network_apply_allowed(interface) {
         return Err(ServctlError::unsupported(
-            "network apply is refused until M4-N5 disposable-VM evidence passes and separate owner approval is complete",
+            "network apply is refused in this build; the approved release feature and platform scope are required",
         ));
     }
     let backend = NetworkMutationBackend::new();
@@ -1197,6 +1221,15 @@ mod tests {
     use super::*;
     use crate::{Commands, SystemCommands};
     use clap::Parser;
+
+    #[test]
+    fn network_release_scope_requires_debian_13_amd64() {
+        assert!(release_platform_allowed("debian", "13", "amd64"));
+        assert!(release_platform_allowed("debian", "13.8", "amd64"));
+        assert!(!release_platform_allowed("debian", "12", "amd64"));
+        assert!(!release_platform_allowed("debian", "13", "arm64"));
+        assert!(!release_platform_allowed("zorin", "13", "amd64"));
+    }
 
     #[test]
     fn parses_hostname_dry_run_and_confirmation_flags() {
