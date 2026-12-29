@@ -814,10 +814,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
                                 .store
                                 .record_state_evidence(&plan.operation_id, &evidence)
                             {
-                                return (
-                                    OperationOutcome::RecoveryRequired,
-                                    Some(error.record()),
-                                );
+                                return (OperationOutcome::RecoveryRequired, Some(error.record()));
                             }
                         }
                         self.backend.recover_runtime(plan, &evidence, execution)
@@ -1291,7 +1288,9 @@ mod tests {
             _plan: &OperationPlan,
             _context: &dyn ReadContext,
         ) -> Result<RecoveryMaterial, ServctlError> {
-            Err(ServctlError::unsupported("runtime backend has no file material"))
+            Err(ServctlError::unsupported(
+                "runtime backend has no file material",
+            ))
         }
 
         fn apply(
@@ -1324,7 +1323,9 @@ mod tests {
             _plan: &OperationPlan,
             _context: &mut ExecutionContext,
         ) -> Result<RecoveryOutcome, ServctlError> {
-            Err(ServctlError::unsupported("runtime backend uses inverse recovery"))
+            Err(ServctlError::unsupported(
+                "runtime backend uses inverse recovery",
+            ))
         }
 
         fn recovery_mode(&self) -> RecoveryMode {
@@ -1337,9 +1338,9 @@ mod tests {
             _context: &dyn ReadContext,
         ) -> Result<BTreeMap<String, String>, ServctlError> {
             self.calls.push("capture_previous_state".to_string());
-            self.evidence.clone().ok_or_else(|| {
-                ServctlError::execution("fake previous-state capture failure")
-            })
+            self.evidence
+                .clone()
+                .ok_or_else(|| ServctlError::execution("fake previous-state capture failure"))
         }
 
         fn recover_runtime(
@@ -1699,7 +1700,10 @@ mod tests {
         let report = execute_runtime(&mut engine, &plan, &root_principal()).unwrap();
         assert_eq!(report.outcome, OperationOutcome::Succeeded);
         let store = engine.store();
-        assert!(store.intents.is_empty(), "file intent path must not be used");
+        assert!(
+            store.intents.is_empty(),
+            "file intent path must not be used"
+        );
         assert_eq!(store.runtime_intents, vec![plan.operation_id.clone()]);
         let apply_index = store
             .steps
@@ -1715,10 +1719,11 @@ mod tests {
             evidence_index < apply_index,
             "evidence must be durable before the first native mutation"
         );
-        assert!(store.steps.contains(&(
-            StepEvent::StepStarted,
-            "apply".to_string()
-        )));
+        assert!(
+            store
+                .steps
+                .contains(&(StepEvent::StepStarted, "apply".to_string()))
+        );
     }
 
     #[test]
@@ -1788,8 +1793,7 @@ mod tests {
                 original_error: Option<ErrorRecord>,
                 recovery_error: Option<ErrorRecord>,
             ) -> Result<(), ServctlError> {
-                self.0
-                    .finish(plan, outcome, original_error, recovery_error)
+                self.0.finish(plan, outcome, original_error, recovery_error)
             }
             fn release_lock(&mut self) -> Result<(), ServctlError> {
                 self.0.release_lock()

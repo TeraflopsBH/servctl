@@ -100,7 +100,11 @@ pub struct ExecutionContext {
 }
 
 impl ExecutionContext {
-    pub(crate) fn new(
+    /// Construct an execution context. The engine creates this for every
+    /// apply/recovery; it is public so backend implementors can build test
+    /// fixtures. It carries identity data only and grants nothing by itself:
+    /// the engine still authorizes every operation before use.
+    pub fn new(
         principal: crate::Principal,
         plan_digest: String,
         capabilities: BTreeSet<Capability>,

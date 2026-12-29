@@ -868,7 +868,10 @@ impl OperationStore for FileOperationStore {
         let intent: OperationPlan = self
             .read_json_if_exists(&self.intent_path(operation_id))?
             .ok_or_else(|| {
-                ServctlError::new(ErrorCode::StateCorrupt, "evidence requires a durable intent")
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "evidence requires a durable intent",
+                )
             })?;
         intent.verify_digest()?;
         if intent.operation_id != *operation_id {
@@ -878,7 +881,10 @@ impl OperationStore for FileOperationStore {
             ));
         }
         let journal = self.read_journal(operation_id)?.ok_or_else(|| {
-            ServctlError::new(ErrorCode::StateCorrupt, "evidence requires a durable journal")
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "evidence requires a durable journal",
+            )
         })?;
         if journal.phase.is_terminal() {
             return Err(ServctlError::new(
@@ -1161,13 +1167,12 @@ impl OperationStore for FileOperationStore {
                         "recovery manifest operation ID does not match its reference",
                     ));
                 }
-                let new_recovery = RecoveryMaterial::new(
-                    plan.operation_id.clone(),
-                    recovery.resources.clone(),
-                )?;
+                let new_recovery =
+                    RecoveryMaterial::new(plan.operation_id.clone(), recovery.resources.clone())?;
                 let source_dir = self.recovery_dir(&original_id).join("material");
-                let source_metadata = fs::symlink_metadata(&source_dir)
-                    .map_err(|error| state_io("unable to inspect original recovery material", error))?;
+                let source_metadata = fs::symlink_metadata(&source_dir).map_err(|error| {
+                    state_io("unable to inspect original recovery material", error)
+                })?;
                 self.check_directory(&source_dir, &source_metadata)?;
                 // Verify every original recovery source before creating any recovery
                 // operation state, so a refused recovery cannot leave a journal-less

@@ -9,7 +9,7 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -108,12 +108,71 @@ pub struct RecoveryArgs {
 
 type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
 type NetworkEngine = MutationEngine<FileOperationStore, NetworkMutationBackend>;
+type ServicesEngine = MutationEngine<FileOperationStore, SystemdMutationBackend>;
+
+#[derive(Debug, Args)]
+pub struct ServiceMutationArgs {
+    /// systemd service unit name (for example demo.service).
+    unit: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed recoverable plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+/// Plan or apply one M3-03 service mutation (ADR-0013 recover-by-inverse).
+pub fn execute_service_mutation(
+    action: &str,
+    args: ServiceMutationArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = SystemdMutationBackend::new().plan_unit_action(action, &args.unit)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::SystemServicesSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::SystemServicesSet])?;
+    let now = now_unix();
+    let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_services_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MutationFlavor {
     Hostname,
     Accounts,
     Network,
+    Services,
 }
 
 impl MutationFlavor {
@@ -126,6 +185,11 @@ impl MutationFlavor {
             "network.networkd.address.set"
             | "network.networkd.route.set"
             | "network.networkd.dns.set" => Ok(Self::Network),
+            "system.services.start"
+            | "system.services.stop"
+            | "system.services.restart"
+            | "system.services.enable"
+            | "system.services.disable" => Ok(Self::Services),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -137,6 +201,7 @@ impl MutationFlavor {
             Self::Hostname => Capability::SystemHostnameSet,
             Self::Accounts => Capability::SystemAccountsSet,
             Self::Network => Capability::NetworkSet,
+            Self::Services => Capability::SystemServicesSet,
         }
     }
 }
@@ -546,6 +611,7 @@ fn execute_recover(
         MutationFlavor::Hostname => new_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Accounts => new_accounts_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Network => new_network_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::Services => new_services_engine().recovery_plan(&operation_id)?,
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -592,6 +658,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::Network => new_network_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Services => new_services_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -659,6 +733,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::Services => new_services_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
     }?;
     let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
@@ -675,6 +754,13 @@ fn new_network_engine() -> NetworkEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         NetworkMutationBackend::new(),
+    )
+}
+
+fn new_services_engine() -> ServicesEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        SystemdMutationBackend::new(),
     )
 }
 

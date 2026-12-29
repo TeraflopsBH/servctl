@@ -10,6 +10,7 @@ mod packages;
 mod storage;
 mod system;
 mod systemd;
+mod systemd_mutation;
 
 pub use accounts::AccountsBackend;
 pub use accounts_mutation::{
@@ -25,3 +26,8 @@ pub use packages::PackageStatusBackend;
 pub use storage::StorageBackend;
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;
+pub use systemd_mutation::{
+    SERVICE_DISABLE_OPERATION, SERVICE_ENABLE_OPERATION, SERVICE_MUTATION_OPERATIONS,
+    SERVICE_RESTART_OPERATION, SERVICE_START_OPERATION, SERVICE_STOP_OPERATION,
+    SystemdMutationBackend,
+};

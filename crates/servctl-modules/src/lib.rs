@@ -76,22 +76,72 @@ pub struct ServicesModule;
 
 impl ServicesModule {
     pub fn descriptor() -> ModuleDescriptor {
+        fn mutation(
+            id: &'static str,
+            request_schema: &'static str,
+            plan_schema: &'static str,
+            output_schema: &'static str,
+        ) -> OperationDescriptor {
+            OperationDescriptor {
+                id,
+                operation_type: "mutation",
+                request_schema,
+                plan_schema,
+                output_schema,
+                resources: vec!["systemd"],
+                risk: RiskClass::Recoverable,
+                capabilities: vec![Capability::SystemServicesSet],
+            }
+        }
         ModuleDescriptor {
             id: "services",
             name: "Services",
-            description: "Read-only systemd service unit inspection",
+            description: "systemd service unit inspection and recover-by-inverse mutations",
             version: "0.1.0",
-            capabilities: vec![Capability::SystemRead],
-            operations: vec![OperationDescriptor {
-                id: "system.services",
-                operation_type: "read",
-                request_schema: "system.services.request.v1",
-                plan_schema: "system.services.plan.v1",
-                output_schema: "system.services.output.v1",
-                resources: vec!["systemd"],
-                risk: RiskClass::ReadOnly,
-                capabilities: vec![Capability::SystemRead],
-            }],
+            capabilities: vec![Capability::SystemRead, Capability::SystemServicesSet],
+            operations: vec![
+                OperationDescriptor {
+                    id: "system.services",
+                    operation_type: "read",
+                    request_schema: "system.services.request.v1",
+                    plan_schema: "system.services.plan.v1",
+                    output_schema: "system.services.output.v1",
+                    resources: vec!["systemd"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                // M3-03 service mutations (ADR-0013 recover-by-inverse).
+                mutation(
+                    "system.services.start",
+                    "system.services.start.request.v1",
+                    "system.services.start.plan.v1",
+                    "system.services.start.output.v1",
+                ),
+                mutation(
+                    "system.services.stop",
+                    "system.services.stop.request.v1",
+                    "system.services.stop.plan.v1",
+                    "system.services.stop.output.v1",
+                ),
+                mutation(
+                    "system.services.restart",
+                    "system.services.restart.request.v1",
+                    "system.services.restart.plan.v1",
+                    "system.services.restart.output.v1",
+                ),
+                mutation(
+                    "system.services.enable",
+                    "system.services.enable.request.v1",
+                    "system.services.enable.plan.v1",
+                    "system.services.enable.output.v1",
+                ),
+                mutation(
+                    "system.services.disable",
+                    "system.services.disable.request.v1",
+                    "system.services.disable.plan.v1",
+                    "system.services.disable.output.v1",
+                ),
+            ],
         }
     }
 }
@@ -303,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn services_descriptor_is_read_only() {
+    fn services_descriptor_separates_reads_from_recoverable_mutations() {
         let services = ServicesModule::descriptor();
         assert_eq!(services.id, "services");
         assert_eq!(services.operations[0].id, "system.services");
@@ -312,6 +362,16 @@ mod tests {
             services.operations[0].capabilities,
             vec![Capability::SystemRead]
         );
+        let mutations: Vec<_> = services
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "mutation")
+            .collect();
+        assert_eq!(mutations.len(), 5);
+        for operation in mutations {
+            assert_eq!(operation.risk, RiskClass::Recoverable);
+            assert_eq!(operation.capabilities, vec![Capability::SystemServicesSet]);
+        }
     }
 
     #[test]

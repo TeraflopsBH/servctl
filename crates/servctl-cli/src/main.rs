@@ -8,7 +8,7 @@ use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
     NetworkMutationBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
-    SystemdBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -83,6 +83,16 @@ enum ServicesCommands {
     List,
     /// Show one systemd service unit by name.
     Status { name: String },
+    /// Start a service unit with journaled inverse recovery (M3-03).
+    Start(mutation::ServiceMutationArgs),
+    /// Stop a service unit with journaled inverse recovery (M3-03).
+    Stop(mutation::ServiceMutationArgs),
+    /// Restart a service unit with journaled inverse recovery (M3-03).
+    Restart(mutation::ServiceMutationArgs),
+    /// Enable a service unit at boot with journaled inverse recovery (M3-03).
+    Enable(mutation::ServiceMutationArgs),
+    /// Disable a service unit at boot with journaled inverse recovery (M3-03).
+    Disable(mutation::ServiceMutationArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -274,6 +284,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     let mut registry = BackendRegistry::new();
     registry.register(SystemInfoBackend::descriptor())?;
     registry.register(SystemdBackend::descriptor())?;
+    registry.register(SystemdMutationBackend::descriptor())?;
     registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
     registry.register(AccountsBackend::descriptor())?;
@@ -545,6 +556,24 @@ fn execute_services(
     engine: &ReadEngine,
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
+    match command {
+        ServicesCommands::Start(args) => {
+            return mutation::execute_service_mutation("start", args, json, context);
+        }
+        ServicesCommands::Stop(args) => {
+            return mutation::execute_service_mutation("stop", args, json, context);
+        }
+        ServicesCommands::Restart(args) => {
+            return mutation::execute_service_mutation("restart", args, json, context);
+        }
+        ServicesCommands::Enable(args) => {
+            return mutation::execute_service_mutation("enable", args, json, context);
+        }
+        ServicesCommands::Disable(args) => {
+            return mutation::execute_service_mutation("disable", args, json, context);
+        }
+        _ => {}
+    }
     let units = read_services(engine, context)?;
     match command {
         ServicesCommands::List => {
@@ -565,6 +594,7 @@ fn execute_services(
                 print_service(&unit);
             }
         }
+        _ => unreachable!(),
     }
     Ok(())
 }
