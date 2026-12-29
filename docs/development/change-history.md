@@ -170,3 +170,18 @@ history entry reads records through `FileOperationStore` without taking the
 mutation lock. Fourteen TUI tests cover rendering parity, key mapping,
 navigation, input handling, and detail views; the complete `make check` passes.
 The TUI still executes no mutations.
+
+## 2026-12-29 — M3-03 read-only systemd list/status
+
+Added read-only systemd service inspection through the shared read engine: a
+`ServiceUnitStatus` model, `ServicesReader` port, `system.services` read
+operation and output, `SystemdBackend` (bounded `/usr/bin/systemctl
+list-units` with typed parsing), and a `ServicesModule` descriptor. The CLI
+gains `servctl system services list --json` and
+`servctl system services status NAME --json`; status filters the same read
+result and returns `invalid_input` for unknown units. `LocalReadContext` now
+carries the services reader alongside system and package readers; all engine,
+context, mutation, backend, CLI, TUI, and test-harness call sites were updated.
+Parser, bullet, malformed-line, command-failure, and descriptor tests pass, and
+real-host read-only smoke checks returned valid JSON envelopes. Mutation
+operations (start/stop/restart/enable/disable) remain open.

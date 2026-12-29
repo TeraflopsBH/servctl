@@ -19,6 +19,16 @@ pub struct PackageStatus {
     pub other: usize,
 }
 
+/// One systemd service unit from read-only `systemctl` inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServiceUnitStatus {
+    pub name: String,
+    pub load: String,
+    pub active: String,
+    pub sub: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DoctorStatus {

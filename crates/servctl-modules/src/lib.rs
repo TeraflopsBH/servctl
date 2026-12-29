@@ -72,6 +72,30 @@ impl PackagesModule {
     }
 }
 
+pub struct ServicesModule;
+
+impl ServicesModule {
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "services",
+            name: "Services",
+            description: "Read-only systemd service unit inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemRead],
+            operations: vec![OperationDescriptor {
+                id: "system.services",
+                operation_type: "read",
+                request_schema: "system.services.request.v1",
+                plan_schema: "system.services.plan.v1",
+                output_schema: "system.services.output.v1",
+                resources: vec!["systemd"],
+                risk: RiskClass::ReadOnly,
+                capabilities: vec![Capability::SystemRead],
+            }],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +122,18 @@ mod tests {
             vec![Capability::SystemHostnameSet]
         );
         assert!(hostname.operations[0].resources.contains(&"etc/hosts"));
+    }
+
+    #[test]
+    fn services_descriptor_is_read_only() {
+        let services = ServicesModule::descriptor();
+        assert_eq!(services.id, "services");
+        assert_eq!(services.operations[0].id, "system.services");
+        assert_eq!(services.operations[0].risk, RiskClass::ReadOnly);
+        assert_eq!(
+            services.operations[0].capabilities,
+            vec![Capability::SystemRead]
+        );
     }
 
     #[test]

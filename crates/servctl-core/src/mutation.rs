@@ -966,10 +966,19 @@ mod tests {
         }
     }
 
+    struct FakeServices;
+
+    impl crate::ServicesReader for FakeServices {
+        fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
+
     struct TestContext {
         config: Config,
         system: FakeSystem,
         packages: FakePackages,
+        services: FakeServices,
     }
 
     impl TestContext {
@@ -978,6 +987,7 @@ mod tests {
                 config: Config::default(),
                 system: FakeSystem,
                 packages: FakePackages,
+                services: FakeServices,
             }
         }
     }
@@ -993,6 +1003,10 @@ mod tests {
 
         fn package_status(&self) -> &dyn PackageStatusReader {
             &self.packages
+        }
+
+        fn services(&self) -> &dyn crate::ServicesReader {
+            &self.services
         }
 
         fn require(&self, _capability: Capability) -> Result<(), ServctlError> {

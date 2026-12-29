@@ -863,7 +863,7 @@ mod tests {
     use servctl_core::{
         ConfirmationToken, CorrelationId, IdentityAttribution, LocalReadContext, MutationEngine,
         OperationOutcome, OperationReport, OperationStore, PackageStatus, PackageStatusReader,
-        Principal, SystemInfo, SystemInfoReader,
+        Principal, ServicesReader, SystemInfo, SystemInfoReader,
     };
 
     use super::*;
@@ -871,6 +871,13 @@ mod tests {
 
     struct FakeSystem;
     struct FakePackages;
+    struct FakeServices;
+
+    impl ServicesReader for FakeServices {
+        fn read_services(&self) -> Result<Vec<servctl_core::ServiceUnitStatus>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl SystemInfoReader for FakeSystem {
         fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
@@ -1111,7 +1118,13 @@ mod tests {
     ) -> Result<OperationReport, ServctlError> {
         let system = FakeSystem;
         let packages = FakePackages;
-        let context = LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet]);
+        let services = FakeServices;
+        let context = LocalReadContext::new(
+            &system,
+            &packages,
+            &services,
+            [Capability::SystemHostnameSet],
+        );
         let principal = Principal::new(
             uid,
             IdentityAttribution::Attributed("alice".to_string()),

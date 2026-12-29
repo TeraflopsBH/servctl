@@ -32,7 +32,9 @@ pub use error::{
     ServctlError, redact_sensitive_values,
 };
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
-pub use model::{DoctorCheck, DoctorReport, DoctorStatus, PackageStatus, SystemInfo};
+pub use model::{
+    DoctorCheck, DoctorReport, DoctorStatus, PackageStatus, ServiceUnitStatus, SystemInfo,
+};
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
     VerificationStatus,
@@ -44,7 +46,7 @@ pub use plan::{
     PlannedChange, PrivilegeLevel, RecoveryPolicy, StateFingerprint, VerificationPolicy,
     canonical_json, digest_json, is_sha256,
 };
-pub use port::{PackageStatusReader, SystemInfoReader};
+pub use port::{PackageStatusReader, ServicesReader, SystemInfoReader};
 pub use registry::{ModuleDescriptor, ModuleRegistry};
 pub use state::{
     AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,

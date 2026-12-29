@@ -51,6 +51,9 @@ impl ReadEngine {
                 .package_status()
                 .read_package_status()
                 .map(ReadOutput::PackagesStatus),
+            ReadOperation::SystemServices => {
+                context.services().read_services().map(ReadOutput::Services)
+            }
         }
     }
 }
@@ -62,10 +65,20 @@ mod tests {
     use crate::context::LocalReadContext;
     use crate::operation::OperationDescriptor;
     use crate::registry::ModuleDescriptor;
-    use crate::{Capability, PackageStatus, PackageStatusReader, SystemInfo, SystemInfoReader};
+    use crate::{
+        Capability, PackageStatus, PackageStatusReader, ServiceUnitStatus, ServicesReader,
+        SystemInfo, SystemInfoReader,
+    };
 
     struct FakeSystem;
     struct FakePackages;
+    struct FakeServices;
+
+    impl ServicesReader for FakeServices {
+        fn read_services(&self) -> Result<Vec<ServiceUnitStatus>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl SystemInfoReader for FakeSystem {
         fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
@@ -137,7 +150,12 @@ mod tests {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = engine_with_modules(registry);
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
+        let context = LocalReadContext::new(
+            &FakeSystem,
+            &FakePackages,
+            &FakeServices,
+            [Capability::SystemRead],
+        );
         let output = engine.execute(ReadOperation::SystemInfo, &context).unwrap();
         assert!(matches!(output, ReadOutput::SystemInfo(_)));
     }
@@ -145,7 +163,12 @@ mod tests {
     #[test]
     fn rejects_an_unregistered_operation() {
         let engine = ReadEngine::new(ModuleRegistry::new(), BackendRegistry::new());
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
+        let context = LocalReadContext::new(
+            &FakeSystem,
+            &FakePackages,
+            &FakeServices,
+            [Capability::SystemRead],
+        );
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();
@@ -157,7 +180,12 @@ mod tests {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = ReadEngine::new(registry, BackendRegistry::new());
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
+        let context = LocalReadContext::new(
+            &FakeSystem,
+            &FakePackages,
+            &FakeServices,
+            [Capability::SystemRead],
+        );
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();
@@ -169,7 +197,7 @@ mod tests {
         let mut registry = ModuleRegistry::new();
         registry.register(descriptor()).unwrap();
         let engine = engine_with_modules(registry);
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, []);
+        let context = LocalReadContext::new(&FakeSystem, &FakePackages, &FakeServices, []);
         let error = engine
             .execute(ReadOperation::SystemInfo, &context)
             .unwrap_err();

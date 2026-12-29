@@ -1,17 +1,21 @@
 use std::collections::BTreeSet;
 
-use crate::{Capability, Config, PackageStatusReader, ServctlError, SystemInfoReader};
+use crate::{
+    Capability, Config, PackageStatusReader, ServctlError, ServicesReader, SystemInfoReader,
+};
 
 pub trait ReadContext {
     fn config(&self) -> &Config;
     fn system_info(&self) -> &dyn SystemInfoReader;
     fn package_status(&self) -> &dyn PackageStatusReader;
+    fn services(&self) -> &dyn ServicesReader;
     fn require(&self, capability: Capability) -> Result<(), ServctlError>;
 }
 
 pub struct LocalReadContext<'a> {
     system: &'a dyn SystemInfoReader,
     packages: &'a dyn PackageStatusReader,
+    services: &'a dyn ServicesReader,
     capabilities: BTreeSet<Capability>,
     config: Config,
 }
@@ -20,11 +24,13 @@ impl<'a> LocalReadContext<'a> {
     pub fn new(
         system: &'a dyn SystemInfoReader,
         packages: &'a dyn PackageStatusReader,
+        services: &'a dyn ServicesReader,
         capabilities: impl IntoIterator<Item = Capability>,
     ) -> Self {
         Self {
             system,
             packages,
+            services,
             capabilities: capabilities.into_iter().collect(),
             config: Config::default(),
         }
@@ -47,6 +53,10 @@ impl ReadContext for LocalReadContext<'_> {
 
     fn package_status(&self) -> &dyn PackageStatusReader {
         self.packages
+    }
+
+    fn services(&self) -> &dyn ServicesReader {
+        self.services
     }
 
     fn require(&self, capability: Capability) -> Result<(), ServctlError> {
@@ -108,6 +118,13 @@ mod tests {
 
     struct FakeSystem;
     struct FakePackages;
+    struct FakeServices;
+
+    impl ServicesReader for FakeServices {
+        fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl SystemInfoReader for FakeSystem {
         fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
@@ -136,7 +153,12 @@ mod tests {
 
     #[test]
     fn read_context_enforces_capabilities() {
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead]);
+        let context = LocalReadContext::new(
+            &FakeSystem,
+            &FakePackages,
+            &FakeServices,
+            [Capability::SystemRead],
+        );
         assert!(context.require(Capability::SystemRead).is_ok());
         let error = context.require(Capability::PackagesRead).unwrap_err();
         assert_eq!(error.code, crate::ErrorCode::AuthorizationDenied);
@@ -146,8 +168,13 @@ mod tests {
     fn read_context_carries_validated_configuration() {
         let config =
             crate::Config::parse("schema_version = 1\n[core]\nlog_level = \"debug\"\n").unwrap();
-        let context = LocalReadContext::new(&FakeSystem, &FakePackages, [Capability::SystemRead])
-            .with_config(config);
+        let context = LocalReadContext::new(
+            &FakeSystem,
+            &FakePackages,
+            &FakeServices,
+            [Capability::SystemRead],
+        )
+        .with_config(config);
         assert_eq!(context.config().core.log_level, crate::LogLevel::Debug);
     }
 }

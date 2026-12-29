@@ -5,13 +5,13 @@ use std::process;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
-use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend};
+use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend};
 use servctl_core::{
     BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck, DoctorReport, DoctorStatus,
     Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry, PackageStatus, ReadContext,
     ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
-use servctl_modules::{HostnameModule, PackagesModule, SystemModule};
+use servctl_modules::{HostnameModule, PackagesModule, ServicesModule, SystemModule};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -54,6 +54,17 @@ enum SystemCommands {
     /// Inspect or mutate the system hostname.
     #[command(subcommand)]
     Hostname(mutation::HostnameCommands),
+    /// Read-only systemd service inspection.
+    #[command(subcommand)]
+    Services(ServicesCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum ServicesCommands {
+    /// List systemd service units without changing them.
+    List,
+    /// Show one systemd service unit by name.
+    Status { name: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -102,9 +113,11 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
     let engine = ReadEngine::new(built_in_registry()?, built_in_backend_registry()?);
     let system_backend = SystemInfoBackend::new();
     let package_backend = PackageStatusBackend::new();
+    let services_backend = SystemdBackend::new();
     let context = LocalReadContext::new(
         &system_backend,
         &package_backend,
+        &services_backend,
         [Capability::SystemRead, Capability::PackagesRead],
     )
     .with_config(config);
@@ -121,6 +134,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::System(SystemCommands::Hostname(command))) => {
             mutation::execute_hostname(command, cli.json, &context)?;
+        }
+        Some(Commands::System(SystemCommands::Services(command))) => {
+            execute_services(command, cli.json, &engine, &context)?;
         }
         Some(Commands::Packages(PackagesCommands::Status)) => {
             let status = read_package_status(&engine, &context)?;
@@ -154,6 +170,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
 fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     let mut registry = ModuleRegistry::new();
     registry.register(SystemModule::descriptor())?;
+    registry.register(ServicesModule::descriptor())?;
     registry.register(HostnameModule::descriptor())?;
     registry.register(PackagesModule::descriptor())?;
     Ok(registry)
@@ -162,6 +179,7 @@ fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
 fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     let mut registry = BackendRegistry::new();
     registry.register(SystemInfoBackend::descriptor())?;
+    registry.register(SystemdBackend::descriptor())?;
     registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
     Ok(registry)
@@ -189,6 +207,61 @@ fn read_package_status(
             "read engine returned the wrong package-status output type",
         )),
     }
+}
+
+fn read_services(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<Vec<servctl_core::ServiceUnitStatus>, ServctlError> {
+    match engine.execute(ReadOperation::SystemServices, context)? {
+        ReadOutput::Services(units) => Ok(units),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong services output type",
+        )),
+    }
+}
+
+fn execute_services(
+    command: ServicesCommands,
+    json: bool,
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let units = read_services(engine, context)?;
+    match command {
+        ServicesCommands::List => {
+            if json {
+                print_json(&Envelope::ok(units))?;
+            } else {
+                print_services(&units);
+            }
+        }
+        ServicesCommands::Status { name } => {
+            let unit = units
+                .into_iter()
+                .find(|unit| unit.name == name)
+                .ok_or_else(|| ServctlError::invalid_input(format!("service not found: {name}")))?;
+            if json {
+                print_json(&Envelope::ok(unit))?;
+            } else {
+                print_service(&unit);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_services(units: &[servctl_core::ServiceUnitStatus]) {
+    for unit in units {
+        print_service(unit);
+    }
+}
+
+fn print_service(unit: &servctl_core::ServiceUnitStatus) {
+    println!(
+        "{}\t{}\t{}\t{}\t{}",
+        unit.name, unit.load, unit.active, unit.sub, unit.description
+    );
 }
 
 fn doctor(engine: &ReadEngine, context: &dyn ReadContext) -> DoctorReport {

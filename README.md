@@ -35,8 +35,13 @@ Read-only commands are available through:
 ```sh
 servctl system info --json
 servctl packages status --json
+servctl system services list --json
+servctl system services status ssh.service --json
 servctl doctor --json
 ```
+
+The `system services` commands are read-only systemd inspection through the
+shared read engine; they never start, stop, or enable units.
 
 ## Configuration
 

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend};
+use servctl_backends::{HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend};
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
@@ -113,9 +113,14 @@ fn execute_set(
 
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
-    let mutation_context =
-        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
-            .with_config(context.config().clone());
+    let services = SystemdBackend::new();
+    let mutation_context = LocalReadContext::new(
+        &system,
+        &packages,
+        &services,
+        [Capability::SystemHostnameSet],
+    )
+    .with_config(context.config().clone());
     let principal = current_principal()?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
@@ -145,9 +150,14 @@ fn execute_recover(
 
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
-    let mutation_context =
-        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
-            .with_config(context.config().clone());
+    let services = SystemdBackend::new();
+    let mutation_context = LocalReadContext::new(
+        &system,
+        &packages,
+        &services,
+        [Capability::SystemHostnameSet],
+    )
+    .with_config(context.config().clone());
     let principal = current_principal()?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
@@ -172,9 +182,14 @@ fn execute_reconcile(
     let _principal = require_root_principal()?;
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
-    let mutation_context =
-        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
-            .with_config(context.config().clone());
+    let services = SystemdBackend::new();
+    let mutation_context = LocalReadContext::new(
+        &system,
+        &packages,
+        &services,
+        [Capability::SystemHostnameSet],
+    )
+    .with_config(context.config().clone());
     let correlation_id = CorrelationId::new();
     let mut engine = new_engine();
     let report = engine.reconcile_with_correlation(
