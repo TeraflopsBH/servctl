@@ -2,6 +2,18 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI apply validated in the disposable VM at `f995ec5`
+
+Drove `servctl-tui` through a guest-side pty in the disposable Debian 13.8
+QEMU VM: selected `system services start`, entered the disposable unit name,
+reviewed the rendered plan, and applied with Enter. The run
+`e6b61e67-fed1-48a9-9372-868bb71be26d` passed with the operation journal
+recording `system.services.start` succeeded and the native unit active. The
+first attempt (`2476d61d`) is preserved as a failed run: its raw screen-text
+assertions could not handle ratatui's cursor-addressed cells, so verification
+now uses the durable operation journal and native state instead of screen
+scraping. No TUI apply was executed on the development host.
+
 ## 2026-12-29 — Reproducible package and lifecycle evidence refresh at `ffc5d90`
 
 Re-ran the documented two-build reproducibility procedure at
