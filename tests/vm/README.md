@@ -1,8 +1,10 @@
 # Disposable VM test foundation
 
-This directory contains a provider-neutral manifest validator and a fail-closed VM
-run harness with fake-adapter safety tests. It does **not** start a VM, execute a
-test command, select a hypervisor, or select a CI provider.
+This directory contains a provider-neutral manifest validator, a fail-closed VM
+run harness with fake-adapter safety tests, and an explicitly configured QEMU/KVM
+adapter. Tests do **not** start a VM, execute a test command, select a hypervisor,
+or select a CI provider. The default runner still refuses execution without a
+trusted adapter.
 
 ## Commands
 
@@ -65,8 +67,43 @@ refused during preflight, before target verification or adapter execution, and i
 never overwritten. Recorded target metadata is restricted to known identity and
 safety fields.
 
-The command-line entry point intentionally has no adapter configuration and
-refuses execution with status 2. The tests use only picklable fake adapters; no
-real hypervisor, VM, snapshot, network, or host mutation is configured. A
-provider-specific adapter, snapshot orchestration, independent control channel,
-and real disposable Debian VM acceptance tests remain later work under ADR-0009.
+The default `vm_runner.py` command-line entry point intentionally has no adapter
+configuration and refuses execution with status 2. Its tests use only picklable
+fake adapters; no real hypervisor, VM, snapshot, network, or host mutation is
+configured by those tests.
+
+## Trusted QEMU/KVM adapter
+
+`qemu_adapter.py` implements the same `VmAdapter` protocol for an explicitly
+trusted QEMU/KVM target. Invoke it only with a caller-supplied configuration and
+manifest:
+
+```sh
+python3 tests/vm/qemu_runner.py MANIFEST.json --config QEMU_CONFIG.json
+```
+
+The configuration is a JSON object containing absolute paths to a golden QCOW2
+overlay, read-only NoCloud seed, SSH private key, known-hosts file, and trusted
+guest test script; a writable work directory; SSH port and expected OpenSSH
+SHA256 host-key fingerprint; and matching `vm_name`, `vm_uuid`, `snapshot_id`, and
+`source_revision` fields. It may optionally set `qemu_binary` and `shutdown`
+(`acpi` or `quit`). It contains no private-key material, passwords, tokens, or
+production endpoints. The test script is trusted caller input, never a command
+selected by the manifest, and must exit 0 only when all its assertions pass.
+
+The adapter refuses relative/unsafe paths, insecure key permissions, missing
+clean snapshots, identity mismatches, and host-key mismatches. It creates a new
+per-run overlay, uses only virtual IDE disks and a read-only CD-ROM seed, fixes
+KVM/virtio networking with `restrict=on` and a loopback-only SSH forward, and
+uses an external timeout. Before executing the script it repeats cloud-init,
+hostname, DMI UUID, Debian release, architecture, KVM, and cloud-init checks in
+the guest. QEMU and guest output are bounded in evidence; private keys and disk
+images are not evidence. Cleanup requests ACPI poweroff (or explicit `quit` for a
+power-interruption test) and treats forced termination or unexpected exit as a
+failure, not clean success.
+
+`verify_target` validates the provisioned assets and identity metadata;
+`run_test` repeats the actual guest identity check immediately before execution.
+This adapter is development evidence for the named configuration, not selection
+of a CI provider, generic snapshot orchestration for every hypervisor, or release
+acceptance. Those broader gates remain under ADR-0009.
