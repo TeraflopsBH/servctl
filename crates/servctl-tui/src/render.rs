@@ -5,8 +5,8 @@
 //! instead of a parallel data model.
 
 use servctl_core::{
-    ConfirmationPolicy, ErrorRecord, OperationPlan, OperationRecord, PrivilegeLevel,
-    RecoveryPolicy, ServctlError, VerificationPolicy, redact_sensitive_values,
+    ConfirmationPolicy, ErrorRecord, OperationPlan, OperationRecord, OperationReport,
+    PrivilegeLevel, RecoveryPolicy, ServctlError, VerificationPolicy, redact_sensitive_values,
 };
 
 fn short_digest(digest: &str) -> String {
@@ -146,13 +146,20 @@ pub fn record_lines(record: &OperationRecord) -> Vec<String> {
     lines
 }
 
-/// Render the detail view for a plan-building result, preserving the exact
-/// success/error split of the CLI planning path.
-pub fn plan_detail(result: Result<OperationPlan, ServctlError>) -> Vec<String> {
-    match result {
-        Ok(plan) => plan_lines(&plan),
-        Err(error) => error_lines(&error),
+/// Render a mutation execution report with the same operation ID, outcome,
+/// and independent original/recovery errors as the CLI report.
+pub fn report_lines(report: &OperationReport) -> Vec<String> {
+    let mut lines = vec![
+        format!("operation: {}", report.operation_id.as_str()),
+        format!("outcome: {}", report.outcome.as_str()),
+    ];
+    if let Some(error) = &report.original_error {
+        error_record_lines("original_error", error, &mut lines);
     }
+    if let Some(error) = &report.recovery_error {
+        error_record_lines("recovery_error", error, &mut lines);
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -307,14 +314,30 @@ mod tests {
     }
 
     #[test]
-    fn plan_detail_preserves_success_error_split() {
-        let ok = plan_detail(Ok(sample_plan()));
-        assert!(ok.iter().any(|line| line.starts_with("operation:")));
-        let err = plan_detail(Err(ServctlError::new(
-            ErrorCode::InvalidInput,
-            "bad hostname",
-        )));
-        assert!(err.iter().any(|line| line.contains("invalid_input")));
-        assert!(err.iter().any(|line| line.contains("bad hostname")));
+    fn report_lines_render_outcome_and_independent_errors() {
+        let report = OperationReport {
+            operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+            outcome: servctl_core::OperationOutcome::RolledBack,
+            original_error: Some(ErrorRecord {
+                code: ErrorCode::ExecutionFailed,
+                message: "native apply failed".to_string(),
+                retryable: true,
+                recovery_required: false,
+            }),
+            recovery_error: None,
+        };
+        let text = report_lines(&report).join("\n");
+        assert!(
+            text.contains("outcome: rolled_back"),
+            "missing outcome: {text}"
+        );
+        assert!(
+            text.contains("original_error: execution_failed"),
+            "missing error: {text}"
+        );
+        assert!(
+            !text.contains("recovery_error"),
+            "unexpected recovery error: {text}"
+        );
     }
 }

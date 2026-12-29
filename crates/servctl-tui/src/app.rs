@@ -1,8 +1,14 @@
 //! Interactive TUI application state and rendering for servctl-tui (M3-01/02).
 //!
 //! The TUI is a composition layer over the schema-1 core types: it renders the
-//! same typed plans, errors, phases, and outcomes as the CLI and never executes
-//! mutations itself.
+//! same typed plans, errors, phases, and outcomes as the CLI. Hostname and
+//! service mutations can be planned, confirmed, and applied through the same
+//! mutation engines and digest-bound confirmation tokens as the CLI; every
+//! apply still requires root/sudo and an explicit Enter confirmation on the
+//! rendered plan.
+
+use std::ffi::CStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -13,17 +19,19 @@ use ratatui::{
 };
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
-    Capability, FileOperationStore, FileStatePaths, LocalReadContext, OperationStore, ReadBackends,
-    ReadEngine, ReadOperation, ReadOutput, ServctlError,
+    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
+    FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext, OperationPlan,
+    OperationReport, OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation,
+    ReadOutput, RiskClass, ServctlError,
 };
 use servctl_modules::{
     AccountsModule, NetworkModule, PackagesModule, ServicesModule, StorageModule, SystemModule,
 };
 
-use crate::render::{error_lines, plan_detail, record_lines};
+use crate::render::{error_lines, plan_lines, record_lines, report_lines};
 
 /// One operation entry shown in the TUI list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +40,8 @@ pub struct OperationItem {
     pub summary: &'static str,
 }
 
-/// Operations mirrored from the CLI contract. Mutation entries only preview
-/// plans or read state; the TUI never executes mutations itself.
+/// Operations mirrored from the CLI contract. Mutation entries plan, show the
+/// typed plan for confirmation, and apply through the same engines as the CLI.
 pub const OPERATIONS: &[OperationItem] = &[
     OperationItem {
         id: "system info",
@@ -49,7 +57,7 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "system hostname set",
-        summary: "typed plan preview with confirmation (no mutation)",
+        summary: "typed plan, confirmation, and apply (root required)",
     },
     OperationItem {
         id: "operations history",
@@ -86,6 +94,26 @@ pub const OPERATIONS: &[OperationItem] = &[
     OperationItem {
         id: "storage swaps",
         summary: "read-only swap area inspection",
+    },
+    OperationItem {
+        id: "system services start",
+        summary: "apply with ADR-0013 inverse recovery (root required)",
+    },
+    OperationItem {
+        id: "system services stop",
+        summary: "apply with ADR-0013 inverse recovery (root required)",
+    },
+    OperationItem {
+        id: "system services restart",
+        summary: "apply with ADR-0013 inverse recovery (root required)",
+    },
+    OperationItem {
+        id: "system services enable",
+        summary: "apply with ADR-0013 inverse recovery (root required)",
+    },
+    OperationItem {
+        id: "system services disable",
+        summary: "apply with ADR-0013 inverse recovery (root required)",
     },
 ];
 
@@ -160,6 +188,51 @@ pub enum View {
     List,
     Detail,
     Input,
+    /// Rendered plan awaiting an explicit Enter confirmation to apply.
+    Plan,
+}
+
+/// The mutation a TUI input field collects a value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationKind {
+    HostnameSet,
+    ServiceAction(&'static str),
+}
+
+impl MutationKind {
+    fn title(self) -> String {
+        match self {
+            Self::HostnameSet => "system hostname set".to_string(),
+            Self::ServiceAction(action) => format!("system services {action}"),
+        }
+    }
+
+    fn capability(self) -> Capability {
+        match self {
+            Self::HostnameSet => Capability::SystemHostnameSet,
+            Self::ServiceAction(_) => Capability::SystemServicesSet,
+        }
+    }
+
+    /// List index that opens the input for this mutation kind.
+    fn from_index(index: usize) -> Option<Self> {
+        match index {
+            3 => Some(Self::HostnameSet),
+            13 => Some(Self::ServiceAction("start")),
+            14 => Some(Self::ServiceAction("stop")),
+            15 => Some(Self::ServiceAction("restart")),
+            16 => Some(Self::ServiceAction("enable")),
+            17 => Some(Self::ServiceAction("disable")),
+            _ => None,
+        }
+    }
+}
+
+/// A rendered plan waiting for the user's explicit apply confirmation.
+#[derive(Debug, Clone)]
+pub struct PendingMutation {
+    pub kind: MutationKind,
+    pub plan: OperationPlan,
 }
 
 /// Normalized key actions for the list view.
@@ -197,6 +270,8 @@ pub struct App {
     pub detail_title: String,
     pub detail_lines: Vec<String>,
     pub input: String,
+    pub input_kind: Option<MutationKind>,
+    pub pending: Option<PendingMutation>,
 }
 
 impl App {
@@ -210,6 +285,8 @@ impl App {
             detail_title: String::new(),
             detail_lines: Vec::new(),
             input: String::new(),
+            input_kind: None,
+            pending: None,
         }
     }
 
@@ -245,6 +322,7 @@ impl App {
             View::Input => match key.code {
                 KeyCode::Esc => {
                     self.input.clear();
+                    self.input_kind = None;
                     self.view = View::List;
                 }
                 KeyCode::Enter => self.submit_plan(),
@@ -256,16 +334,30 @@ impl App {
                 }
                 _ => {}
             },
+            View::Plan => match key.code {
+                KeyCode::Esc => {
+                    self.pending = None;
+                    self.view = View::List;
+                }
+                KeyCode::Enter => self.apply_mutation(),
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true;
+                }
+                _ => {}
+            },
         }
         self.quit
     }
 
     fn select(&mut self) {
+        if let Some(kind) = MutationKind::from_index(self.selected) {
+            self.input.clear();
+            self.input_kind = Some(kind);
+            self.view = View::Input;
+            return;
+        }
         match self.selected {
-            3 => {
-                self.input.clear();
-                self.view = View::Input;
-            }
             4 => self.show_history(),
             index => {
                 if let Some(operation) = read_operation_for_index(index) {
@@ -306,20 +398,132 @@ impl App {
         self.view = View::Detail;
     }
 
-    /// Build and render a typed hostname plan through the same backend the
-    /// CLI uses; planning errors render exactly like CLI error envelopes.
+    /// Build a typed plan for the pending mutation through the same backend
+    /// the CLI uses and render it for explicit confirmation. Planning errors
+    /// render exactly like CLI error envelopes and never reach execution.
     fn submit_plan(&mut self) {
-        let desired = std::mem::take(&mut self.input);
-        self.detail_title = format!("plan preview: system hostname set {desired}");
-        let backend = HostnameBackend::new();
-        self.detail_lines = plan_detail(backend.plan_set(&desired));
+        let value = std::mem::take(&mut self.input);
+        let Some(kind) = self.input_kind.take() else {
+            self.view = View::List;
+            return;
+        };
+        let result = match kind {
+            MutationKind::HostnameSet => HostnameBackend::new().plan_set(&value),
+            MutationKind::ServiceAction(action) => {
+                SystemdMutationBackend::new().plan_unit_action(action, &value)
+            }
+        };
+        match result {
+            Ok(plan) => {
+                self.detail_title = format!(
+                    "confirm: {} — Enter applies, Esc cancels",
+                    plan.operation_type
+                );
+                self.detail_lines = plan_lines(&plan);
+                self.pending = Some(PendingMutation { kind, plan });
+                self.view = View::Plan;
+            }
+            Err(error) => {
+                self.detail_title = format!("plan preview: {}", kind.title());
+                self.detail_lines = error_lines(&error);
+                self.view = View::Detail;
+            }
+        }
+    }
+
+    /// Apply the confirmed plan through the same mutation engine, principal
+    /// capabilities, and digest-bound confirmation token as the CLI. The
+    /// Enter keypress on the rendered plan is the interactive confirmation;
+    /// non-standard or destructive plans are refused exactly like the CLI.
+    fn apply_mutation(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            self.view = View::List;
+            return;
+        };
+        let plan = pending.plan;
+        self.detail_title = format!("result: {}", plan.operation_type);
+        if plan.confirmation != ConfirmationPolicy::Standard
+            || !matches!(plan.risk, RiskClass::Reversible | RiskClass::Recoverable)
+        {
+            self.detail_lines = error_lines(&ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "this plan requires a separate destructive confirmation policy",
+            ));
+            self.view = View::Detail;
+            return;
+        }
+        let result = self.execute_pending(&pending.kind, &plan);
+        self.detail_lines = match result {
+            Ok(report) => report_lines(&report),
+            Err(error) => error_lines(&error),
+        };
         self.view = View::Detail;
+    }
+
+    fn execute_pending(
+        &self,
+        kind: &MutationKind,
+        plan: &OperationPlan,
+    ) -> Result<OperationReport, ServctlError> {
+        let capability = kind.capability();
+        let principal = current_principal([capability])?;
+        let requester = principal.requester()?;
+        let now = now_unix();
+        let mut token = ConfirmationToken::issue(plan, requester, now, 300)?;
+        let system = SystemInfoBackend::new();
+        let packages = PackageStatusBackend::new();
+        let services = SystemdBackend::new();
+        let accounts = AccountsBackend::new();
+        let network = NetworkBackend::new();
+        let storage = StorageBackend::new();
+        let context = LocalReadContext::new(
+            ReadBackends {
+                system: &system,
+                packages: &packages,
+                services: &services,
+                accounts: &accounts,
+                network: &network,
+                storage: &storage,
+            },
+            [capability],
+        );
+        let correlation_id = CorrelationId::new();
+        match kind {
+            MutationKind::HostnameSet => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    HostnameBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::ServiceAction(_) => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    SystemdMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+        }
     }
 
     pub fn render(&self, frame: &mut Frame, list_state: &mut ListState) {
         match self.view {
             View::List => self.render_list(frame, list_state),
-            View::Detail => {
+            View::Detail | View::Plan => {
                 let area = Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
                     .split(frame.area());
                 let detail = Paragraph::new(self.detail_lines.join("\n")).block(
@@ -328,20 +532,33 @@ impl App {
                         .title(self.detail_title.clone()),
                 );
                 frame.render_widget(detail, area[0]);
-                let footer = Paragraph::new("Esc back · q quit")
+                let footer_text = if self.view == View::Plan {
+                    "Enter apply · Esc cancel"
+                } else {
+                    "Esc back · q quit"
+                };
+                let footer = Paragraph::new(footer_text)
                     .block(Block::default().borders(Borders::ALL).title("help"));
                 frame.render_widget(footer, area[1]);
             }
             View::Input => {
                 let area = Layout::vertical([Constraint::Length(3), Constraint::Length(3)])
                     .split(frame.area());
-                let input = Paragraph::new(format!("hostname: {}_", self.input)).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title("system hostname set — plan preview (no mutation)"),
-                );
+                let (label, title) = match self.input_kind {
+                    Some(MutationKind::HostnameSet) => (
+                        "hostname",
+                        "system hostname set — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::ServiceAction(action)) => (
+                        "unit",
+                        format!("system services {action} — Enter for plan · Esc cancel"),
+                    ),
+                    None => ("value", "input".to_string()),
+                };
+                let input = Paragraph::new(format!("{label}: {}_", self.input))
+                    .block(Block::default().borders(Borders::ALL).title(title));
                 frame.render_widget(input, area[0]);
-                let footer = Paragraph::new("Enter preview · Esc cancel")
+                let footer = Paragraph::new("Enter plan · Esc cancel")
                     .block(Block::default().borders(Borders::ALL).title("help"));
                 frame.render_widget(footer, area[1]);
             }
@@ -386,6 +603,36 @@ impl App {
             Paragraph::new(footer_text).block(Block::default().borders(Borders::ALL).title("help"));
         frame.render_widget(footer, area[2]);
     }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// Build the TUI principal with per-command capabilities, mirroring the CLI.
+/// The mutation engine still enforces the plan's required capability set and
+/// root/sudo privilege level.
+fn current_principal(
+    capabilities: impl IntoIterator<Item = Capability>,
+) -> Result<Principal, ServctlError> {
+    let real_uid = unsafe { libc::getuid() };
+    let effective_uid = unsafe { libc::geteuid() };
+    let invoking = unsafe {
+        let entry = libc::getpwuid(real_uid);
+        if entry.is_null() || (*entry).pw_name.is_null() {
+            IdentityAttribution::Unknown
+        } else {
+            IdentityAttribution::Attributed(
+                CStr::from_ptr((*entry).pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    };
+    Ok(Principal::new(effective_uid, invoking, capabilities))
 }
 
 #[cfg(test)]
@@ -481,7 +728,7 @@ mod tests {
         ] {
             assert_eq!(read_operation_for_index(index), Some(expected));
         }
-        for index in [2, 3, 4, OPERATIONS.len()] {
+        for index in [2, 3, 4, 13, 14, 15, 16, 17, OPERATIONS.len()] {
             assert_eq!(read_operation_for_index(index), None);
         }
     }
@@ -538,17 +785,114 @@ mod tests {
             app.handle_key_event(key(KeyCode::Char(c)));
         }
         app.handle_key_event(key(KeyCode::Enter));
-        // Whether planning succeeds or returns the host's state error, the
-        // detail view must render typed content and return to the list.
-        assert_eq!(app.view, View::Detail);
-        assert!(!app.detail_lines.is_empty());
-        let text = render_to_string(&app);
-        assert!(
-            text.contains("plan preview"),
-            "missing detail title: {text}"
-        );
+        // Planning is read-only: a valid plan reaches the confirmation view
+        // with a pending plan; a host state error renders as a typed detail.
+        // Either way Escape returns to the list without applying anything.
+        match app.view {
+            View::Plan => {
+                assert!(app.pending.is_some());
+                assert!(
+                    app.detail_title.contains("confirm"),
+                    "missing confirm title: {}",
+                    app.detail_title
+                );
+                let text = render_to_string(&app);
+                assert!(text.contains("confirm"), "missing detail title: {text}");
+            }
+            View::Detail => {
+                assert!(app.pending.is_none());
+                assert!(!app.detail_lines.is_empty());
+            }
+            other => panic!("unexpected view after planning: {other:?}"),
+        }
         app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.view, View::List);
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn mutation_kind_mapping_covers_hostname_and_service_entries() {
+        assert_eq!(MutationKind::from_index(3), Some(MutationKind::HostnameSet));
+        for (index, action) in [
+            (13, "start"),
+            (14, "stop"),
+            (15, "restart"),
+            (16, "enable"),
+            (17, "disable"),
+        ] {
+            assert_eq!(
+                MutationKind::from_index(index),
+                Some(MutationKind::ServiceAction(action))
+            );
+        }
+        for index in [0, 2, 4, 12, 18] {
+            assert_eq!(MutationKind::from_index(index), None);
+        }
+    }
+
+    #[test]
+    fn service_mutation_entry_opens_input_and_escape_cancels() {
+        let mut app = App::new("0.1.0");
+        app.selected = 13;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Input);
+        assert_eq!(app.input_kind, Some(MutationKind::ServiceAction("start")));
+        for c in "demo.service".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.input, "demo.service");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.input.is_empty());
+        assert!(app.input_kind.is_none());
+    }
+
+    #[test]
+    fn plan_confirmation_view_cancels_without_applying() {
+        let plan = servctl_core::OperationPlan {
+            schema_version: 1,
+            operation_id: servctl_core::OperationId::parse("123e4567-e89b-12d3-a456-426614174000")
+                .unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            parameters: Default::default(),
+            recovery_of: None,
+            changes: vec![servctl_core::PlannedChange {
+                resource_key: "etc/hostname".to_string(),
+                action: "set".to_string(),
+                before_digest: "b".repeat(64),
+                after_digest: "c".repeat(64),
+                summary: "set hostname".to_string(),
+            }],
+            resource_keys: vec!["etc/hostname".to_string()],
+            preconditions: vec![servctl_core::StateFingerprint {
+                resource_key: "etc/hostname".to_string(),
+                digest: "b".repeat(64),
+            }],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: servctl_core::PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Reversible,
+            verification: servctl_core::VerificationPolicy::NativeReadback,
+            recovery: servctl_core::RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Standard,
+            summary: "set hostname".to_string(),
+            plan_digest: String::new(),
+        }
+        .bind()
+        .unwrap();
+        let mut app = App::new("0.1.0");
+        app.pending = Some(PendingMutation {
+            kind: MutationKind::HostnameSet,
+            plan,
+        });
+        app.view = View::Plan;
+        app.detail_title = "confirm: system hostname set".to_string();
+        app.detail_lines = vec!["operation: system.hostname.set".to_string()];
+        let text = render_to_string(&app);
+        assert!(text.contains("Enter apply"), "missing apply footer: {text}");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.pending.is_none());
     }
 
     #[test]

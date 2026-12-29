@@ -16,3 +16,4 @@ servctl-modules = { path = "../servctl-modules" }
 serde_json.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
+libc.workspace = true
