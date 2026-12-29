@@ -121,8 +121,19 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         operation_id: &OperationId,
         read_context: &dyn ReadContext,
     ) -> Result<OperationReport, ServctlError> {
+        self.reconcile_with_correlation(operation_id, read_context, CorrelationId::new())
+    }
+
+    /// Reconcile an unresolved operation with a caller-supplied correlation ID.
+    /// Native writes are never replayed; the durable intent is only read back.
+    pub fn reconcile_with_correlation(
+        &mut self,
+        operation_id: &OperationId,
+        read_context: &dyn ReadContext,
+        correlation_id: CorrelationId,
+    ) -> Result<OperationReport, ServctlError> {
         self.store.acquire_lock()?;
-        let result = self.reconcile_locked(operation_id, read_context);
+        let result = self.reconcile_locked(operation_id, read_context, correlation_id);
         let release = self.store.release_lock();
         match (result, release) {
             (Err(error), _) => Err(error),
@@ -324,6 +335,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         &mut self,
         operation_id: &OperationId,
         read_context: &dyn ReadContext,
+        correlation_id: CorrelationId,
     ) -> Result<OperationReport, ServctlError> {
         let record = self.store.get(operation_id)?.ok_or_else(|| {
             ServctlError::new(
@@ -362,7 +374,6 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             original_error: record.original_error.clone(),
             recovery_error: recovery_error.or_else(|| record.recovery_error.clone()),
         };
-        let correlation_id = CorrelationId::new();
         let finish_result = self.store.finish(
             &plan,
             report.outcome,
@@ -1724,6 +1735,30 @@ mod tests {
         assert_eq!(
             engine.store().existing.as_ref().unwrap().phase,
             OperationState::Succeeded
+        );
+    }
+
+    #[test]
+    fn reconcile_with_correlation_uses_supplied_id() {
+        let plan = plan();
+        let store = unresolved_store(
+            &plan,
+            OperationState::Verifying,
+            Some(ServctlError::execution("interrupted").record()),
+        );
+        let mut engine = MutationEngine::new(store, backend());
+        let correlation_id = CorrelationId::new();
+        let report = engine
+            .reconcile_with_correlation(
+                &plan.operation_id,
+                &TestContext::new(),
+                correlation_id.clone(),
+            )
+            .unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        assert_eq!(
+            engine.store().audits.last().unwrap().correlation_id,
+            correlation_id
         );
     }
 

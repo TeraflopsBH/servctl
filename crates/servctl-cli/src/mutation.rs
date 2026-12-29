@@ -39,6 +39,8 @@ pub enum OperationsCommands {
     Show(OperationArgs),
     /// Recover an unresolved operation through a new linked operation.
     Recover(RecoveryArgs),
+    /// Reconcile an unresolved operation without replaying native writes.
+    Reconcile(OperationArgs),
 }
 
 #[derive(Debug, Args)]
@@ -95,6 +97,7 @@ pub fn execute_operations(
             Ok(())
         }
         OperationsCommands::Recover(args) => execute_recover(args, json, context),
+        OperationsCommands::Reconcile(args) => execute_reconcile(args, json, context),
     }
 }
 
@@ -160,6 +163,29 @@ fn execute_recover(
     emit_recovery_report(report, &plan, correlation_id, json)
 }
 
+fn execute_reconcile(
+    args: OperationArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let operation_id = parse_operation_id(&args.operation_id)?;
+    let _principal = require_root_principal()?;
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let mutation_context =
+        LocalReadContext::new(&system, &packages, [Capability::SystemHostnameSet])
+            .with_config(context.config().clone());
+    let correlation_id = CorrelationId::new();
+    let mut engine = new_engine();
+    let report = engine.reconcile_with_correlation(
+        &operation_id,
+        &mutation_context,
+        correlation_id.clone(),
+    )?;
+    let details = engine.show_operation(&operation_id)?;
+    emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
+}
+
 fn new_engine() -> Engine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
@@ -200,6 +226,17 @@ fn current_principal() -> Result<Principal, ServctlError> {
         invoking,
         [Capability::SystemHostnameSet],
     ))
+}
+
+fn require_root_principal() -> Result<Principal, ServctlError> {
+    let principal = current_principal()?;
+    if !principal.is_root() {
+        return Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "operation reconciliation requires root or sudo",
+        ));
+    }
+    Ok(principal)
 }
 
 fn confirmation_token(
@@ -303,6 +340,14 @@ fn recovery_exit_code(report: &OperationReport) -> i32 {
     }
 }
 
+fn reconcile_exit_code(report: &OperationReport) -> i32 {
+    if report.outcome == OperationOutcome::RolledBack {
+        0
+    } else {
+        report_exit_code(report)
+    }
+}
+
 fn report_error(report: &OperationReport) -> ServctlError {
     if let Some(error) = report
         .recovery_error
@@ -389,6 +434,42 @@ fn emit_recovery_report(
         }
     } else {
         println!("Recovery of: {}", recovery_of.as_str());
+        print_report(&report);
+    }
+    if exit_code != 0 {
+        process::exit(exit_code);
+    }
+    Ok(())
+}
+
+fn emit_reconcile_report(
+    report: OperationReport,
+    plan: Option<&OperationPlan>,
+    correlation_id: CorrelationId,
+    json: bool,
+) -> Result<(), ServctlError> {
+    let exit_code = reconcile_exit_code(&report);
+    if json {
+        let context = EnvelopeContext {
+            operation_id: Some(report.operation_id.clone()),
+            correlation_id: Some(correlation_id),
+            plan_digest: plan.map(|plan| plan.plan_digest.clone()),
+            outcome: Some(report.outcome),
+            recovery_of: plan.and_then(|plan| plan.recovery_of.clone()),
+        };
+        if matches!(
+            report.outcome,
+            OperationOutcome::Succeeded | OperationOutcome::NoChange | OperationOutcome::RolledBack
+        ) {
+            write_json(&Envelope::ok_with_context(report.clone(), context))?;
+        } else {
+            write_json(&Envelope::<OperationReport>::err_with_context(
+                report_error(&report),
+                context,
+            ))?;
+        }
+    } else {
+        println!("Reconciliation of: {}", report.operation_id.as_str());
         print_report(&report);
     }
     if exit_code != 0 {
@@ -519,6 +600,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_operation_reconciliation() {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let cli = crate::Cli::try_parse_from(["servctl", "operations", "reconcile", id, "--json"])
+            .unwrap();
+        match cli.command {
+            Some(Commands::Operations(OperationsCommands::Reconcile(args))) => {
+                assert_eq!(args.operation_id, id);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
     fn report_outcomes_have_truthful_exit_codes_and_errors() {
         let report = |outcome| OperationReport {
             operation_id: OperationId::new(),
@@ -531,6 +625,14 @@ mod tests {
         assert_eq!(report_exit_code(&report(OperationOutcome::Failed)), 6);
         assert_eq!(report_exit_code(&report(OperationOutcome::RolledBack)), 7);
         assert_eq!(recovery_exit_code(&report(OperationOutcome::RolledBack)), 0);
+        assert_eq!(
+            reconcile_exit_code(&report(OperationOutcome::RolledBack)),
+            0
+        );
+        assert_eq!(
+            reconcile_exit_code(&report(OperationOutcome::RecoveryRequired)),
+            7
+        );
         assert_eq!(
             report_exit_code(&report(OperationOutcome::RecoveryRequired)),
             7

@@ -191,12 +191,13 @@ servctl system hostname set servctl-test --dry-run
 sudo servctl system hostname set servctl-test --yes
 sudo servctl operations list
 sudo servctl operations show OPERATION_ID
+sudo servctl operations reconcile OPERATION_ID --json
 sudo servctl operations recover OPERATION_ID --dry-run
 sudo servctl operations recover OPERATION_ID --yes
 servctl doctor --json
 ```
 
-All commands accept the global `--json` option. Non-TTY mutations require `--yes` after plan review. `OPERATION_ID` is a placeholder returned by the implemented engine. Execute hostname changes only in the disposable development VM during bootstrap. A dry-run must not mutate native state, acquire the mutation lock, or write privileged journal/recovery/audit state; apply and explicit recovery are separately authorized and bound to the engine-generated plan.
+All commands accept the global `--json` option. Non-TTY mutations require `--yes` after plan review. `OPERATION_ID` is a placeholder returned by the implemented engine. Execute hostname changes only in the disposable development VM during bootstrap. A dry-run must not mutate native state, acquire the mutation lock, or write privileged journal/recovery/audit state; apply and explicit recovery are separately authorized and bound to the engine-generated plan. Reconciliation requires root and never replays an uncertain native write.
 
 ### 6.3 M2 acceptance matrix
 
