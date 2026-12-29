@@ -92,8 +92,8 @@ def main() -> int:
     parser.add_argument("--runs", help="Comma-separated workflow run IDs to watch")
     parser.add_argument("--sha", help="Watch the latest CI run for this commit SHA")
     parser.add_argument("--branch", help="Watch the latest CI run for this branch")
-    parser.add_argument("--interval", type=int, default=60,
-                        help="Seconds between status checks (default 60; minimum 30)")
+    parser.add_argument("--interval", type=int, default=10,
+                        help="Seconds between status checks (default 10; minimum 5. GitHub allows 5,000 requests/hour; 5s polling uses ~720/hour)")
     parser.add_argument("--timeout", type=int, default=14400,
                         help="Overall timeout in seconds (default 14400)")
     parser.add_argument("--output", type=Path, default=Path("ci-watch-receipt.json"))
@@ -103,7 +103,7 @@ def main() -> int:
 
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         parser.error("Invalid repository (expected OWNER/REPO)")
-    if args.interval < 30 or args.timeout < 1:
+    if args.interval < 5 or args.timeout < 1:
         parser.error("Invalid interval/timeout")
     if bool(args.runs) == bool(args.sha or args.branch):
         parser.error("Choose exactly one of --runs, --sha, or --branch")
