@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
-use crate::model::{DnsConfig, NetworkInterface, RouteEntry};
+use crate::model::{BlockDevice, DnsConfig, MountEntry, NetworkInterface, RouteEntry, SwapEntry};
 use crate::{AccountsDirectory, PackageStatus, ServiceUnitStatus, SystemInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +34,9 @@ pub enum ReadOperation {
     NetworkInterfaces,
     NetworkRoutes,
     NetworkDns,
+    StorageBlockDevices,
+    StorageMounts,
+    StorageSwaps,
 }
 
 impl ReadOperation {
@@ -46,6 +49,9 @@ impl ReadOperation {
             Self::NetworkInterfaces => "network.interfaces",
             Self::NetworkRoutes => "network.routes",
             Self::NetworkDns => "network.dns",
+            Self::StorageBlockDevices => "storage.block_devices",
+            Self::StorageMounts => "storage.mounts",
+            Self::StorageSwaps => "storage.swaps",
         }
     }
 
@@ -58,6 +64,9 @@ impl ReadOperation {
             Self::NetworkInterfaces => Capability::SystemRead,
             Self::NetworkRoutes => Capability::SystemRead,
             Self::NetworkDns => Capability::SystemRead,
+            Self::StorageBlockDevices => Capability::SystemRead,
+            Self::StorageMounts => Capability::SystemRead,
+            Self::StorageSwaps => Capability::SystemRead,
         }
     }
 }
@@ -72,4 +81,7 @@ pub enum ReadOutput {
     NetworkInterfaces(Vec<NetworkInterface>),
     NetworkRoutes(Vec<RouteEntry>),
     NetworkDns(DnsConfig),
+    StorageBlockDevices(Vec<BlockDevice>),
+    StorageMounts(Vec<MountEntry>),
+    StorageSwaps(Vec<SwapEntry>),
 }

@@ -66,6 +66,18 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "network dns",
         summary: "read-only resolver configuration inspection",
     },
+    OperationItem {
+        id: "storage block devices",
+        summary: "read-only block device and filesystem inspection",
+    },
+    OperationItem {
+        id: "storage mounts",
+        summary: "read-only mount table inspection",
+    },
+    OperationItem {
+        id: "storage swaps",
+        summary: "read-only swap area inspection",
+    },
 ];
 
 /// Which screen the application currently shows.

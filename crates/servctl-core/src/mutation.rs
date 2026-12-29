@@ -969,6 +969,19 @@ mod tests {
     struct FakeServices;
     struct FakeAccounts;
     struct FakeNetwork;
+    struct FakeStorage;
+
+    impl crate::StorageReader for FakeStorage {
+        fn read_block_devices(&self) -> Result<Vec<crate::BlockDevice>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_mounts(&self) -> Result<Vec<crate::MountEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl crate::NetworkReader for FakeNetwork {
         fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError> {
@@ -1006,6 +1019,7 @@ mod tests {
         services: FakeServices,
         accounts: FakeAccounts,
         network: FakeNetwork,
+        storage: FakeStorage,
     }
 
     impl TestContext {
@@ -1017,6 +1031,7 @@ mod tests {
                 services: FakeServices,
                 accounts: FakeAccounts,
                 network: FakeNetwork,
+                storage: FakeStorage,
             }
         }
     }
@@ -1044,6 +1059,10 @@ mod tests {
 
         fn network(&self) -> &dyn crate::NetworkReader {
             &self.network
+        }
+
+        fn storage(&self) -> &dyn crate::StorageReader {
+            &self.storage
         }
 
         fn require(&self, _capability: Capability) -> Result<(), ServctlError> {

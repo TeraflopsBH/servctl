@@ -123,3 +123,37 @@ pub struct RouteEntry {
 pub struct DnsConfig {
     pub nameservers: Vec<String>,
 }
+
+/// One block device with filesystem and holder information (read-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BlockDevice {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub readonly: bool,
+    pub removable: bool,
+    pub kind: String,
+    pub filesystem: Option<String>,
+    pub fs_uuid: Option<String>,
+    pub model: Option<String>,
+    pub mount_points: Vec<String>,
+    pub holders: Vec<String>,
+}
+
+/// One mount entry from procfs (read-only inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MountEntry {
+    pub source: String,
+    pub target: String,
+    pub fstype: String,
+}
+
+/// One swap area from procfs (read-only inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SwapEntry {
+    pub path: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    pub used_bytes: u64,
+    pub priority: i32,
+}

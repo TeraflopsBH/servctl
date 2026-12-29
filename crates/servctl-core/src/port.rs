@@ -24,3 +24,10 @@ pub trait NetworkReader {
     fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError>;
     fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError>;
 }
+
+/// Read-only storage discovery: block devices, mounts, and swap areas.
+pub trait StorageReader {
+    fn read_block_devices(&self) -> Result<Vec<crate::BlockDevice>, ServctlError>;
+    fn read_mounts(&self) -> Result<Vec<crate::MountEntry>, ServctlError>;
+    fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError>;
+}

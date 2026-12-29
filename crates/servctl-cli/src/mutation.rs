@@ -7,7 +7,8 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
-    ModifyUserParams, NetworkBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+    ModifyUserParams, NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
+    SystemdBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -119,6 +120,7 @@ fn execute_set(
     let services = SystemdBackend::new();
     let accounts = AccountsBackend::new();
     let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
     let mutation_context = LocalReadContext::new(
         ReadBackends {
             system: &system,
@@ -126,6 +128,7 @@ fn execute_set(
             services: &services,
             accounts: &accounts,
             network: &network,
+            storage: &storage,
         },
         [Capability::SystemHostnameSet],
     )
@@ -162,6 +165,7 @@ fn execute_recover(
     let services = SystemdBackend::new();
     let accounts = AccountsBackend::new();
     let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
     let mutation_context = LocalReadContext::new(
         ReadBackends {
             system: &system,
@@ -169,6 +173,7 @@ fn execute_recover(
             services: &services,
             accounts: &accounts,
             network: &network,
+            storage: &storage,
         },
         [Capability::SystemHostnameSet],
     )
@@ -200,6 +205,7 @@ fn execute_reconcile(
     let services = SystemdBackend::new();
     let accounts = AccountsBackend::new();
     let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
     let mutation_context = LocalReadContext::new(
         ReadBackends {
             system: &system,
@@ -207,6 +213,7 @@ fn execute_reconcile(
             services: &services,
             accounts: &accounts,
             network: &network,
+            storage: &storage,
         },
         [Capability::SystemHostnameSet],
     )
@@ -710,6 +717,7 @@ fn execute_account_mutation(
     let services = SystemdBackend::new();
     let accounts = AccountsBackend::new();
     let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
     let mutation_context = LocalReadContext::new(
         ReadBackends {
             system: &system,
@@ -717,6 +725,7 @@ fn execute_account_mutation(
             services: &services,
             accounts: &accounts,
             network: &network,
+            storage: &storage,
         },
         [Capability::SystemAccountsSet],
     )

@@ -9,13 +9,14 @@ use std::collections::BTreeSet;
 
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
-    PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+    PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     BackendDescriptor, Capability, ModuleDescriptor, ModuleRegistry, ReadOperation, RiskClass,
 };
 use servctl_modules::{
-    AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, SystemModule,
+    AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, StorageModule,
+    SystemModule,
 };
 
 fn module_descriptors() -> Vec<ModuleDescriptor> {
@@ -26,6 +27,7 @@ fn module_descriptors() -> Vec<ModuleDescriptor> {
         ServicesModule::descriptor(),
         AccountsModule::descriptor(),
         NetworkModule::descriptor(),
+        StorageModule::descriptor(),
     ]
 }
 
@@ -38,6 +40,7 @@ fn backend_descriptors() -> Vec<BackendDescriptor> {
         AccountsBackend::descriptor(),
         AccountsMutationBackend::descriptor(),
         NetworkBackend::descriptor(),
+        StorageBackend::descriptor(),
     ]
 }
 
@@ -148,6 +151,9 @@ fn every_read_operation_is_registered_with_matching_capability() {
         ReadOperation::NetworkInterfaces,
         ReadOperation::NetworkRoutes,
         ReadOperation::NetworkDns,
+        ReadOperation::StorageBlockDevices,
+        ReadOperation::StorageMounts,
+        ReadOperation::StorageSwaps,
     ];
     for operation in read_operations {
         let descriptor = registry

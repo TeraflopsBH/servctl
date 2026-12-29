@@ -5,6 +5,7 @@ mod hostname;
 mod native_file;
 mod network;
 mod packages;
+mod storage;
 mod system;
 mod systemd;
 
@@ -15,5 +16,6 @@ pub use accounts_mutation::{
 pub use hostname::{HOSTNAME_OPERATION, HostnameBackend, HostnameState, validate_hostname};
 pub use network::NetworkBackend;
 pub use packages::PackageStatusBackend;
+pub use storage::StorageBackend;
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;

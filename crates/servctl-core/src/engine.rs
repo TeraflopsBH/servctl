@@ -64,6 +64,17 @@ impl ReadEngine {
                 .read_routes()
                 .map(ReadOutput::NetworkRoutes),
             ReadOperation::NetworkDns => context.network().read_dns().map(ReadOutput::NetworkDns),
+            ReadOperation::StorageBlockDevices => context
+                .storage()
+                .read_block_devices()
+                .map(ReadOutput::StorageBlockDevices),
+            ReadOperation::StorageMounts => context
+                .storage()
+                .read_mounts()
+                .map(ReadOutput::StorageMounts),
+            ReadOperation::StorageSwaps => {
+                context.storage().read_swaps().map(ReadOutput::StorageSwaps)
+            }
         }
     }
 }
@@ -78,7 +89,8 @@ mod tests {
     use crate::registry::ModuleDescriptor;
     use crate::{
         AccountsDirectory, AccountsReader, Capability, NetworkReader, PackageStatus,
-        PackageStatusReader, ServiceUnitStatus, ServicesReader, SystemInfo, SystemInfoReader,
+        PackageStatusReader, ServiceUnitStatus, ServicesReader, StorageReader, SystemInfo,
+        SystemInfoReader,
     };
 
     struct FakeSystem;
@@ -86,6 +98,19 @@ mod tests {
     struct FakeServices;
     struct FakeAccounts;
     struct FakeNetwork;
+    struct FakeStorage;
+
+    impl StorageReader for FakeStorage {
+        fn read_block_devices(&self) -> Result<Vec<crate::BlockDevice>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_mounts(&self) -> Result<Vec<crate::MountEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl NetworkReader for FakeNetwork {
         fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError> {
@@ -140,6 +165,7 @@ mod tests {
             services: &FakeServices,
             accounts: &FakeAccounts,
             network: &FakeNetwork,
+            storage: &FakeStorage,
         };
         LocalReadContext::new(backends, capabilities)
     }

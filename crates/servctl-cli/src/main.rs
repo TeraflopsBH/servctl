@@ -7,7 +7,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
-    PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+    PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -16,7 +16,8 @@ use servctl_core::{
     ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
 use servctl_modules::{
-    AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, SystemModule,
+    AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, StorageModule,
+    SystemModule,
 };
 
 #[derive(Debug, Parser)]
@@ -52,6 +53,9 @@ enum Commands {
     /// Read-only network interface, route, and resolver inspection.
     #[command(subcommand)]
     Network(NetworkCommands),
+    /// Read-only block device, mount, and swap inspection.
+    #[command(subcommand)]
+    Storage(StorageCommands),
     /// Inspect and recover durable operations.
     #[command(subcommand)]
     Operations(mutation::OperationsCommands),
@@ -118,6 +122,16 @@ enum NetworkCommands {
 }
 
 #[derive(Debug, Subcommand)]
+enum StorageCommands {
+    /// List block devices with filesystem, mount, and holder information.
+    BlockDevices,
+    /// List mount entries from procfs without changing them.
+    Mounts,
+    /// List swap areas from procfs without changing them.
+    Swaps,
+}
+
+#[derive(Debug, Subcommand)]
 enum PackagesCommands {
     /// Summarize the local dpkg status database.
     Status,
@@ -166,6 +180,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
     let services_backend = SystemdBackend::new();
     let accounts_backend = AccountsBackend::new();
     let network_backend = NetworkBackend::new();
+    let storage_backend = StorageBackend::new();
     let context = LocalReadContext::new(
         ReadBackends {
             system: &system_backend,
@@ -173,6 +188,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
             services: &services_backend,
             accounts: &accounts_backend,
             network: &network_backend,
+            storage: &storage_backend,
         },
         [Capability::SystemRead, Capability::PackagesRead],
     )
@@ -199,6 +215,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Network(command)) => {
             execute_network(command, cli.json, &engine, &context)?;
+        }
+        Some(Commands::Storage(command)) => {
+            execute_storage(command, cli.json, &engine, &context)?;
         }
         Some(Commands::Packages(PackagesCommands::Status)) => {
             let status = read_package_status(&engine, &context)?;
@@ -237,6 +256,7 @@ fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     registry.register(PackagesModule::descriptor())?;
     registry.register(AccountsModule::descriptor())?;
     registry.register(NetworkModule::descriptor())?;
+    registry.register(StorageModule::descriptor())?;
     Ok(registry)
 }
 
@@ -249,6 +269,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(AccountsBackend::descriptor())?;
     registry.register(AccountsMutationBackend::descriptor())?;
     registry.register(NetworkBackend::descriptor())?;
+    registry.register(StorageBackend::descriptor())?;
     Ok(registry)
 }
 
@@ -375,6 +396,78 @@ fn execute_network(
             } else {
                 for nameserver in &dns.nameservers {
                     println!("nameserver {nameserver}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn execute_storage(
+    command: StorageCommands,
+    json: bool,
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    match command {
+        StorageCommands::BlockDevices => {
+            let devices = match engine.execute(ReadOperation::StorageBlockDevices, context)? {
+                ReadOutput::StorageBlockDevices(devices) => devices,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong storage block devices output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(devices))?;
+            } else {
+                for device in &devices {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        device.name,
+                        device.size_bytes,
+                        device.kind,
+                        device.filesystem.as_deref().unwrap_or("-"),
+                        device.mount_points.join(",")
+                    );
+                }
+            }
+        }
+        StorageCommands::Mounts => {
+            let mounts = match engine.execute(ReadOperation::StorageMounts, context)? {
+                ReadOutput::StorageMounts(mounts) => mounts,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong storage mounts output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(mounts))?;
+            } else {
+                for mount in &mounts {
+                    println!("{}\t{}\t{}", mount.source, mount.target, mount.fstype);
+                }
+            }
+        }
+        StorageCommands::Swaps => {
+            let swaps = match engine.execute(ReadOperation::StorageSwaps, context)? {
+                ReadOutput::StorageSwaps(swaps) => swaps,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong storage swaps output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(swaps))?;
+            } else {
+                for swap in &swaps {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        swap.path, swap.size_bytes, swap.used_bytes, swap.priority
+                    );
                 }
             }
         }

@@ -198,6 +198,52 @@ impl NetworkModule {
     }
 }
 
+pub struct StorageModule;
+
+impl StorageModule {
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "storage",
+            name: "Storage",
+            description: "Read-only block device, mount, and swap inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemRead],
+            operations: vec![
+                OperationDescriptor {
+                    id: "storage.block_devices",
+                    operation_type: "read",
+                    request_schema: "storage.block_devices.request.v1",
+                    plan_schema: "storage.block_devices.plan.v1",
+                    output_schema: "storage.block_devices.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "storage.mounts",
+                    operation_type: "read",
+                    request_schema: "storage.mounts.request.v1",
+                    plan_schema: "storage.mounts.plan.v1",
+                    output_schema: "storage.mounts.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "storage.swaps",
+                    operation_type: "read",
+                    request_schema: "storage.swaps.request.v1",
+                    plan_schema: "storage.swaps.plan.v1",
+                    output_schema: "storage.swaps.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+            ],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +316,17 @@ mod tests {
             assert_eq!(operation.risk, RiskClass::ReadOnly);
             assert_eq!(operation.operation_type, "read");
             assert_eq!(operation.capabilities, vec![Capability::SystemRead]);
+        }
+    }
+
+    #[test]
+    fn storage_descriptor_is_read_only() {
+        let storage = StorageModule::descriptor();
+        assert_eq!(storage.id, "storage");
+        assert_eq!(storage.operations.len(), 3);
+        for operation in &storage.operations {
+            assert_eq!(operation.risk, RiskClass::ReadOnly);
+            assert_eq!(operation.operation_type, "read");
         }
     }
 

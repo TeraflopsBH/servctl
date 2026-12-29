@@ -259,7 +259,7 @@ Use a fake backend with deterministic failpoints for every state transition, and
 
 ### Storage workstream
 
-- [ ] M4-S1 Discover block devices, stable identifiers, mounts, filesystems, holders and root/boot/swap relationships.
+- [x] M4-S1 (read-only portion): discover block devices, stable identifiers (filesystem UUIDs), mounts, filesystems, holders, and root/boot/swap relationships through the shared read engine (`storage.block_devices`, `storage.mounts`, `storage.swaps` operations, `StorageReader` port, `StorageBackend` using bounded `lsblk --json`, procfs mountinfo/swaps parsing, and sysfs holder links) with `servctl storage block-devices|mounts|swaps --json`. Parser, command-failure, fixture-root, engine, and conformance tests pass; real-host read-only smoke checks returned valid JSON including LUKS holder and /boot mount relationships. Storage mutation remains gated by the M4 high-risk safety gates (M4-S2/S3).
 - [ ] M4-S2 Implement narrowly scoped mount/unmount and persistent mount configuration with secure native config edits and verification.
 - [ ] M4-S3 Define explicit protected-target policy, stable target binding and typed destructive confirmation. Revalidate immediately before action.
 - [ ] M4-S4 Add partitioning/formatting only after isolated disposable virtual disk tests; no physical developer disks; test ambiguous identity, in-use devices, partial failure and reboot.

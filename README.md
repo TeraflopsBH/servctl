@@ -42,6 +42,9 @@ servctl accounts groups list --json
 servctl network interfaces --json
 servctl network routes --json
 servctl network dns --json
+servctl storage block-devices --json
+servctl storage mounts --json
+servctl storage swaps --json
 servctl doctor --json
 ```
 
@@ -52,7 +55,9 @@ returned. The `network` commands are read-only interface, route, and resolver
 inspection through `ip -json`, `nmcli`, and native configuration files; they
 never change network configuration. Interface output includes the detected
 manager (`network_manager`, `systemd_networkd`, `ifupdown`, `conflict`, or
-`unknown`).
+`unknown`). The `storage` commands are read-only block device, mount, and
+swap inspection through `lsblk --json`, procfs, and sysfs; they never change
+storage configuration.
 
 Account mutations go through the same durable operation engine as hostname
 changes, with exact-file recovery material for `etc/passwd` and `etc/group`:

@@ -664,6 +664,19 @@ mod tests {
     struct FakeServices;
     struct FakeAccounts;
     struct FakeNetwork;
+    struct FakeStorage;
+
+    impl servctl_core::StorageReader for FakeStorage {
+        fn read_block_devices(&self) -> Result<Vec<servctl_core::BlockDevice>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_mounts(&self) -> Result<Vec<servctl_core::MountEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_swaps(&self) -> Result<Vec<servctl_core::SwapEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+    }
 
     impl NetworkReader for FakeNetwork {
         fn read_interfaces(&self) -> Result<Vec<servctl_core::NetworkInterface>, ServctlError> {
@@ -936,6 +949,7 @@ mod tests {
         let services = FakeServices;
         let accounts = FakeAccounts;
         let network = FakeNetwork;
+        let storage = FakeStorage;
         let context = LocalReadContext::new(
             ReadBackends {
                 system: &system,
@@ -943,6 +957,7 @@ mod tests {
                 services: &services,
                 accounts: &accounts,
                 network: &network,
+                storage: &storage,
             },
             [Capability::SystemHostnameSet],
         );
