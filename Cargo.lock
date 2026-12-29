@@ -704,6 +704,8 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "ratatui",
+ "servctl-backends",
+ "servctl-core",
 ]
 
 [[package]]
