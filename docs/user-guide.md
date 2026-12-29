@@ -32,6 +32,12 @@ cargo build --release --locked
 # binary: target/release/servctl, TUI: target/release/servctl-tui
 ```
 
+The TUI (`servctl-tui`) lists read operations and provides plan → confirm →
+apply for hostname and service mutations: select the operation, enter the
+value, review the typed plan, then press Enter to apply or Esc to cancel.
+Applies require root/sudo and use the same digest-bound confirmation as the
+CLI. Account mutations remain available through the CLI only.
+
 A debhelper development package workflow is available through `make package`
 (unsigned artifacts under `target/packaging/artifacts/`).
 

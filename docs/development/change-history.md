@@ -2,6 +2,20 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI mutation planning, confirmation, and apply at `a5c485f`
+
+Completed the TUI mutation slice of M3-02: `servctl-tui` now offers a plan →
+confirm → apply flow for hostname and service mutations through the same
+mutation engines, per-command principal capabilities, and digest-bound
+confirmation tokens as the CLI. Enter on the rendered plan is the interactive
+confirmation; Esc cancels; non-standard or destructive plans are refused
+exactly like the CLI. Added five service mutation entries to the TUI operation
+list and a typed execution report renderer. `make check` passed **240 Rust
+tests** (including **19 TUI tests**), **37 Python VM tests**, and **12
+packaging tests**; the non-TTY fallback still exits 2 with a plain message. No
+TUI apply was executed on the development host during testing, and account
+mutations remain CLI-only in the TUI.
+
 ## 2026-12-29 — M3-03 service mutations with ADR-0013 inverse recovery at `cfc49f1`
 
 Implemented the owner-approved ADR-0013 increment for M3-03 service mutations.
