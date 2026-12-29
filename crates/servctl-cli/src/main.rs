@@ -6,7 +6,8 @@ use std::process;
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
-    AccountsBackend, HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+    AccountsBackend, AccountsMutationBackend, HostnameBackend, PackageStatusBackend,
+    SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -77,10 +78,30 @@ enum ServicesCommands {
 
 #[derive(Debug, Subcommand)]
 enum AccountsCommands {
+    /// Inspect or create local user accounts.
+    #[command(subcommand)]
+    Users(UserCommands),
+    /// Inspect or create local groups.
+    #[command(subcommand)]
+    Groups(GroupCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum UserCommands {
     /// List local user accounts from passwd without changing them.
-    Users,
+    List,
+    /// Create a local user and primary group with durable recovery.
+    Create(mutation::AccountUserCreateArgs),
+    /// Modify gecos, home, or shell of an existing user with durable recovery.
+    Modify(mutation::AccountUserModifyArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum GroupCommands {
     /// List local groups from group without changing them.
-    Groups,
+    List,
+    /// Create a local group with durable recovery.
+    Create(mutation::AccountGroupCreateArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -207,6 +228,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
     registry.register(AccountsBackend::descriptor())?;
+    registry.register(AccountsMutationBackend::descriptor())?;
     Ok(registry)
 }
 
@@ -264,9 +286,9 @@ fn execute_accounts(
     engine: &ReadEngine,
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
-    let directory = read_accounts(engine, context)?;
     match command {
-        AccountsCommands::Users => {
+        AccountsCommands::Users(UserCommands::List) => {
+            let directory = read_accounts(engine, context)?;
             if json {
                 print_json(&Envelope::ok(directory.users))?;
             } else {
@@ -277,8 +299,10 @@ fn execute_accounts(
                     );
                 }
             }
+            Ok(())
         }
-        AccountsCommands::Groups => {
+        AccountsCommands::Groups(GroupCommands::List) => {
+            let directory = read_accounts(engine, context)?;
             if json {
                 print_json(&Envelope::ok(directory.groups))?;
             } else {
@@ -286,9 +310,18 @@ fn execute_accounts(
                     println!("{}\t{}\t{}", group.name, group.gid, group.members.join(","));
                 }
             }
+            Ok(())
+        }
+        AccountsCommands::Users(UserCommands::Create(args)) => {
+            mutation::execute_account_user_create(args, json, context)
+        }
+        AccountsCommands::Users(UserCommands::Modify(args)) => {
+            mutation::execute_account_user_modify(args, json, context)
+        }
+        AccountsCommands::Groups(GroupCommands::Create(args)) => {
+            mutation::execute_account_group_create(args, json, context)
         }
     }
-    Ok(())
 }
 
 fn execute_services(

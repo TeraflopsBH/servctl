@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
-    AccountsBackend, HostnameBackend, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
+    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
+    ModifyUserParams, PackageStatusBackend, SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -568,6 +569,162 @@ fn write_json<T: Serialize>(value: &T) -> Result<(), ServctlError> {
         .map_err(|error| ServctlError::internal(format!("unable to serialize JSON: {error}")))?;
     println!("{encoded}");
     Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct AccountUserCreateArgs {
+    /// Login name for the new user (Debian default name subset).
+    name: String,
+    /// Numeric UID; auto-assigns the first free normal ID when omitted.
+    #[arg(long)]
+    uid: Option<u32>,
+    /// Primary group GID; auto-assigns when omitted. A new primary group with
+    /// the same name is created together with the user.
+    #[arg(long)]
+    gid: Option<u32>,
+    /// GECOS comment field.
+    #[arg(long)]
+    gecos: Option<String>,
+    /// Home directory path recorded in passwd; the directory is not created.
+    #[arg(long)]
+    home: Option<String>,
+    /// Login shell; defaults to /bin/bash when present, otherwise /bin/sh.
+    #[arg(long)]
+    shell: Option<String>,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AccountUserModifyArgs {
+    /// Existing login name to modify.
+    name: String,
+    /// Replace the GECOS comment field.
+    #[arg(long)]
+    gecos: Option<String>,
+    /// Replace the home directory path (the directory is not created).
+    #[arg(long)]
+    home: Option<String>,
+    /// Replace the login shell; must exist as a regular file.
+    #[arg(long)]
+    shell: Option<String>,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AccountGroupCreateArgs {
+    /// Name for the new group (Debian default name subset).
+    name: String,
+    /// Numeric GID; auto-assigns the first free normal ID when omitted.
+    #[arg(long)]
+    gid: Option<u32>,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+type AccountsEngine = MutationEngine<FileOperationStore, AccountsMutationBackend>;
+
+pub fn execute_account_user_create(
+    args: AccountUserCreateArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = AccountsMutationBackend::new().plan_create_user(CreateUserParams {
+        name: args.name,
+        uid: args.uid,
+        gid: args.gid,
+        gecos: args.gecos,
+        home: args.home,
+        shell: args.shell,
+    })?;
+    execute_account_mutation(plan, args.dry_run, args.yes, json, context)
+}
+
+pub fn execute_account_user_modify(
+    args: AccountUserModifyArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = AccountsMutationBackend::new().plan_modify_user(ModifyUserParams {
+        name: args.name,
+        gecos: args.gecos,
+        home: args.home,
+        shell: args.shell,
+    })?;
+    execute_account_mutation(plan, args.dry_run, args.yes, json, context)
+}
+
+pub fn execute_account_group_create(
+    args: AccountGroupCreateArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = AccountsMutationBackend::new().plan_create_group(CreateGroupParams {
+        name: args.name,
+        gid: args.gid,
+    })?;
+    execute_account_mutation(plan, args.dry_run, args.yes, json, context)
+}
+
+fn execute_account_mutation(
+    plan: OperationPlan,
+    dry_run: bool,
+    yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    if dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+        },
+        [Capability::SystemAccountsSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal()?;
+    let now = now_unix();
+    let mut token = confirmation_token(&plan, &principal, yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let mut engine = new_accounts_engine();
+    let report = engine.execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+fn new_accounts_engine() -> AccountsEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        AccountsMutationBackend::new(),
+    )
 }
 
 #[cfg(test)]

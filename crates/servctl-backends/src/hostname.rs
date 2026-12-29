@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
+use crate::native_file::{
+    self, digest, fingerprint, fingerprint_digest, fingerprints_match, recovery_resource,
+};
 use serde::Serialize;
 use serde_json::json;
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ConfirmationPolicy, ErrorCode, ExecutionContext,
     MutationBackend, OperationId, OperationPlan, PLAN_SCHEMA_VERSION, PlannedChange,
-    PrivilegeLevel, ReadContext, RecoveryMaterial, RecoveryOutcome, RecoveryPolicy,
-    RecoveryResource, RiskClass, ServctlError, StateFingerprint, Verification, VerificationPolicy,
-    VerificationStatus, digest_json,
+    PrivilegeLevel, ReadContext, RecoveryMaterial, RecoveryOutcome, RecoveryPolicy, RiskClass,
+    ServctlError, StateFingerprint, Verification, VerificationPolicy, VerificationStatus,
+    digest_json,
 };
-use sha2::{Digest, Sha256};
-
-use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
 
 pub const HOSTNAME_OPERATION: &str = "system.hostname.set";
 pub const STATIC_RESOURCE: &str = "etc/hostname";
@@ -210,70 +208,7 @@ impl HostnameBackend {
     }
 
     fn read_path(&self, path: &Path) -> Result<Vec<u8>, ServctlError> {
-        validate_absolute_path(path)?;
-        let metadata = fs::symlink_metadata(path).map_err(|error| {
-            ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!("unable to inspect native file {}: {error}", path.display()),
-            )
-        })?;
-        self.check_native_metadata(path, &metadata)?;
-        let mut options = OpenOptions::new();
-        options
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        let file = options.open(path).map_err(|error| {
-            ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!("unable to open native file {}: {error}", path.display()),
-            )
-        })?;
-        let opened = file.metadata().map_err(|error| {
-            ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!(
-                    "unable to inspect opened native file {}: {error}",
-                    path.display()
-                ),
-            )
-        })?;
-        self.check_native_metadata(path, &opened)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_NATIVE_FILE_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                ServctlError::new(
-                    ErrorCode::PartialOrUncertain,
-                    format!("unable to read native file {}: {error}", path.display()),
-                )
-            })?;
-        if bytes.len() as u64 > MAX_NATIVE_FILE_BYTES {
-            return Err(ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!("native file is too large: {}", path.display()),
-            ));
-        }
-        Ok(bytes)
-    }
-
-    fn check_native_metadata(
-        &self,
-        path: &Path,
-        metadata: &fs::Metadata,
-    ) -> Result<(), ServctlError> {
-        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-            return Err(ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!("native path is not a regular file: {}", path.display()),
-            ));
-        }
-        if self.require_root && metadata.uid() != 0 {
-            return Err(ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!("native file is not root-owned: {}", path.display()),
-            ));
-        }
-        Ok(())
+        native_file::read_native_file(path, self.require_root, MAX_NATIVE_FILE_BYTES)
     }
 
     fn validate_plan(&self, plan: &OperationPlan) -> Result<String, ServctlError> {
@@ -447,84 +382,13 @@ impl HostnameBackend {
         expected: &[u8],
         replacement: &[u8],
     ) -> Result<(), ServctlError> {
-        let path = self.native_path(relative);
-        if self.read_path(&path)? != expected {
-            return Err(ServctlError::new(
-                ErrorCode::StalePlan,
-                format!("native file changed before update: {}", path.display()),
-            ));
-        }
-        let metadata = fs::symlink_metadata(&path).map_err(|error| {
-            ServctlError::new(
-                ErrorCode::StateCorrupt,
-                format!(
-                    "unable to inspect update target {}: {error}",
-                    path.display()
-                ),
-            )
-        })?;
-        self.check_native_metadata(&path, &metadata)?;
-        let mode = metadata.permissions().mode() & 0o777;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                ServctlError::new(
-                    ErrorCode::StateCorrupt,
-                    "native path has no valid file name",
-                )
-            })?;
-        let temporary =
-            path.with_file_name(format!(".{file_name}.{}.tmp", OperationId::new().as_str()));
-        let result = (|| {
-            let mut options = OpenOptions::new();
-            options
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-            let mut file = options.open(&temporary).map_err(|error| {
-                ServctlError::new(
-                    ErrorCode::StateUnavailable,
-                    format!("unable to create native update temporary file: {error}"),
-                )
-            })?;
-            file.write_all(replacement).map_err(|error| {
-                ServctlError::new(
-                    ErrorCode::StateUnavailable,
-                    format!("unable to write native update temporary file: {error}"),
-                )
-            })?;
-            file.sync_all().map_err(|error| {
-                ServctlError::new(
-                    ErrorCode::StateUnavailable,
-                    format!("unable to fsync native update temporary file: {error}"),
-                )
-            })?;
-            if self.read_path(&path)? != expected {
-                return Err(ServctlError::new(
-                    ErrorCode::StalePlan,
-                    "native file changed while preparing update",
-                ));
-            }
-            fs::rename(&temporary, &path).map_err(|error| {
-                ServctlError::new(
-                    ErrorCode::StateUnavailable,
-                    format!("unable to publish native update: {error}"),
-                )
-            })?;
-            let parent = path.parent().ok_or_else(|| {
-                ServctlError::new(
-                    ErrorCode::StateCorrupt,
-                    "native path has no parent directory",
-                )
-            })?;
-            fsync_directory(parent)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        native_file::write_native_file(
+            &self.native_path(relative),
+            expected,
+            replacement,
+            self.require_root,
+            MAX_NATIVE_FILE_BYTES,
+        )
     }
 
     fn read_recovery_bytes(
@@ -704,46 +568,6 @@ impl MutationBackend for HostnameBackend {
     }
 }
 
-fn fingerprint(resource: &str, bytes: &[u8]) -> StateFingerprint {
-    StateFingerprint {
-        resource_key: resource.to_string(),
-        digest: digest(bytes),
-    }
-}
-
-fn recovery_resource(resource: &str, path: &Path, bytes: &[u8]) -> RecoveryResource {
-    RecoveryResource {
-        resource_key: resource.to_string(),
-        native_reference: path.to_string_lossy().into_owned(),
-        content_digest: digest(bytes),
-    }
-}
-
-fn fingerprint_digest(
-    fingerprints: &[StateFingerprint],
-    resource: &str,
-) -> Result<String, ServctlError> {
-    fingerprints
-        .iter()
-        .find(|fingerprint| fingerprint.resource_key == resource)
-        .map(|fingerprint| fingerprint.digest.clone())
-        .ok_or_else(|| ServctlError::invalid_input("state fingerprint is missing"))
-}
-
-fn fingerprints_match(current: &[StateFingerprint], expected: &[StateFingerprint]) -> bool {
-    fn map(fingerprints: &[StateFingerprint]) -> BTreeMap<String, String> {
-        fingerprints
-            .iter()
-            .map(|fingerprint| (fingerprint.resource_key.clone(), fingerprint.digest.clone()))
-            .collect()
-    }
-    current.len() == expected.len() && map(current) == map(expected)
-}
-
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn canonical_hostname_bytes(hostname: &str) -> Vec<u8> {
     format!("{hostname}\n").into_bytes()
 }
@@ -819,45 +643,10 @@ fn compute_request_digest(parameters: &BTreeMap<String, String>) -> Result<Strin
     }))
 }
 
-fn validate_absolute_path(path: &Path) -> Result<(), ServctlError> {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
-    {
-        return Err(ServctlError::new(
-            ErrorCode::StateCorrupt,
-            format!(
-                "native path must be absolute without traversal: {}",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn fsync_directory(path: &Path) -> Result<(), ServctlError> {
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    let file = options.open(path).map_err(|error| {
-        ServctlError::new(
-            ErrorCode::StateUnavailable,
-            format!("unable to open native directory for fsync: {error}"),
-        )
-    })?;
-    file.sync_all().map_err(|error| {
-        ServctlError::new(
-            ErrorCode::StateUnavailable,
-            format!("unable to fsync native directory: {error}"),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::fs;
     use std::rc::Rc;
 
     use servctl_core::{

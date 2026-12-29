@@ -37,15 +37,32 @@ servctl system info --json
 servctl packages status --json
 servctl system services list --json
 servctl system services status ssh.service --json
-servctl accounts users --json
-servctl accounts groups --json
+servctl accounts users list --json
+servctl accounts groups list --json
 servctl doctor --json
 ```
 
 The `system services` commands are read-only systemd inspection through the
 shared read engine; they never start, stop, or enable units. The `accounts`
-commands are read-only passwd/group inspection; password fields are never
+list commands are read-only passwd/group inspection; password fields are never
 returned.
+
+Account mutations go through the same durable operation engine as hostname
+changes, with exact-file recovery material for `etc/passwd` and `etc/group`:
+
+```sh
+servctl accounts users create alice --dry-run
+servctl accounts users create alice --yes
+servctl accounts users modify alice --gecos "Alice Example" --yes
+servctl accounts groups create staff --yes
+```
+
+User creation also creates a primary group with the same name and assigns the
+first free normal UID/GID when none is given. New users get a locked password
+field; home directories are recorded but not created. User/group deletion and
+UID/GID changes on existing users are not implemented. Never run mutation
+commands on a production or development host outside a validated disposable
+VM.
 
 ## Configuration
 

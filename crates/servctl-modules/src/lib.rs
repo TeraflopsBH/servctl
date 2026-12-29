@@ -105,17 +105,49 @@ impl AccountsModule {
             name: "Accounts",
             description: "Read-only passwd and group account directory inspection",
             version: "0.1.0",
-            capabilities: vec![Capability::SystemRead],
-            operations: vec![OperationDescriptor {
-                id: "accounts.directory",
-                operation_type: "read",
-                request_schema: "accounts.directory.request.v1",
-                plan_schema: "accounts.directory.plan.v1",
-                output_schema: "accounts.directory.output.v1",
-                resources: vec!["accounts"],
-                risk: RiskClass::ReadOnly,
-                capabilities: vec![Capability::SystemRead],
-            }],
+            capabilities: vec![Capability::SystemRead, Capability::SystemAccountsSet],
+            operations: vec![
+                OperationDescriptor {
+                    id: "accounts.directory",
+                    operation_type: "read",
+                    request_schema: "accounts.directory.request.v1",
+                    plan_schema: "accounts.directory.plan.v1",
+                    output_schema: "accounts.directory.output.v1",
+                    resources: vec!["accounts"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "accounts.user.create",
+                    operation_type: "mutation",
+                    request_schema: "accounts.user.create.request.v1",
+                    plan_schema: "accounts.user.create.plan.v1",
+                    output_schema: "accounts.user.create.output.v1",
+                    resources: vec!["etc/passwd", "etc/group"],
+                    risk: RiskClass::Reversible,
+                    capabilities: vec![Capability::SystemAccountsSet],
+                },
+                OperationDescriptor {
+                    id: "accounts.user.modify",
+                    operation_type: "mutation",
+                    request_schema: "accounts.user.modify.request.v1",
+                    plan_schema: "accounts.user.modify.plan.v1",
+                    output_schema: "accounts.user.modify.output.v1",
+                    resources: vec!["etc/passwd", "etc/group"],
+                    risk: RiskClass::Reversible,
+                    capabilities: vec![Capability::SystemAccountsSet],
+                },
+                OperationDescriptor {
+                    id: "accounts.group.create",
+                    operation_type: "mutation",
+                    request_schema: "accounts.group.create.request.v1",
+                    plan_schema: "accounts.group.create.plan.v1",
+                    output_schema: "accounts.group.create.output.v1",
+                    resources: vec!["etc/passwd", "etc/group"],
+                    risk: RiskClass::Reversible,
+                    capabilities: vec![Capability::SystemAccountsSet],
+                },
+            ],
         }
     }
 }
@@ -171,6 +203,16 @@ mod tests {
             vec![Capability::SystemRead]
         );
         assert_eq!(accounts.operations[0].resources, vec!["accounts"]);
+        let mutations: Vec<_> = accounts
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "mutation")
+            .collect();
+        assert_eq!(mutations.len(), 3);
+        for operation in mutations {
+            assert_eq!(operation.risk, RiskClass::Reversible);
+            assert_eq!(operation.capabilities, vec![Capability::SystemAccountsSet]);
+        }
     }
 
     #[test]
