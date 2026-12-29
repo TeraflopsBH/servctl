@@ -7,7 +7,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
-    PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
+    NetworkMutationBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
+    SystemdBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -51,7 +52,7 @@ enum Commands {
     /// Read-only local user and group account inspection and account mutation.
     #[command(subcommand)]
     Accounts(AccountsCommands),
-    /// Read-only network interface, route, and resolver inspection.
+    /// Network inspection and recovery-gated persistent networkd planning.
     #[command(subcommand)]
     Network(NetworkCommands),
     /// Read-only block device, mount, and swap inspection.
@@ -120,6 +121,9 @@ enum NetworkCommands {
     Routes,
     /// Show resolver nameservers from resolv.conf without changing them.
     Dns,
+    /// Plan persistent networkd changes; apply is disabled until M4-N4 recovery.
+    #[command(subcommand)]
+    Mutate(mutation::NetworkMutationCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -270,6 +274,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(AccountsBackend::descriptor())?;
     registry.register(AccountsMutationBackend::descriptor())?;
     registry.register(NetworkBackend::descriptor())?;
+    registry.register(NetworkMutationBackend::descriptor())?;
     registry.register(StorageBackend::descriptor())?;
     Ok(registry)
 }
@@ -329,6 +334,9 @@ fn execute_network(
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
     match command {
+        NetworkCommands::Mutate(command) => {
+            return mutation::execute_network_mutation(command, json, context);
+        }
         NetworkCommands::Interfaces => {
             let interfaces = match engine.execute(ReadOperation::NetworkInterfaces, context)? {
                 ReadOutput::NetworkInterfaces(interfaces) => interfaces,

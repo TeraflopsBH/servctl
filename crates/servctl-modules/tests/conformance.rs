@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
-    PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
+    NetworkMutationBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
+    SystemdBackend,
 };
 use servctl_core::{
     BackendDescriptor, Capability, ModuleDescriptor, ModuleRegistry, ReadOperation, RiskClass,
@@ -40,6 +41,7 @@ fn backend_descriptors() -> Vec<BackendDescriptor> {
         AccountsBackend::descriptor(),
         AccountsMutationBackend::descriptor(),
         NetworkBackend::descriptor(),
+        NetworkMutationBackend::descriptor(),
         StorageBackend::descriptor(),
     ]
 }
@@ -224,6 +226,7 @@ fn capability_names_are_stable_and_unique() {
         Capability::PackagesRead,
         Capability::SystemHostnameSet,
         Capability::SystemAccountsSet,
+        Capability::NetworkSet,
     ];
     let mut names = BTreeSet::new();
     for capability in capabilities {

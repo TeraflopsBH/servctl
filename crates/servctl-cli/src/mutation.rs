@@ -7,8 +7,9 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
-    ModifyUserParams, NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
-    SystemdBackend,
+    ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
+    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, StorageBackend,
+    SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -31,6 +32,47 @@ pub struct HostnameSetArgs {
     #[arg(long)]
     dry_run: bool,
     /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetworkMutationCommands {
+    /// Plan a persistent networkd address change (dry-run only until M4-N4).
+    Address(NetworkAddressArgs),
+    /// Plan a persistent networkd route change (dry-run only until M4-N4).
+    Route(NetworkRouteArgs),
+    /// Plan a persistent networkd DNS change (dry-run only until M4-N4).
+    Dns(NetworkDnsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NetworkAddressArgs {
+    interface: String,
+    address: String,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct NetworkRouteArgs {
+    interface: String,
+    destination: String,
+    gateway: String,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct NetworkDnsArgs {
+    interface: String,
+    nameserver: String,
+    #[arg(long)]
+    dry_run: bool,
     #[arg(long)]
     yes: bool,
 }
@@ -90,6 +132,40 @@ impl MutationFlavor {
             Self::Accounts => Capability::SystemAccountsSet,
         }
     }
+}
+
+pub fn execute_network_mutation(
+    command: NetworkMutationCommands,
+    json: bool,
+    _context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let dry_run = match &command {
+        NetworkMutationCommands::Address(args) => args.dry_run,
+        NetworkMutationCommands::Route(args) => args.dry_run,
+        NetworkMutationCommands::Dns(args) => args.dry_run,
+    };
+    if !dry_run {
+        return Err(ServctlError::unsupported(
+            "network apply is refused until M4-N4 independent recovery is implemented and armed",
+        ));
+    }
+    let backend = NetworkMutationBackend::new();
+    let plan = match command {
+        NetworkMutationCommands::Address(args) => backend.plan_address(NetworkAddressParams {
+            interface: args.interface,
+            address: args.address,
+        })?,
+        NetworkMutationCommands::Route(args) => backend.plan_route(NetworkRouteParams {
+            interface: args.interface,
+            destination: args.destination,
+            gateway: args.gateway,
+        })?,
+        NetworkMutationCommands::Dns(args) => backend.plan_dns(NetworkDnsParams {
+            interface: args.interface,
+            nameserver: args.nameserver,
+        })?,
+    };
+    emit_plan(&plan, json)
 }
 
 pub fn execute_hostname(
@@ -867,6 +943,31 @@ mod tests {
                 assert_eq!(args.hostname, "servctl-test");
                 assert!(args.dry_run);
                 assert!(args.yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_network_mutation_dry_run_commands() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "network",
+            "mutate",
+            "address",
+            "ens3",
+            "192.0.2.20/24",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Network(crate::NetworkCommands::Mutate(
+                NetworkMutationCommands::Address(args),
+            ))) => {
+                assert_eq!(args.interface, "ens3");
+                assert_eq!(args.address, "192.0.2.20/24");
+                assert!(args.dry_run);
             }
             other => panic!("unexpected command: {other:?}"),
         }

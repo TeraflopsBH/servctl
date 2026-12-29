@@ -159,9 +159,9 @@ impl NetworkModule {
         ModuleDescriptor {
             id: "network",
             name: "Network",
-            description: "Read-only interface, route, and resolver inspection",
+            description: "Network inspection and recovery-gated persistent networkd planning",
             version: "0.1.0",
-            capabilities: vec![Capability::SystemRead],
+            capabilities: vec![Capability::SystemRead, Capability::NetworkSet],
             operations: vec![
                 OperationDescriptor {
                     id: "network.interfaces",
@@ -192,6 +192,36 @@ impl NetworkModule {
                     resources: vec!["network"],
                     risk: RiskClass::ReadOnly,
                     capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "network.networkd.address.set",
+                    operation_type: "mutation",
+                    request_schema: "network.networkd.address.set.request.v1",
+                    plan_schema: "network.networkd.address.set.plan.v1",
+                    output_schema: "network.networkd.address.set.output.v1",
+                    resources: vec!["etc/systemd/network"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::NetworkSet],
+                },
+                OperationDescriptor {
+                    id: "network.networkd.route.set",
+                    operation_type: "mutation",
+                    request_schema: "network.networkd.route.set.request.v1",
+                    plan_schema: "network.networkd.route.set.plan.v1",
+                    output_schema: "network.networkd.route.set.output.v1",
+                    resources: vec!["etc/systemd/network"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::NetworkSet],
+                },
+                OperationDescriptor {
+                    id: "network.networkd.dns.set",
+                    operation_type: "mutation",
+                    request_schema: "network.networkd.dns.set.request.v1",
+                    plan_schema: "network.networkd.dns.set.plan.v1",
+                    output_schema: "network.networkd.dns.set.output.v1",
+                    resources: vec!["etc/systemd/network"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::NetworkSet],
                 },
             ],
         }
@@ -308,14 +338,29 @@ mod tests {
     }
 
     #[test]
-    fn network_descriptor_is_read_only() {
+    fn network_descriptor_separates_reads_from_recovery_gated_mutations() {
         let network = NetworkModule::descriptor();
         assert_eq!(network.id, "network");
-        assert_eq!(network.operations.len(), 3);
-        for operation in &network.operations {
+        assert_eq!(network.operations.len(), 6);
+        let reads: Vec<_> = network
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "read")
+            .collect();
+        assert_eq!(reads.len(), 3);
+        for operation in reads {
             assert_eq!(operation.risk, RiskClass::ReadOnly);
-            assert_eq!(operation.operation_type, "read");
             assert_eq!(operation.capabilities, vec![Capability::SystemRead]);
+        }
+        let mutations: Vec<_> = network
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "mutation")
+            .collect();
+        assert_eq!(mutations.len(), 3);
+        for operation in mutations {
+            assert_eq!(operation.risk, RiskClass::Recoverable);
+            assert_eq!(operation.capabilities, vec![Capability::NetworkSet]);
         }
     }
 
