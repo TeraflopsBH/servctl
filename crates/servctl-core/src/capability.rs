@@ -7,6 +7,7 @@ pub enum Capability {
     PackagesRead,
     SystemHostnameSet,
     SystemAccountsSet,
+    SystemServicesSet,
     NetworkSet,
 }
 
@@ -17,6 +18,7 @@ impl Capability {
             Self::PackagesRead => "packages.read",
             Self::SystemHostnameSet => "system.hostname.set",
             Self::SystemAccountsSet => "system.accounts.set",
+            Self::SystemServicesSet => "system.services.set",
             Self::NetworkSet => "network.set",
         }
     }

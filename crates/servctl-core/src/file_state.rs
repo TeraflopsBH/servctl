@@ -736,6 +736,41 @@ impl OperationStore for FileOperationStore {
         Ok(())
     }
 
+    /// ADR-0013 runtime-state intent: immutable intent and journal without
+    /// file recovery material. Previous-state evidence is journaled separately
+    /// before the first native mutation.
+    fn persist_runtime_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        if self
+            .read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?
+            .is_some()
+            || self.read_journal(&plan.operation_id)?.is_some()
+        {
+            return Err(ServctlError::new(
+                ErrorCode::LockBusy,
+                "operation ID already has durable state; reconciliation is required",
+            ));
+        }
+        let operation_dir = self.operation_dir(&plan.operation_id);
+        self.ensure_directory(&operation_dir)?;
+        if let Err(error) = self.write_json_new(&self.intent_path(&plan.operation_id), plan) {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("intent publication is uncertain; reconciliation is required: {error}"),
+            ));
+        }
+        let journal = JournalFile::new(plan, OperationState::IntentPersisted);
+        if let Err(error) = self.write_json_new(&self.journal_path(&plan.operation_id), &journal) {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("intent is durable but its journal is incomplete: {error}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn record_step(
         &mut self,
         operation_id: &OperationId,
@@ -798,6 +833,7 @@ impl OperationStore for FileOperationStore {
                 error.message = redact_sensitive_values(&error.message);
                 error
             }),
+            evidence: None,
             recorded_at_unix: now_unix(),
         };
         self.append_jsonl(&self.steps_path(operation_id), &record)?;
@@ -808,6 +844,92 @@ impl OperationStore for FileOperationStore {
             self.write_json_atomic(&self.journal_path(operation_id), &journal)?;
         }
         Ok(())
+    }
+
+    /// ADR-0013: journal previous-state evidence captured immediately before a
+    /// runtime-state mutation. Uses a verification step record so the normal
+    /// phase-transition rules are preserved.
+    fn record_state_evidence(
+        &mut self,
+        operation_id: &OperationId,
+        evidence: &BTreeMap<String, String>,
+    ) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        if evidence.is_empty()
+            || evidence
+                .keys()
+                .any(|key| key.trim().is_empty() || key.contains(['\n', '\r']))
+            || evidence.values().any(|value| value.is_empty())
+        {
+            return Err(ServctlError::invalid_input(
+                "state evidence must have non-empty keys and values",
+            ));
+        }
+        let intent: OperationPlan = self
+            .read_json_if_exists(&self.intent_path(operation_id))?
+            .ok_or_else(|| {
+                ServctlError::new(ErrorCode::StateCorrupt, "evidence requires a durable intent")
+            })?;
+        intent.verify_digest()?;
+        if intent.operation_id != *operation_id {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "intent operation identity does not match the evidence",
+            ));
+        }
+        let journal = self.read_journal(operation_id)?.ok_or_else(|| {
+            ServctlError::new(ErrorCode::StateCorrupt, "evidence requires a durable journal")
+        })?;
+        if journal.phase.is_terminal() {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "terminal operation cannot receive state evidence",
+            ));
+        }
+        let record = StepRecord {
+            schema_version: FILE_STATE_SCHEMA_VERSION,
+            operation_id: operation_id.clone(),
+            event: StepEvent::Verification,
+            native_operation: "previous_state".to_string(),
+            status: None,
+            error: None,
+            evidence: Some(evidence.clone()),
+            recorded_at_unix: now_unix(),
+        };
+        self.append_jsonl(&self.steps_path(operation_id), &record)
+    }
+
+    /// ADR-0013: read back the latest journaled previous-state evidence for
+    /// inverse recovery of a runtime-state operation.
+    fn state_evidence(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<Option<BTreeMap<String, String>>, ServctlError> {
+        self.validate_paths()?;
+        let path = self.steps_path(operation_id);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => self.check_private_file(&path, &metadata)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(state_io("unable to inspect step journal", error)),
+        }
+        let content = fs::read_to_string(&path)
+            .map_err(|error| state_io("unable to read step journal", error))?;
+        let mut evidence = None;
+        for line in content.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let record: StepRecord = serde_json::from_str(line).map_err(|error| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("invalid step record in journal: {error}"),
+                )
+            })?;
+            if record.native_operation == "previous_state" {
+                evidence = record.evidence;
+            }
+        }
+        Ok(evidence)
     }
 
     fn record_audit(&mut self, event: AuditEvent) -> Result<(), ServctlError> {
@@ -1026,59 +1148,73 @@ impl OperationStore for FileOperationStore {
             ));
         }
         let manifest_path = self.recovery_dir(&original_id).join("manifest.json");
-        let recovery = self
-            .read_json_if_exists::<RecoveryMaterial>(&manifest_path)?
-            .ok_or_else(|| {
-                ServctlError::new(
-                    ErrorCode::StateCorrupt,
-                    "original operation has no recovery manifest",
-                )
-            })?;
-        self.validate_recovery_material(&original_plan, &recovery)?;
-        if recovery.operation_id != original_id {
-            return Err(ServctlError::new(
-                ErrorCode::StateCorrupt,
-                "recovery manifest operation ID does not match its reference",
-            ));
-        }
-        let new_recovery =
-            RecoveryMaterial::new(plan.operation_id.clone(), recovery.resources.clone())?;
-        let source_dir = self.recovery_dir(&original_id).join("material");
-        let source_metadata = fs::symlink_metadata(&source_dir)
-            .map_err(|error| state_io("unable to inspect original recovery material", error))?;
-        self.check_directory(&source_dir, &source_metadata)?;
-        // Verify every original recovery source before creating any recovery
-        // operation state, so a refused recovery cannot leave a journal-less
-        // operation directory behind.
-        let mut verified = Vec::with_capacity(recovery.resources.len());
-        for (index, resource) in recovery.resources.iter().enumerate() {
-            let file_name = format!("{index:04}.bin");
-            let source_path = source_dir.join(&file_name);
-            let source_resource = RecoveryResource {
-                native_reference: source_path.to_string_lossy().into_owned(),
-                ..resource.clone()
-            };
-            let bytes = self.read_recovery_source(&source_resource)?;
-            if sha256_hex(&bytes) != resource.content_digest {
-                return Err(ServctlError::new(
-                    ErrorCode::StateCorrupt,
-                    "original recovery material digest does not match its manifest",
-                ));
+        let recovery = self.read_json_if_exists::<RecoveryMaterial>(&manifest_path)?;
+        // ADR-0013: a runtime-state original has no file recovery material;
+        // its previous-state evidence lives in the step journal and must be
+        // present before a linked recovery operation is created.
+        let material = match recovery {
+            Some(recovery) => {
+                self.validate_recovery_material(&original_plan, &recovery)?;
+                if recovery.operation_id != original_id {
+                    return Err(ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        "recovery manifest operation ID does not match its reference",
+                    ));
+                }
+                let new_recovery = RecoveryMaterial::new(
+                    plan.operation_id.clone(),
+                    recovery.resources.clone(),
+                )?;
+                let source_dir = self.recovery_dir(&original_id).join("material");
+                let source_metadata = fs::symlink_metadata(&source_dir)
+                    .map_err(|error| state_io("unable to inspect original recovery material", error))?;
+                self.check_directory(&source_dir, &source_metadata)?;
+                // Verify every original recovery source before creating any recovery
+                // operation state, so a refused recovery cannot leave a journal-less
+                // operation directory behind.
+                let mut verified = Vec::with_capacity(recovery.resources.len());
+                for (index, resource) in recovery.resources.iter().enumerate() {
+                    let file_name = format!("{index:04}.bin");
+                    let source_path = source_dir.join(&file_name);
+                    let source_resource = RecoveryResource {
+                        native_reference: source_path.to_string_lossy().into_owned(),
+                        ..resource.clone()
+                    };
+                    let bytes = self.read_recovery_source(&source_resource)?;
+                    if sha256_hex(&bytes) != resource.content_digest {
+                        return Err(ServctlError::new(
+                            ErrorCode::StateCorrupt,
+                            "original recovery material digest does not match its manifest",
+                        ));
+                    }
+                    verified.push((file_name, bytes));
+                }
+                Some((new_recovery, verified))
             }
-            verified.push((file_name, bytes));
-        }
+            None => {
+                if self.state_evidence(&original_id)?.is_none() {
+                    return Err(ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        "original runtime-state operation has no previous-state evidence",
+                    ));
+                }
+                None
+            }
+        };
         let operation_dir = self.operation_dir(&plan.operation_id);
         let operation_dir_existed = fs::symlink_metadata(&operation_dir).is_ok();
         let recovery_dir = self.recovery_dir(&plan.operation_id);
         let material_dir = recovery_dir.join("material");
         let write_result = (|| {
             self.ensure_directory(&operation_dir)?;
-            self.ensure_directory(&recovery_dir)?;
-            self.ensure_directory(&material_dir)?;
-            for (file_name, bytes) in &verified {
-                self.write_new_bytes(&material_dir.join(file_name), bytes)?;
+            if let Some((new_recovery, verified)) = &material {
+                self.ensure_directory(&recovery_dir)?;
+                self.ensure_directory(&material_dir)?;
+                for (file_name, bytes) in verified {
+                    self.write_new_bytes(&material_dir.join(file_name), bytes)?;
+                }
+                self.write_json_new(&recovery_dir.join("manifest.json"), new_recovery)?;
             }
-            self.write_json_new(&recovery_dir.join("manifest.json"), &new_recovery)?;
             self.write_json_new(&self.intent_path(&plan.operation_id), plan)?;
             let journal = JournalFile::new(plan, OperationState::IntentPersisted);
             self.write_json_new(&self.journal_path(&plan.operation_id), &journal)?;
@@ -1225,6 +1361,10 @@ struct StepRecord {
     native_operation: String,
     status: Option<NativeStatus>,
     error: Option<ErrorRecord>,
+    /// ADR-0013 previous-state evidence for runtime-state operations. Optional
+    /// so schema-1 step records written before this field remain readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<BTreeMap<String, String>>,
     recorded_at_unix: u64,
 }
 

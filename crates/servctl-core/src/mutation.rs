@@ -40,6 +40,16 @@ pub enum RecoveryOutcome {
     Unknown,
 }
 
+/// How an operation restores previous state. File backends copy and
+/// digest-verify native files into schema-1 recovery material; runtime-state
+/// backends (ADR-0013) journal previous-state evidence and recover by an
+/// inverse native operation instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryMode {
+    File,
+    Runtime,
+}
+
 pub trait MutationBackend {
     fn inspect(
         &mut self,
@@ -68,6 +78,34 @@ pub trait MutationBackend {
         plan: &OperationPlan,
         context: &mut ExecutionContext,
     ) -> Result<RecoveryOutcome, ServctlError>;
+    /// File backends use the default; runtime-state backends override this
+    /// (ADR-0013) and leave `recovery_material`/`recover` unsupported.
+    fn recovery_mode(&self) -> RecoveryMode {
+        RecoveryMode::File
+    }
+    /// Capture previous runtime state immediately before the first native
+    /// action. The engine journals the returned evidence before apply.
+    fn capture_previous_state(
+        &mut self,
+        _plan: &OperationPlan,
+        _context: &dyn ReadContext,
+    ) -> Result<BTreeMap<String, String>, ServctlError> {
+        Err(ServctlError::unsupported(
+            "previous-state capture is not supported by this backend",
+        ))
+    }
+    /// Recover a runtime-state operation by converging native state to the
+    /// journaled previous-state evidence (ADR-0013 inverse recovery).
+    fn recover_runtime(
+        &mut self,
+        _plan: &OperationPlan,
+        _evidence: &BTreeMap<String, String>,
+        _context: &mut ExecutionContext,
+    ) -> Result<RecoveryOutcome, ServctlError> {
+        Err(ServctlError::unsupported(
+            "inverse recovery is not supported by this backend",
+        ))
+    }
 }
 
 pub struct MutationEngine<S, B> {
@@ -541,8 +579,14 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             return Err(error);
         }
 
-        let recovery = self.backend.recovery_material(plan, read_context)?;
-        if let Err(error) = self.store.persist_intent(plan, &recovery) {
+        let intent_result = match self.backend.recovery_mode() {
+            RecoveryMode::File => {
+                let recovery = self.backend.recovery_material(plan, read_context)?;
+                self.store.persist_intent(plan, &recovery)
+            }
+            RecoveryMode::Runtime => self.store.persist_runtime_intent(plan),
+        };
+        if let Err(error) = intent_result {
             return Err(match error.code {
                 ErrorCode::StateUnavailable | ErrorCode::StateCorrupt | ErrorCode::LockBusy => {
                     error
@@ -573,6 +617,28 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             plan.plan_digest.clone(),
             plan.capabilities.iter().copied().collect(),
         );
+        if self.backend.recovery_mode() == RecoveryMode::Runtime {
+            // ADR-0013: previous-state evidence must be durable in the journal
+            // before the first native mutation.
+            let evidence = match self.backend.capture_previous_state(plan, read_context) {
+                Ok(evidence) => evidence,
+                Err(error) => {
+                    return Err(uncertain(
+                        "previous-state capture failed; intent is retained for reconciliation and no native mutation was attempted",
+                        &error,
+                    ));
+                }
+            };
+            if let Err(error) = self
+                .store
+                .record_state_evidence(&plan.operation_id, &evidence)
+            {
+                return Err(uncertain(
+                    "previous-state evidence could not be journaled; no native mutation was attempted",
+                    &error,
+                ));
+            }
+        }
         if let Err(error) = self.store.record_step(
             &plan.operation_id,
             StepEvent::StepStarted,
@@ -730,7 +796,50 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         }
 
         let mut recovery_error = None;
-        let result = self.backend.recover(plan, execution);
+        let result = match self.backend.recovery_mode() {
+            RecoveryMode::File => self.backend.recover(plan, execution),
+            RecoveryMode::Runtime => {
+                // ADR-0013: inverse recovery needs the previous-state evidence
+                // journaled on the original operation.
+                let owner = plan
+                    .recovery_of
+                    .clone()
+                    .unwrap_or_else(|| plan.operation_id.clone());
+                match self.store.state_evidence(&owner) {
+                    Ok(Some(evidence)) => {
+                        if owner != plan.operation_id {
+                            // Copy the evidence into the linked recovery
+                            // operation journal before native recovery.
+                            if let Err(error) = self
+                                .store
+                                .record_state_evidence(&plan.operation_id, &evidence)
+                            {
+                                return (
+                                    OperationOutcome::RecoveryRequired,
+                                    Some(error.record()),
+                                );
+                            }
+                        }
+                        self.backend.recover_runtime(plan, &evidence, execution)
+                    }
+                    Ok(None) => {
+                        return (
+                            OperationOutcome::RecoveryRequired,
+                            Some(
+                                ServctlError::new(
+                                    ErrorCode::StateCorrupt,
+                                    "runtime-state operation has no journaled previous-state evidence",
+                                )
+                                .record(),
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        return (OperationOutcome::RecoveryRequired, Some(error.record()));
+                    }
+                }
+            }
+        };
         let mut outcome = match result {
             Ok(RecoveryOutcome::Restored(fingerprints))
                 if fingerprints_match(&fingerprints, &plan.preconditions) =>
@@ -1157,6 +1266,97 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct FakeRuntimeBackend {
+        current: Vec<StateFingerprint>,
+        apply_result: Option<Result<ApplyOutcome, ServctlError>>,
+        verify_results: VecDeque<Result<Verification, ServctlError>>,
+        recover_result: Option<Result<RecoveryOutcome, ServctlError>>,
+        evidence: Option<BTreeMap<String, String>>,
+        recovered_evidence: Option<BTreeMap<String, String>>,
+        calls: Vec<String>,
+    }
+
+    impl MutationBackend for FakeRuntimeBackend {
+        fn inspect(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &dyn ReadContext,
+        ) -> Result<Vec<StateFingerprint>, ServctlError> {
+            self.calls.push("inspect".to_string());
+            Ok(self.current.clone())
+        }
+
+        fn recovery_material(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &dyn ReadContext,
+        ) -> Result<RecoveryMaterial, ServctlError> {
+            Err(ServctlError::unsupported("runtime backend has no file material"))
+        }
+
+        fn apply(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &mut ExecutionContext,
+        ) -> Result<ApplyOutcome, ServctlError> {
+            self.calls.push("apply".to_string());
+            self.apply_result
+                .clone()
+                .unwrap_or(Ok(ApplyOutcome::Changed))
+        }
+
+        fn verify(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &dyn ReadContext,
+        ) -> Result<Verification, ServctlError> {
+            self.calls.push("verify".to_string());
+            self.verify_results.pop_front().unwrap_or_else(|| {
+                Ok(Verification {
+                    status: VerificationStatus::Unknown,
+                    fingerprints: Vec::new(),
+                })
+            })
+        }
+
+        fn recover(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &mut ExecutionContext,
+        ) -> Result<RecoveryOutcome, ServctlError> {
+            Err(ServctlError::unsupported("runtime backend uses inverse recovery"))
+        }
+
+        fn recovery_mode(&self) -> RecoveryMode {
+            RecoveryMode::Runtime
+        }
+
+        fn capture_previous_state(
+            &mut self,
+            _plan: &OperationPlan,
+            _context: &dyn ReadContext,
+        ) -> Result<BTreeMap<String, String>, ServctlError> {
+            self.calls.push("capture_previous_state".to_string());
+            self.evidence.clone().ok_or_else(|| {
+                ServctlError::execution("fake previous-state capture failure")
+            })
+        }
+
+        fn recover_runtime(
+            &mut self,
+            _plan: &OperationPlan,
+            evidence: &BTreeMap<String, String>,
+            _context: &mut ExecutionContext,
+        ) -> Result<RecoveryOutcome, ServctlError> {
+            self.calls.push("recover_runtime".to_string());
+            self.recovered_evidence = Some(evidence.clone());
+            self.recover_result
+                .clone()
+                .unwrap_or(Ok(RecoveryOutcome::Unknown))
+        }
+    }
+
+    #[derive(Default)]
     struct FakeStore {
         locked: bool,
         intents: Vec<OperationId>,
@@ -1174,6 +1374,9 @@ mod tests {
         fail_finish: bool,
         fail_finish_once: bool,
         fail_recovery_step: bool,
+        runtime_intents: Vec<OperationId>,
+        evidence: Option<BTreeMap<String, String>>,
+        evidence_owner: Option<OperationId>,
     }
 
     impl OperationStore for FakeStore {
@@ -1205,6 +1408,38 @@ mod tests {
             self.recovery_intents.push(plan.operation_id.clone());
             self.recovery_intent = Some(plan.clone());
             Ok(())
+        }
+
+        fn persist_runtime_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+            if self.fail_persist {
+                return Err(ServctlError::execution("fake intent failure"));
+            }
+            self.runtime_intents.push(plan.operation_id.clone());
+            self.intent = Some(plan.clone());
+            Ok(())
+        }
+
+        fn record_state_evidence(
+            &mut self,
+            operation_id: &OperationId,
+            evidence: &BTreeMap<String, String>,
+        ) -> Result<(), ServctlError> {
+            self.evidence = Some(evidence.clone());
+            self.evidence_owner = Some(operation_id.clone());
+            self.steps
+                .push((StepEvent::Verification, "previous_state".to_string()));
+            Ok(())
+        }
+
+        fn state_evidence(
+            &mut self,
+            operation_id: &OperationId,
+        ) -> Result<Option<BTreeMap<String, String>>, ServctlError> {
+            Ok(self
+                .evidence_owner
+                .as_ref()
+                .filter(|owner| *owner == operation_id)
+                .and(self.evidence.clone()))
         }
 
         fn clear_quarantine(
@@ -1420,6 +1655,172 @@ mod tests {
             110,
             CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
         )
+    }
+
+    fn runtime_evidence() -> BTreeMap<String, String> {
+        BTreeMap::from([("state".to_string(), "before".to_string())])
+    }
+
+    fn runtime_backend() -> FakeRuntimeBackend {
+        FakeRuntimeBackend {
+            current: vec![fingerprint(&before())],
+            apply_result: Some(Ok(ApplyOutcome::Changed)),
+            verify_results: VecDeque::from([Ok(Verification {
+                status: VerificationStatus::Matches,
+                fingerprints: vec![fingerprint(&after())],
+            })]),
+            recover_result: Some(Ok(RecoveryOutcome::Restored(vec![fingerprint(&before())]))),
+            evidence: Some(runtime_evidence()),
+            ..Default::default()
+        }
+    }
+
+    fn execute_runtime<S: OperationStore>(
+        engine: &mut MutationEngine<S, FakeRuntimeBackend>,
+        plan: &OperationPlan,
+        principal: &Principal,
+    ) -> Result<OperationReport, ServctlError> {
+        let context = TestContext::new();
+        let mut token = ConfirmationToken::issue(plan, "alice", 100, 50).unwrap();
+        engine.execute(
+            plan.clone(),
+            &context,
+            principal,
+            &mut token,
+            110,
+            CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+        )
+    }
+
+    #[test]
+    fn runtime_execute_journals_evidence_before_apply() {
+        let plan = plan();
+        let mut engine = MutationEngine::new(FakeStore::default(), runtime_backend());
+        let report = execute_runtime(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        let store = engine.store();
+        assert!(store.intents.is_empty(), "file intent path must not be used");
+        assert_eq!(store.runtime_intents, vec![plan.operation_id.clone()]);
+        let apply_index = store
+            .steps
+            .iter()
+            .position(|(_, label)| label == "apply")
+            .expect("apply step missing");
+        let evidence_index = store
+            .steps
+            .iter()
+            .position(|(_, label)| label == "previous_state")
+            .expect("previous-state evidence step missing");
+        assert!(
+            evidence_index < apply_index,
+            "evidence must be durable before the first native mutation"
+        );
+        assert!(store.steps.contains(&(
+            StepEvent::StepStarted,
+            "apply".to_string()
+        )));
+    }
+
+    #[test]
+    fn runtime_apply_failure_recovers_by_inverse() {
+        let plan = plan();
+        let mut backend = runtime_backend();
+        backend.apply_result = Some(Err(ServctlError::execution("injected apply failure")));
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Mismatch,
+            fingerprints: vec![fingerprint(&after())],
+        })]);
+        let mut engine = MutationEngine::new(FakeStore::default(), backend);
+        let report = execute_runtime(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RolledBack);
+        let backend = engine.backend();
+        assert!(backend.calls.iter().any(|call| call == "recover_runtime"));
+        assert!(!backend.calls.iter().any(|call| call == "recover"));
+        assert_eq!(backend.recovered_evidence, Some(runtime_evidence()));
+    }
+
+    #[test]
+    fn runtime_missing_evidence_is_recovery_required() {
+        let plan = plan();
+        let mut backend = runtime_backend();
+        backend.apply_result = Some(Err(ServctlError::execution("injected apply failure")));
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Mismatch,
+            fingerprints: vec![fingerprint(&after())],
+        })]);
+        let store = FakeStore::default();
+        // Simulate a store without evidence support: capture still records via
+        // the default trait method, which is unsupported and must fail closed
+        // before any native mutation.
+        struct NoEvidenceStore(FakeStore);
+        impl OperationStore for NoEvidenceStore {
+            fn acquire_lock(&mut self) -> Result<(), ServctlError> {
+                self.0.acquire_lock()
+            }
+            fn persist_intent(
+                &mut self,
+                plan: &OperationPlan,
+                recovery: &RecoveryMaterial,
+            ) -> Result<(), ServctlError> {
+                self.0.persist_intent(plan, recovery)
+            }
+            fn persist_runtime_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+                self.0.persist_runtime_intent(plan)
+            }
+            fn record_step(
+                &mut self,
+                operation_id: &OperationId,
+                event: StepEvent,
+                native_operation: &str,
+                status: Option<NativeStatus>,
+                error: Option<ErrorRecord>,
+            ) -> Result<(), ServctlError> {
+                self.0
+                    .record_step(operation_id, event, native_operation, status, error)
+            }
+            fn record_audit(&mut self, event: AuditEvent) -> Result<(), ServctlError> {
+                self.0.record_audit(event)
+            }
+            fn finish(
+                &mut self,
+                plan: &OperationPlan,
+                outcome: OperationOutcome,
+                original_error: Option<ErrorRecord>,
+                recovery_error: Option<ErrorRecord>,
+            ) -> Result<(), ServctlError> {
+                self.0
+                    .finish(plan, outcome, original_error, recovery_error)
+            }
+            fn release_lock(&mut self) -> Result<(), ServctlError> {
+                self.0.release_lock()
+            }
+            fn intent(
+                &mut self,
+                operation_id: &OperationId,
+            ) -> Result<Option<OperationPlan>, ServctlError> {
+                self.0.intent(operation_id)
+            }
+            fn get(
+                &mut self,
+                operation_id: &OperationId,
+            ) -> Result<Option<OperationRecord>, ServctlError> {
+                self.0.get(operation_id)
+            }
+            fn reconcile(
+                &mut self,
+                operation_id: &OperationId,
+            ) -> Result<OperationRecord, ServctlError> {
+                self.0.reconcile(operation_id)
+            }
+        }
+        let mut engine = MutationEngine::new(NoEvidenceStore(store), backend);
+        let error = execute_runtime(&mut engine, &plan, &root_principal()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        let backend = engine.backend();
+        assert!(
+            !backend.calls.iter().any(|call| call == "apply"),
+            "no native mutation may run without durable evidence"
+        );
     }
 
     fn unresolved_store(
@@ -2168,5 +2569,65 @@ mod tests {
         assert_eq!(engine.backend().calls.join(","), "verify");
         let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
         assert_eq!(record.phase, OperationState::Succeeded);
+    }
+
+    #[test]
+    fn runtime_explicit_recovery_uses_and_copies_journaled_evidence() {
+        let directory = TestDir::new();
+        let original = plan();
+        let paths = FileStatePaths::for_testing(&directory.path);
+        let mut store = FileOperationStore::new(paths.clone());
+        store.acquire_lock().unwrap();
+        store.persist_runtime_intent(&original).unwrap();
+        store
+            .record_state_evidence(&original.operation_id, &runtime_evidence())
+            .unwrap();
+        let unresolved = store.reconcile(&original.operation_id).unwrap();
+        assert_eq!(unresolved.phase, OperationState::RecoveryRequired);
+        store.release_lock().unwrap();
+
+        let mut backend = runtime_backend();
+        backend.current = vec![fingerprint(&after())];
+        let mut engine = MutationEngine::new(FileOperationStore::new(paths.clone()), backend);
+        let recovery_plan = engine.recovery_plan(&original.operation_id).unwrap();
+        let context = TestContext::new();
+        let principal = root_principal();
+        let mut token = ConfirmationToken::issue(&recovery_plan, "alice", 100, 50).unwrap();
+        let report = engine
+            .recover(
+                recovery_plan.clone(),
+                &context,
+                &principal,
+                &mut token,
+                110,
+                CorrelationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(report.outcome, OperationOutcome::RolledBack);
+        assert_eq!(
+            engine.backend().recovered_evidence,
+            Some(runtime_evidence())
+        );
+
+        // The evidence is copied into the linked recovery operation journal
+        // and preserved on the original operation.
+        let mut store = FileOperationStore::new(paths);
+        assert_eq!(
+            store.state_evidence(&recovery_plan.operation_id).unwrap(),
+            Some(runtime_evidence())
+        );
+        assert_eq!(
+            store.state_evidence(&original.operation_id).unwrap(),
+            Some(runtime_evidence())
+        );
+        // Runtime-state operations never gain file recovery material.
+        assert!(
+            !directory
+                .path
+                .join("operations")
+                .join(recovery_plan.operation_id.as_str())
+                .join("recovery/manifest.json")
+                .exists()
+        );
     }
 }

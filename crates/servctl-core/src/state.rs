@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -151,6 +153,39 @@ pub trait OperationStore {
         let _ = plan;
         Err(ServctlError::unsupported(
             "explicit recovery is not supported by this store",
+        ))
+    }
+    /// Persist the immutable intent and journal for a runtime-state operation
+    /// (ADR-0013) that has no file recovery material. The default is fail-closed.
+    fn persist_runtime_intent(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        let _ = plan;
+        Err(ServctlError::unsupported(
+            "runtime-state intent persistence is not supported by this store",
+        ))
+    }
+    /// Journal previous-state evidence captured immediately before a
+    /// runtime-state mutation (ADR-0013 recover-by-inverse). The default is
+    /// fail-closed.
+    fn record_state_evidence(
+        &mut self,
+        operation_id: &OperationId,
+        evidence: &BTreeMap<String, String>,
+    ) -> Result<(), ServctlError> {
+        let _ = (operation_id, evidence);
+        Err(ServctlError::unsupported(
+            "runtime-state evidence is not supported by this store",
+        ))
+    }
+    /// Read back journaled previous-state evidence for a runtime-state
+    /// operation, used to build linked inverse recovery. The default is
+    /// fail-closed.
+    fn state_evidence(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<Option<BTreeMap<String, String>>, ServctlError> {
+        let _ = operation_id;
+        Err(ServctlError::unsupported(
+            "runtime-state evidence is not supported by this store",
         ))
     }
     /// Clear quarantine only after a linked recovery has verified restoration.

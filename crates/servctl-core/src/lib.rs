@@ -38,7 +38,7 @@ pub use model::{
     ServiceUnitStatus, SwapEntry, SystemInfo, UserEntry,
 };
 pub use mutation::{
-    ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
+    ApplyOutcome, MutationBackend, MutationEngine, RecoveryMode, RecoveryOutcome, Verification,
     VerificationStatus,
 };
 pub use operation::{OperationDescriptor, ReadOperation, ReadOutput, RiskClass};
