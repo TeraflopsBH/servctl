@@ -655,6 +655,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "servctl-api"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "servctl-backends",
+ "servctl-core",
+ "servctl-modules",
+]
+
+[[package]]
 name = "servctl-backends"
 version = "0.1.0"
 dependencies = [
@@ -673,6 +685,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "servctl-api",
  "servctl-backends",
  "servctl-core",
  "servctl-modules",
