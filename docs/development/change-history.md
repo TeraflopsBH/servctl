@@ -2,6 +2,17 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI apply matrix completed with account modify at `ba104b5`
+
+Extended the pty-driven TUI validation matrix with the `accounts user modify`
+multi-step form (username → gecos → new value). Run `8c7c6797-1000-4ae7-969a-1eff22344677`
+passed all four scenarios — service start, account user create, account user
+modify (gecos verified as `TUI Modified`), and hostname set with restoration —
+with the operation journal recording every mutation succeeded and native state
+matching. A config-revision mismatch attempt (`94880549`) is preserved as a
+failed run. Every approved mutation kind now has disposable-VM apply evidence
+through the TUI. No TUI apply was executed on the development host.
+
 ## 2026-12-29 — TUI mutation apply matrix in the disposable VM at `763f415`
 
 Extended the pty-driven TUI validation to a three-scenario matrix in the

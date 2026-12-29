@@ -189,10 +189,10 @@ passed **243 Rust tests** (including **22 TUI tests**), **37 Python VM-harness
 tests**, and **12 packaging tests**. The TUI now provides plan → confirm →
 apply for every approved mutation (hostname, service, and account create/
 modify) through the same engines and confirmation tokens as the CLI. TUI
-apply was validated in the disposable VM (run `ce29669d-f558-4518-b0ba-380b968edb56`:
-service start, account user create, and hostname set each driven through plan
-confirmation and apply, with the journal recording every mutation succeeded);
-no TUI apply was executed on the development host.
+apply was validated in the disposable VM (run `8c7c6797-1000-4ae7-969a-1eff22344677`:
+service start, account user create, account user modify, and hostname set each
+driven through plan confirmation and apply, with the journal recording every
+mutation succeeded); no TUI apply was executed on the development host.
 
 Packaging at the same revision was verified reproducible: two independent
 Debian 13 container builds produced byte-identical artifacts (main package
