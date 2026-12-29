@@ -58,6 +58,19 @@ For service and package mutations, recovery does not restore files. Instead:
    operator confirmation as a linked recovery operation; servctl does not
    automatically remove or downgrade packages.
 
+### Risk classification under ADR-0004
+
+The recover-by-inverse policy maps onto the ADR-0004 risk classes as follows:
+
+- service `start`/`stop`/`restart` and `enable`/`disable` are `recoverable`:
+  the previous active/enabled state is captured before mutation and the
+  inverse operation restores it;
+- package install/upgrade/repository operations are `irreversible` for
+  confirmation purposes: servctl does not provide or promise package
+  rollback, so they require exact stable target identification and separate
+  typed destructive confirmation under ADR-0004, with recovery limited to the
+  native dpkg/apt repair path described above.
+
 ### Why this fits schema 1
 
 The previous-state evidence is journal data (step events and audit records),
