@@ -1209,6 +1209,9 @@ mod tests {
         fn accounts(&self) -> &dyn AccountsReader {
             panic!("not used by accounts mutation tests")
         }
+        fn network(&self) -> &dyn servctl_core::NetworkReader {
+            panic!("not used by accounts mutation tests")
+        }
         fn require(&self, _capability: Capability) -> Result<(), ServctlError> {
             Ok(())
         }

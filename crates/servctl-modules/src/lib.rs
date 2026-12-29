@@ -152,6 +152,52 @@ impl AccountsModule {
     }
 }
 
+pub struct NetworkModule;
+
+impl NetworkModule {
+    pub fn descriptor() -> ModuleDescriptor {
+        ModuleDescriptor {
+            id: "network",
+            name: "Network",
+            description: "Read-only interface, route, and resolver inspection",
+            version: "0.1.0",
+            capabilities: vec![Capability::SystemRead],
+            operations: vec![
+                OperationDescriptor {
+                    id: "network.interfaces",
+                    operation_type: "read",
+                    request_schema: "network.interfaces.request.v1",
+                    plan_schema: "network.interfaces.plan.v1",
+                    output_schema: "network.interfaces.output.v1",
+                    resources: vec!["network"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "network.routes",
+                    operation_type: "read",
+                    request_schema: "network.routes.request.v1",
+                    plan_schema: "network.routes.plan.v1",
+                    output_schema: "network.routes.output.v1",
+                    resources: vec!["network"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "network.dns",
+                    operation_type: "read",
+                    request_schema: "network.dns.request.v1",
+                    plan_schema: "network.dns.plan.v1",
+                    output_schema: "network.dns.output.v1",
+                    resources: vec!["network"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+            ],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +258,18 @@ mod tests {
         for operation in mutations {
             assert_eq!(operation.risk, RiskClass::Reversible);
             assert_eq!(operation.capabilities, vec![Capability::SystemAccountsSet]);
+        }
+    }
+
+    #[test]
+    fn network_descriptor_is_read_only() {
+        let network = NetworkModule::descriptor();
+        assert_eq!(network.id, "network");
+        assert_eq!(network.operations.len(), 3);
+        for operation in &network.operations {
+            assert_eq!(operation.risk, RiskClass::ReadOnly);
+            assert_eq!(operation.operation_type, "read");
+            assert_eq!(operation.capabilities, vec![Capability::SystemRead]);
         }
     }
 

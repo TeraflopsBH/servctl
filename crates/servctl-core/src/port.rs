@@ -17,3 +17,10 @@ pub trait ServicesReader {
 pub trait AccountsReader {
     fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError>;
 }
+
+/// Read-only network discovery: interfaces, routes, and resolver configuration.
+pub trait NetworkReader {
+    fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError>;
+    fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError>;
+    fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError>;
+}

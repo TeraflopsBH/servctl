@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    AccountsReader, Capability, Config, PackageStatusReader, ServctlError, ServicesReader,
-    SystemInfoReader,
+    AccountsReader, Capability, Config, NetworkReader, PackageStatusReader, ServctlError,
+    ServicesReader, SystemInfoReader,
 };
 
 pub trait ReadContext {
@@ -11,6 +11,7 @@ pub trait ReadContext {
     fn package_status(&self) -> &dyn PackageStatusReader;
     fn services(&self) -> &dyn ServicesReader;
     fn accounts(&self) -> &dyn AccountsReader;
+    fn network(&self) -> &dyn NetworkReader;
     fn require(&self, capability: Capability) -> Result<(), ServctlError>;
 }
 
@@ -21,6 +22,7 @@ pub struct ReadBackends<'a> {
     pub packages: &'a dyn PackageStatusReader,
     pub services: &'a dyn ServicesReader,
     pub accounts: &'a dyn AccountsReader,
+    pub network: &'a dyn NetworkReader,
 }
 
 pub struct LocalReadContext<'a> {
@@ -66,6 +68,10 @@ impl ReadContext for LocalReadContext<'_> {
 
     fn accounts(&self) -> &dyn AccountsReader {
         self.backends.accounts
+    }
+
+    fn network(&self) -> &dyn NetworkReader {
+        self.backends.network
     }
 
     fn require(&self, capability: Capability) -> Result<(), ServctlError> {
@@ -129,6 +135,21 @@ mod tests {
     struct FakePackages;
     struct FakeServices;
     struct FakeAccounts;
+    struct FakeNetwork;
+
+    impl NetworkReader for FakeNetwork {
+        fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError> {
+            Ok(crate::DnsConfig {
+                nameservers: Vec::new(),
+            })
+        }
+    }
 
     impl SystemInfoReader for FakeSystem {
         fn read_system_info(&self) -> Result<SystemInfo, ServctlError> {
@@ -175,21 +196,28 @@ mod tests {
         packages: &'a FakePackages,
         services: &'a FakeServices,
         accounts: &'a FakeAccounts,
+        network: &'a FakeNetwork,
     ) -> ReadBackends<'a> {
         ReadBackends {
             system,
             packages,
             services,
             accounts,
+            network,
         }
     }
 
     #[test]
     fn read_context_enforces_capabilities() {
-        let (system, packages, services, accounts) =
-            (FakeSystem, FakePackages, FakeServices, FakeAccounts);
+        let (system, packages, services, accounts, network) = (
+            FakeSystem,
+            FakePackages,
+            FakeServices,
+            FakeAccounts,
+            FakeNetwork,
+        );
         let context = LocalReadContext::new(
-            backends(&system, &packages, &services, &accounts),
+            backends(&system, &packages, &services, &accounts, &network),
             [Capability::SystemRead],
         );
         assert!(context.require(Capability::SystemRead).is_ok());
@@ -199,12 +227,17 @@ mod tests {
 
     #[test]
     fn read_context_carries_validated_configuration() {
-        let (system, packages, services, accounts) =
-            (FakeSystem, FakePackages, FakeServices, FakeAccounts);
+        let (system, packages, services, accounts, network) = (
+            FakeSystem,
+            FakePackages,
+            FakeServices,
+            FakeAccounts,
+            FakeNetwork,
+        );
         let config =
             crate::Config::parse("schema_version = 1\n[core]\nlog_level = \"debug\"\n").unwrap();
         let context = LocalReadContext::new(
-            backends(&system, &packages, &services, &accounts),
+            backends(&system, &packages, &services, &accounts, &network),
             [Capability::SystemRead],
         )
         .with_config(config);

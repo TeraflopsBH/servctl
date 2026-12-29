@@ -33,8 +33,9 @@ pub use error::{
 };
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{
-    AccountsDirectory, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry, PackageStatus,
-    ServiceUnitStatus, SystemInfo, UserEntry,
+    AccountsDirectory, DnsConfig, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry,
+    NetworkAddress, NetworkInterface, PackageStatus, RouteEntry, ServiceUnitStatus, SystemInfo,
+    UserEntry,
 };
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryOutcome, Verification,
@@ -47,7 +48,9 @@ pub use plan::{
     PlannedChange, PrivilegeLevel, RecoveryPolicy, StateFingerprint, VerificationPolicy,
     canonical_json, digest_json, is_sha256,
 };
-pub use port::{AccountsReader, PackageStatusReader, ServicesReader, SystemInfoReader};
+pub use port::{
+    AccountsReader, NetworkReader, PackageStatusReader, ServicesReader, SystemInfoReader,
+};
 pub use registry::{ModuleDescriptor, ModuleRegistry};
 pub use state::{
     AuditEvent, NativeStatus, OperationDetails, OperationRecord, OperationReport, OperationStore,

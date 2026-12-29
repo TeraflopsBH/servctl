@@ -968,6 +968,21 @@ mod tests {
 
     struct FakeServices;
     struct FakeAccounts;
+    struct FakeNetwork;
+
+    impl crate::NetworkReader for FakeNetwork {
+        fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError> {
+            Ok(crate::DnsConfig {
+                nameservers: Vec::new(),
+            })
+        }
+    }
 
     impl crate::ServicesReader for FakeServices {
         fn read_services(&self) -> Result<Vec<crate::ServiceUnitStatus>, ServctlError> {
@@ -990,6 +1005,7 @@ mod tests {
         packages: FakePackages,
         services: FakeServices,
         accounts: FakeAccounts,
+        network: FakeNetwork,
     }
 
     impl TestContext {
@@ -1000,6 +1016,7 @@ mod tests {
                 packages: FakePackages,
                 services: FakeServices,
                 accounts: FakeAccounts,
+                network: FakeNetwork,
             }
         }
     }
@@ -1023,6 +1040,10 @@ mod tests {
 
         fn accounts(&self) -> &dyn crate::AccountsReader {
             &self.accounts
+        }
+
+        fn network(&self) -> &dyn crate::NetworkReader {
+            &self.network
         }
 
         fn require(&self, _capability: Capability) -> Result<(), ServctlError> {

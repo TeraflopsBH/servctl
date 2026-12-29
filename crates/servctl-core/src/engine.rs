@@ -55,6 +55,15 @@ impl ReadEngine {
                 context.services().read_services().map(ReadOutput::Services)
             }
             ReadOperation::Accounts => context.accounts().read_accounts().map(ReadOutput::Accounts),
+            ReadOperation::NetworkInterfaces => context
+                .network()
+                .read_interfaces()
+                .map(ReadOutput::NetworkInterfaces),
+            ReadOperation::NetworkRoutes => context
+                .network()
+                .read_routes()
+                .map(ReadOutput::NetworkRoutes),
+            ReadOperation::NetworkDns => context.network().read_dns().map(ReadOutput::NetworkDns),
         }
     }
 }
@@ -68,14 +77,40 @@ mod tests {
     use crate::operation::OperationDescriptor;
     use crate::registry::ModuleDescriptor;
     use crate::{
-        AccountsDirectory, AccountsReader, Capability, PackageStatus, PackageStatusReader,
-        ServiceUnitStatus, ServicesReader, SystemInfo, SystemInfoReader,
+        AccountsDirectory, AccountsReader, Capability, NetworkReader, PackageStatus,
+        PackageStatusReader, ServiceUnitStatus, ServicesReader, SystemInfo, SystemInfoReader,
     };
 
     struct FakeSystem;
     struct FakePackages;
     struct FakeServices;
     struct FakeAccounts;
+    struct FakeNetwork;
+
+    impl NetworkReader for FakeNetwork {
+        fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError> {
+            Ok(vec![crate::NetworkInterface {
+                name: "eth0".to_string(),
+                mac: "00:11:22:33:44:55".to_string(),
+                mtu: 1500,
+                operstate: "up".to_string(),
+                addresses: vec![crate::NetworkAddress {
+                    family: "inet".to_string(),
+                    local: "192.0.2.10".to_string(),
+                    prefix_len: 24,
+                    scope: "global".to_string(),
+                }],
+            }])
+        }
+        fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError> {
+            Ok(crate::DnsConfig {
+                nameservers: vec!["192.0.2.1".to_string()],
+            })
+        }
+    }
 
     impl AccountsReader for FakeAccounts {
         fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError> {
@@ -103,6 +138,7 @@ mod tests {
             packages: &FakePackages,
             services: &FakeServices,
             accounts: &FakeAccounts,
+            network: &FakeNetwork,
         };
         LocalReadContext::new(backends, capabilities)
     }

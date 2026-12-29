@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
+use crate::model::{DnsConfig, NetworkInterface, RouteEntry};
 use crate::{AccountsDirectory, PackageStatus, ServiceUnitStatus, SystemInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,9 @@ pub enum ReadOperation {
     PackagesStatus,
     SystemServices,
     Accounts,
+    NetworkInterfaces,
+    NetworkRoutes,
+    NetworkDns,
 }
 
 impl ReadOperation {
@@ -39,6 +43,9 @@ impl ReadOperation {
             Self::PackagesStatus => "packages.status",
             Self::SystemServices => "system.services",
             Self::Accounts => "accounts.directory",
+            Self::NetworkInterfaces => "network.interfaces",
+            Self::NetworkRoutes => "network.routes",
+            Self::NetworkDns => "network.dns",
         }
     }
 
@@ -48,6 +55,9 @@ impl ReadOperation {
             Self::PackagesStatus => Capability::PackagesRead,
             Self::SystemServices => Capability::SystemRead,
             Self::Accounts => Capability::SystemRead,
+            Self::NetworkInterfaces => Capability::SystemRead,
+            Self::NetworkRoutes => Capability::SystemRead,
+            Self::NetworkDns => Capability::SystemRead,
         }
     }
 }
@@ -59,4 +69,7 @@ pub enum ReadOutput {
     PackagesStatus(PackageStatus),
     Services(Vec<ServiceUnitStatus>),
     Accounts(AccountsDirectory),
+    NetworkInterfaces(Vec<NetworkInterface>),
+    NetworkRoutes(Vec<RouteEntry>),
+    NetworkDns(DnsConfig),
 }

@@ -54,6 +54,18 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "accounts directory",
         summary: "read-only passwd and group account inspection",
     },
+    OperationItem {
+        id: "network interfaces",
+        summary: "read-only interface and address inspection",
+    },
+    OperationItem {
+        id: "network routes",
+        summary: "read-only routing table inspection",
+    },
+    OperationItem {
+        id: "network dns",
+        summary: "read-only resolver configuration inspection",
+    },
 ];
 
 /// Which screen the application currently shows.

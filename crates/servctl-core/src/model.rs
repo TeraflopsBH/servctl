@@ -74,3 +74,38 @@ pub struct DoctorCheck {
 pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
 }
+
+/// One IP address assigned to a network interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkAddress {
+    pub family: String,
+    pub local: String,
+    pub prefix_len: u32,
+    pub scope: String,
+}
+
+/// One network interface with its assigned addresses (read-only inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkInterface {
+    pub name: String,
+    pub mac: String,
+    pub mtu: u32,
+    pub operstate: String,
+    pub addresses: Vec<NetworkAddress>,
+}
+
+/// One routing table entry (read-only inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouteEntry {
+    pub destination: String,
+    pub gateway: Option<String>,
+    pub interface: Option<String>,
+    pub protocol: Option<String>,
+    pub metric: Option<u32>,
+}
+
+/// Resolver configuration from resolv.conf (read-only inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DnsConfig {
+    pub nameservers: Vec<String>,
+}

@@ -6,8 +6,8 @@ use std::process;
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
-    AccountsBackend, AccountsMutationBackend, HostnameBackend, PackageStatusBackend,
-    SystemInfoBackend, SystemdBackend,
+    AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
+    PackageStatusBackend, SystemInfoBackend, SystemdBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -16,7 +16,7 @@ use servctl_core::{
     ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
 use servctl_modules::{
-    AccountsModule, HostnameModule, PackagesModule, ServicesModule, SystemModule,
+    AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, SystemModule,
 };
 
 #[derive(Debug, Parser)]
@@ -46,9 +46,12 @@ enum Commands {
     /// Inspect package status without refreshing APT or changing dpkg state.
     #[command(subcommand)]
     Packages(PackagesCommands),
-    /// Read-only local user and group account inspection.
+    /// Read-only local user and group account inspection and account mutation.
     #[command(subcommand)]
     Accounts(AccountsCommands),
+    /// Read-only network interface, route, and resolver inspection.
+    #[command(subcommand)]
+    Network(NetworkCommands),
     /// Inspect and recover durable operations.
     #[command(subcommand)]
     Operations(mutation::OperationsCommands),
@@ -105,6 +108,16 @@ enum GroupCommands {
 }
 
 #[derive(Debug, Subcommand)]
+enum NetworkCommands {
+    /// List network interfaces and their addresses without changing them.
+    Interfaces,
+    /// List routing table entries without changing them.
+    Routes,
+    /// Show resolver nameservers from resolv.conf without changing them.
+    Dns,
+}
+
+#[derive(Debug, Subcommand)]
 enum PackagesCommands {
     /// Summarize the local dpkg status database.
     Status,
@@ -152,12 +165,14 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
     let package_backend = PackageStatusBackend::new();
     let services_backend = SystemdBackend::new();
     let accounts_backend = AccountsBackend::new();
+    let network_backend = NetworkBackend::new();
     let context = LocalReadContext::new(
         ReadBackends {
             system: &system_backend,
             packages: &package_backend,
             services: &services_backend,
             accounts: &accounts_backend,
+            network: &network_backend,
         },
         [Capability::SystemRead, Capability::PackagesRead],
     )
@@ -181,6 +196,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Accounts(command)) => {
             execute_accounts(command, cli.json, &engine, &context)?;
+        }
+        Some(Commands::Network(command)) => {
+            execute_network(command, cli.json, &engine, &context)?;
         }
         Some(Commands::Packages(PackagesCommands::Status)) => {
             let status = read_package_status(&engine, &context)?;
@@ -218,6 +236,7 @@ fn built_in_registry() -> Result<ModuleRegistry, ServctlError> {
     registry.register(HostnameModule::descriptor())?;
     registry.register(PackagesModule::descriptor())?;
     registry.register(AccountsModule::descriptor())?;
+    registry.register(NetworkModule::descriptor())?;
     Ok(registry)
 }
 
@@ -229,6 +248,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(PackageStatusBackend::descriptor())?;
     registry.register(AccountsBackend::descriptor())?;
     registry.register(AccountsMutationBackend::descriptor())?;
+    registry.register(NetworkBackend::descriptor())?;
     Ok(registry)
 }
 
@@ -278,6 +298,82 @@ fn read_accounts(
             "read engine returned the wrong accounts output type",
         )),
     }
+}
+
+fn execute_network(
+    command: NetworkCommands,
+    json: bool,
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    match command {
+        NetworkCommands::Interfaces => {
+            let interfaces = match engine.execute(ReadOperation::NetworkInterfaces, context)? {
+                ReadOutput::NetworkInterfaces(interfaces) => interfaces,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network interfaces output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(interfaces))?;
+            } else {
+                for interface in &interfaces {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        interface.name, interface.mtu, interface.operstate, interface.mac
+                    );
+                    for address in &interface.addresses {
+                        println!(
+                            "  {:}\t{:}\t{:}",
+                            address.family, address.local, address.prefix_len
+                        );
+                    }
+                }
+            }
+        }
+        NetworkCommands::Routes => {
+            let routes = match engine.execute(ReadOperation::NetworkRoutes, context)? {
+                ReadOutput::NetworkRoutes(routes) => routes,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network routes output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(routes))?;
+            } else {
+                for route in &routes {
+                    println!(
+                        "{}\t{}\t{}",
+                        route.destination,
+                        route.gateway.as_deref().unwrap_or("-"),
+                        route.interface.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+        NetworkCommands::Dns => {
+            let dns = match engine.execute(ReadOperation::NetworkDns, context)? {
+                ReadOutput::NetworkDns(dns) => dns,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network dns output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(dns))?;
+            } else {
+                for nameserver in &dns.nameservers {
+                    println!("nameserver {nameserver}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute_accounts(

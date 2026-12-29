@@ -651,9 +651,9 @@ mod tests {
 
     use servctl_core::{
         AccountsDirectory, AccountsReader, ConfirmationToken, CorrelationId, IdentityAttribution,
-        LocalReadContext, MutationEngine, OperationOutcome, OperationReport, OperationStore,
-        PackageStatus, PackageStatusReader, Principal, ReadBackends, ServicesReader, SystemInfo,
-        SystemInfoReader,
+        LocalReadContext, MutationEngine, NetworkReader, OperationOutcome, OperationReport,
+        OperationStore, PackageStatus, PackageStatusReader, Principal, ReadBackends,
+        ServicesReader, SystemInfo, SystemInfoReader,
     };
 
     use super::*;
@@ -663,6 +663,21 @@ mod tests {
     struct FakePackages;
     struct FakeServices;
     struct FakeAccounts;
+    struct FakeNetwork;
+
+    impl NetworkReader for FakeNetwork {
+        fn read_interfaces(&self) -> Result<Vec<servctl_core::NetworkInterface>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_routes(&self) -> Result<Vec<servctl_core::RouteEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_dns(&self) -> Result<servctl_core::DnsConfig, ServctlError> {
+            Ok(servctl_core::DnsConfig {
+                nameservers: Vec::new(),
+            })
+        }
+    }
 
     impl AccountsReader for FakeAccounts {
         fn read_accounts(&self) -> Result<AccountsDirectory, ServctlError> {
@@ -920,12 +935,14 @@ mod tests {
         let packages = FakePackages;
         let services = FakeServices;
         let accounts = FakeAccounts;
+        let network = FakeNetwork;
         let context = LocalReadContext::new(
             ReadBackends {
                 system: &system,
                 packages: &packages,
                 services: &services,
                 accounts: &accounts,
+                network: &network,
             },
             [Capability::SystemHostnameSet],
         );
