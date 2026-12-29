@@ -28,7 +28,7 @@ This document maps every case of the M2 acceptance matrix in `docs/development/p
 | 18 | Audit failure after apply | Pass | `bf1a2b80-4c53-45de-aa96-0e33500cc1dd`: final audit failure left `unknown`/quarantine rather than clean success, with linked recovery and audit history preserved (safety fix `6d7125e`) |
 | 19 | Reboot during operation | Pass | `0d5a02bf-037c-4b79-83cc-ab157c94e370`: stable new boot detected, reconciliation without native replay, separate restoration |
 | 20 | Existing unsupported config | Pass | `dfed8ba7-01e1-4b5d-9654-8ce8dc045122`: ambiguous static/kernel hostnames refused with `unsupported_backend`/exit 4 at plan time; ambiguous state preserved exactly with no operation records |
-| 21 | Reinstall/upgrade/removal | Deferred | Package lifecycle commands are not implemented in the current CLI. Production packaging is deferred by ADR-0007 and the thin installer is a later gate. servctl has no removal or upgrade path that could reset the native hostname; no such behavior is claimed |
+| 21 | Reinstall/upgrade/removal | Pass | `f038ecd2-87e4-4d46-a1db-df2767a28a82` at `1dc0e2e`: fresh install, modified-conffile upgrade/reinstall, removal, purge, and clean reinstall passed; the native hostname and files stayed unchanged, and operation intent, quarantine, unresolved recovery material, and audit data survived removal and purge. The earlier `5981024b-fb69-4551-89d8-a7d064098955` run at `e3cee33` remains the initial package lifecycle evidence. |
 
 ## Operator recovery guidance verification
 
@@ -36,4 +36,4 @@ The operator guidance in `docs/architecture/state-contract.md` and `docs/archite
 
 ## Closure statement
 
-For the declared supported configuration, 20 of 21 matrix cases have passing validated VM development evidence; case 21 is deferred to the packaging gate (ADR-0007) and is outside the current CLI scope. The M2-08 fault-injection and recovery-guidance matrix is therefore complete as development evidence for this configuration. Release acceptance, production packaging, signing/publication/CI infrastructure, and owner release decisions remain separate open gates.
+For the declared supported configuration, all 21 matrix cases now have passing validated VM development evidence; case 21 is covered by the `1dc0e2e` package lifecycle run `f038ecd2-87e4-4d46-a1db-df2767a28a82`, including the config/history preservation policy and native hostname check. The M2-08 fault-injection and recovery-guidance matrix is therefore complete as development evidence for this configuration. Release acceptance, production packaging, signing/publication/CI infrastructure, and owner release decisions remain separate open gates.

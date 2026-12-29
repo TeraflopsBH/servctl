@@ -108,6 +108,31 @@ Two additional runs completed the installer checks:
 These are development VM results for the named local package/repository, not
 production publication approval.
 
+## Operation-state and purge preservation validation
+
+Commit `1dc0e2e65d4ab4e9721f4cddb593c892f0d6d785` extended the lifecycle
+harness with unique operation-intent, quarantine, recovery-material, audit, and
+native-hostname sentinels. The container matrix passed run
+`21084820-6422-4566-9734-a86ea5fb48dd` (results under
+`target/purge-policy/container-evidence/`). A separate disposable Debian 13.8
+QEMU run, `f038ecd2-87e4-4d46-a1db-df2767a28a82`, passed at the same source
+revision. It covered fresh install, modified-conffile upgrade and reinstall,
+removal, purge, clean reinstall, signed repository acceptance/download, and
+tampered-signature rejection while proving that:
+
+- the native hostname and native files remain unchanged;
+- operation intent, quarantine, unresolved recovery material, and audit data
+  survive removal and purge; and
+- no servctl service or maintainer script is introduced.
+
+The package used for this run was built in Debian 13 from `1dc0e2e` with the
+same pinned Rust/Cargo `1.101.0` and reproducible-build environment. Its main
+package SHA-256 is
+`4a6a8c7589744e10fe27ccab57434742da000145dadda6fdf7198b6a40123620`.
+This is development evidence for the named package and VM configuration, not
+production publication approval or a new reproducibility claim; the earlier
+two-build hashes above apply to `e3cee33`.
+
 ## Remaining release gates
 
 Final release version/package revision, release MSRV/toolchain approval,
