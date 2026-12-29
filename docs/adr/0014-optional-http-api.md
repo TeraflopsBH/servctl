@@ -1,9 +1,9 @@
 # ADR-0014: Optional HTTP API transport (M6)
 
-- Status: **Proposed — pending owner review, independent security review, and adversarial tests**
+- Status: **Approved with limits for implementation; remote mutation remains gated on independent security review and adversarial tests**
 - Date: 2026-12-29
 - Review: M6 (plan section 10); implements ADR-0003 (local privileges) and ADR-0009 (test isolation)
-- Owner approval: **pending** — no API listener, socket unit, or remote mutation is authorized by this ADR
+- Owner approval: **approved 2026-12-29 for implementation** — the Unix socket and authenticated loopback HTTP transports may be implemented; any remote/TLS listener or remote mutation still requires the independent security review and adversarial integration tests required by the M6 gate
 
 ## Context
 
@@ -83,5 +83,10 @@ claim.
 
 ## Owner approval
 
-**Pending.** This document is a proposal for owner review, not an accepted
-decision.
+**Approved by the owner on 2026-12-29 for implementation with limits.** The
+transport progression (Unix socket first, authenticated loopback HTTP,
+explicit remote TLS opt-in) is accepted. The M6 gate is unchanged: remote
+mutation additionally requires independent security review and the adversarial
+integration test matrix from the threat model, and no root network listener
+or unrestricted privileged proxy is permitted. Local installation remains
+independent of the API.

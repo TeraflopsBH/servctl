@@ -1,9 +1,9 @@
 # ADR-0013: Runtime-state recovery material for service and package mutations
 
-- Status: **Approved with limits for M3-03 service mutations; M3-04 package mutations remain gated**
+- Status: **Approved for M3-03 service mutations and M3-04 package mutations**
 - Date: 2026-12-29
 - Review: M3-03/M3-04 design gate; implements ADR-0004 (operation lifecycle) and ADR-0005 (file state and locking)
-- Owner approval: **ADR-0013 approved 2026-12-29 for M3-03 service mutations only** — M3-04 package mutations require a separate owner decision; no package mutation is authorized by this approval
+- Owner approval: **approved 2026-12-29 for both M3-03 and M3-04** — service mutations use recover-by-inverse; package mutations follow the no-automatic-rollback policy below
 
 ## Context
 
@@ -120,9 +120,13 @@ separate owner decision; no automatic package rollback exists.
 
 ## Owner approval
 
-**ADR-0013 approved by the owner on 2026-12-29 for M3-03 service mutations
-only** (start/stop/restart/enable/disable with recover-by-inverse). M3-04
-package mutations remain blocked pending a separate owner decision, because
-this approval does not authorize package mutation or any automatic package
-rollback. All implementation remains subject to ADR-0004/ADR-0005 contracts
-and ADR-0009 disposable-VM evidence gates.
+**ADR-0013 approved by the owner on 2026-12-29 for both M3-03 service
+mutations and M3-04 package mutations.** Service mutations use
+recover-by-inverse. Package mutations follow the no-automatic-rollback policy
+above: servctl guarantees intent journaling, native lock respect, signature
+trust, interactive-prompt handling, and verification; interrupted dpkg state
+is recovered through the native dpkg/apt repair path under explicit operator
+confirmation as a linked recovery operation. All implementation remains
+subject to ADR-0004/ADR-0005 contracts and ADR-0009 disposable-VM evidence
+gates, and M3-04 is implemented in separate reviewed increments (refresh
+first, then install/upgrade).

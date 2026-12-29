@@ -1,9 +1,9 @@
 # ADR-0011: Protected storage target policy
 
-- Status: **Proposed — pending owner review**
+- Status: **Approved with limits for implementation; partitioning/formatting (M4-S4) remains separately gated**
 - Date: 2026-12-29
 - Review: M4-S3; implements the M4 high-risk gate and ADR-0009 test-isolation policy
-- Owner approval: **pending** — no storage mutation is authorized or implemented by this ADR
+- Owner approval: **approved 2026-12-29** — storage mutation implementation may proceed under this policy; all mutation testing remains confined to disposable VMs and isolated virtual disks per ADR-0009
 
 ## Context
 
@@ -50,4 +50,8 @@ Owner review of this ADR; then fixture tests for every protected-target category
 
 ## Owner approval
 
-**Pending.** This document is a proposal for owner review, not an accepted decision.
+**Approved by the owner on 2026-12-29.** This policy is accepted for storage
+mutation implementation (M4-S2). Partitioning and formatting (M4-S4) remain
+separately gated on isolated disposable virtual disk tests. No storage
+mutation has been performed on the development host; all mutation evidence
+must come from disposable VMs.

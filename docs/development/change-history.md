@@ -2,6 +2,22 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Owner approvals for ADR-0011, ADR-0013 (M3-04), ADR-0014, and release gates
+
+Recorded the owner's approvals of 2026-12-29: ADR-0011 (protected storage
+targets) is approved for M4-S2 storage mutation implementation with M4-S4
+partitioning/formatting still separately gated; ADR-0013 is extended to M3-04
+package mutations under the no-automatic-rollback policy (irreversible risk,
+typed destructive confirmation, native dpkg/apt repair under operator
+confirmation, separate reviewed increments with refresh first); ADR-0014 and
+the M6 API threat model are approved for implementation with limits (Unix
+socket first, authenticated loopback HTTP, explicit remote TLS opt-in; remote
+mutation still requires independent security review and adversarial tests).
+The release gates are approved in principle as work items; concrete values
+(final version, MSRV, support matrix scope, CI provider, repository endpoints)
+still require owner specification before artifacts are produced or published.
+Updated the ADRs, owner-decisions register, plan, and bootstrap status.
+
 ## 2026-12-29 — TUI apply matrix completed with account modify at `ba104b5`
 
 Extended the pty-driven TUI validation matrix with the `accounts user modify`
