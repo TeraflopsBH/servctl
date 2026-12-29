@@ -130,3 +130,18 @@ confirmation as a linked recovery operation. All implementation remains
 subject to ADR-0004/ADR-0005 contracts and ADR-0009 disposable-VM evidence
 gates, and M3-04 is implemented in separate reviewed increments (refresh
 first, then install/upgrade).
+
+## Implementation evidence (2026-12-29)
+
+Both approved M3-04 increments are complete. Increment 1 `packages.refresh`
+(`4927771`/`f93fc17`) passed VM run `55475aad-4baa-4895-a802-12631bc5c5ee`.
+Increment 2 `packages.install`/`packages.upgrade` (`f0c4cbc`/`a2b1299`) passed
+VM run `4b898d34-d91d-46a5-a505-5ccf739e94c1`: typed destructive dry-run,
+refusal without `--destructive-yes` with no operation records, confirmed
+install, no_change re-install, 1.0→1.1 upgrade, not-installed upgrade refusal,
+injected partial failure ending `recovery_required` with the original record
+preserved, and an operator-confirmed linked recovery performing native
+dpkg/apt repair with a truthful `Unknown` outcome (never a fabricated
+rollback) and verified `recovery_of` linkage. `make check` at `a2b1299`
+passed **259 Rust tests**, **37 Python VM tests**, and **12 packaging
+tests**. Failed earlier attempts are preserved as failed runs.

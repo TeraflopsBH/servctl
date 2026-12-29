@@ -72,9 +72,23 @@ servctl system hostname set new-host --dry-run --json
 servctl accounts users create alice --dry-run
 servctl system services restart demo.service --dry-run
 servctl packages refresh --dry-run
+servctl packages install some-package --dry-run
 ```
 
-Review the plan, then apply with `--yes`.
+Review the plan, then apply with `--yes`. Package install and upgrade are
+destructive operations: they have no automatic rollback and require the
+explicit `--destructive-yes` flag (or an interactive destructive confirmation)
+instead of `--yes`:
+
+```sh
+servctl packages install some-package --destructive-yes
+servctl packages upgrade some-package --destructive-yes
+```
+
+If such an operation ends `recovery_required`, inspect native state read-only,
+then use `servctl operations recover OPERATION_ID --destructive-yes` for native
+dpkg/apt repair. Recovery never restores or fabricates a previous package
+state.
 
 ### Recovery-gated networkd plans
 
