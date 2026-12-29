@@ -80,6 +80,23 @@ part of this comparison because they contain independent build paths; they are
 not the binary/source artifacts being promoted here. A future release process
 must define their normalization or exclude them explicitly.
 
+## Disposable VM package lifecycle evidence
+
+Run `5981024b-fb69-4551-89d8-a7d064098955` passed at `e3cee33` in the
+Debian 13.8 QEMU guest. The guest used an offline Debian 13 tool bundle only
+inside the disposable VM to supply `dpkg-scanpackages` and GnuPG; no production
+credentials or keys were used. The matrix passed fresh install, upgrade with a
+modified conffile, downgrade refusal, explicit downgrade, reinstall, removal,
+reinstall after removal, purge, clean reinstall, native-file/service
+preservation, signed repository acceptance/download, and tampered-signature
+rejection. The package under test was the reproducibly built
+`servctl_0.1.0_amd64.deb` hash listed above. Earlier setup/tool-failure runs
+are preserved under `target/vm-evidence/qemu-debian-13/runs/`.
+
+This is VM evidence for the package lifecycle, not proof that the separate
+`install.sh` workflow or an actual APT repository install/upgrade has passed;
+those release checks remain open.
+
 ## Remaining release gates
 
 Final release version/package revision, release MSRV/toolchain approval,

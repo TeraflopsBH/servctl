@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Disposable VM package lifecycle validation
+
+Recorded disposable Debian 13.8 QEMU run `5981024b-fb69-4551-89d8-a7d064098955` at `e3cee33` in `docs/development/reproducible-build.md`. Using an offline Debian 13 tool bundle confined to the disposable guest, the reproducibly built package passed fresh install, modified-conffile upgrade, downgrade refusal and explicit downgrade, reinstall, removal, purge, clean reinstall, native-file/service preservation, signed repository acceptance/download, and tampered-signature rejection. No production credentials or keys were used, and no development-host package mutation was performed. Earlier setup/tool-failure runs remain preserved. The separate `install.sh` fresh-VM workflow and actual APT repository install/upgrade path remain open release checks.
+
 ## 2026-12-29 — Reproducible development package builds
 
 Commit `e3cee33` fixes `packaging/build_dev_package.py` so a rustup `cargo` symlink is invoked as Cargo rather than resolved to `rustup`, and remaps random source/Cargo target paths out of release binaries. Added a packaging regression test for the proxy case and documented the locked two-build procedure in `docs/development/reproducible-build.md`. At `e3cee33`, `make check` passes **208 Rust tests** (76 backend, 12 CLI, 92 core, 7 module unit, 5 conformance, 16 TUI), **37 Python VM tests**, and **12 packaging tests**. Two independent Debian 13 builds using Rust/Cargo 1.101.0 and fixed `SOURCE_DATE_EPOCH` produced byte-identical `servctl_0.1.0_amd64.deb`, `servctl-dbgsym_0.1.0_amd64.deb`, `servctl_0.1.0.dsc`, `servctl_0.1.0.tar.xz`, and extracted `/usr/bin/servctl`; hashes are recorded in the document. `.buildinfo` and `.changes` remain excluded because they contain build paths. The package remains unsigned `0.1.0`; final release version/package revision, release toolchain policy, signing, and publication remain owner decisions.

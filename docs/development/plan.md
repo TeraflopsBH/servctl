@@ -283,7 +283,7 @@ Release scope is decided using test evidence, not by the number of completed mod
 - [~] Locked reproducible-build process documented and artifacts checked (`docs/development/reproducible-build.md`: two independent Debian 13 builds at `e3cee33` produced identical binary/source artifacts). Final release version/package revision selection remains an owner decision.
 - [ ] Repository Release/InRelease signed, package indexes generated from final artifacts, signatures/checksums verified; no same-version replacement.
 - [ ] Standalone artifacts authenticated with signed manifest/detached signatures and trusted key documentation.
-- [ ] Installer verified on supported fresh VM; apt install/upgrade path on existing VM verified.
+- [~] Disposable Debian 13 VM package lifecycle matrix passed at `5981024b-fb69-4551-89d8-a7d064098955` (install/upgrade/downgrade/reinstall/remove/purge and signed/tampered repository checks). The separate `install.sh` fresh-VM workflow and actual APT repository install/upgrade path remain to be verified.
 - [ ] Uninstall/purge policy tested; native services continue working without servctl.
 - [ ] Known limitations and recovery guidance included in release notes.
 
