@@ -2,6 +2,24 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Proposed ADRs for M3-03/M3-04 recovery material and the M6 API
+
+Drafted two proposals for owner review. [ADR-0013](../adr/0013-runtime-state-recovery.md)
+decides that schema-1 `RecoveryMaterial` remains file-only: service and package
+mutations would use recover-by-inverse with previous-state evidence recorded in
+the append-only operation journal, linked recovery operations, verification and
+quarantine on uncertainty, and no automatic package rollback (native dpkg/apt
+repair under explicit operator confirmation). M3-03/M3-04 mutations remain
+blocked pending owner approval. [ADR-0014](../adr/0014-optional-http-api.md)
+together with [the M6 API threat model](../security/m6-api-threat-model.md)
+proposes the optional HTTP API transport: unprivileged frontend, Unix socket
+with peer credentials first, authenticated loopback HTTP, explicit remote TLS
+opt-in, executor-side re-authorization of every operation, no root network
+listener, and a mandatory adversarial test matrix. No API code, listener, or
+service/package/storage mutation is implemented or authorized by these
+documents. The plan, owner-decisions register, and bootstrap status were
+updated to reference the proposals.
+
 ## 2026-12-29 — Limited network apply release-candidate evidence at `8ca6842`
 
 Built the Debian package at `8ca68428f48423dc6c32483cd07af281e94c208a` in a

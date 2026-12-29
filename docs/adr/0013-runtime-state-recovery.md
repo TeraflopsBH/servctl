@@ -1,0 +1,99 @@
+# ADR-0013: Runtime-state recovery material for service and package mutations
+
+- Status: **Proposed — pending owner review**
+- Date: 2026-12-29
+- Review: M3-03/M3-04 design gate; implements ADR-0004 (operation lifecycle) and ADR-0005 (file state and locking)
+- Owner approval: **pending** — no service or package mutation is authorized or implemented by this ADR
+
+## Context
+
+M3-03 (service start/stop/restart/enable/disable) and M3-04 (APT refresh,
+install, upgrade, and repository operations) are blocked on a recovery-material
+design decision. The schema-1 `RecoveryMaterial` model is file-centric:
+`RecoveryResource` values carry a `resource_key`, a `native_reference`, and a
+SHA-256 `content_digest`, and the engine copies and digest-verifies native
+files before mutation. Service active/enabled state and package install state
+are runtime state, not native files, so they cannot be represented as verified
+file recovery material without extending the engine or schema.
+
+Writing untracked state files outside the operation journal is explicitly not
+a substitute for the journal-first contract and is rejected.
+
+## Decision (proposed)
+
+### Schema 1 remains file-only
+
+`RecoveryMaterial` keeps its schema-1 shape. No abstract (non-file) recovery
+resource types are added. Any future abstract recovery resource requires a
+schema-2 design with an explicit owner compatibility review; the plan digest
+and stored-state compatibility rules are not changed by this ADR.
+
+### Runtime-state operations use recover-by-inverse with journal-bound evidence
+
+For service and package mutations, recovery does not restore files. Instead:
+
+1. **Previous-state capture before mutation.** Immediately before the first
+   native action, servctl reads the current runtime state (for example service
+   active/enabled booleans and unit file state, or package/version and
+   repository state) and records it as typed verification evidence in the
+   append-only operation journal (step/verification events bound to the
+   operation ID and plan digest). This evidence lives inside the journal; no
+   untracked state files are created.
+2. **Inverse-operation recovery.** On failure or external drift after intent
+   persistence, recovery is a new linked operation that re-applies the inverse
+   native action (for example restore the previous active/enabled state) using
+   the same authorization, verification, and audit path as any other
+   operation. The original operation preserves its `recovery_required` history;
+   recovery never rewrites history.
+3. **Verification and quarantine.** Recovery verifies the restored runtime
+   state by readback. If the previous state cannot be determined, the inverse
+   action fails, or verification is uncertain, the operation ends
+   `recovery_required` with quarantine and unresolved recovery material
+   preserved — exactly as for file-centric operations.
+4. **No automatic package rollback.** Package mutations never promise
+   rollback. Servctl guarantees intent journaling, native lock respect,
+   signature trust, interactive-prompt handling, and verification only.
+   Interrupted dpkg state is recovered through the native dpkg/apt repair
+   path (`dpkg --configure -a` / `apt -f install` semantics) under explicit
+   operator confirmation as a linked recovery operation; servctl does not
+   automatically remove or downgrade packages.
+
+### Why this fits schema 1
+
+The previous-state evidence is journal data (step events and audit records),
+not `RecoveryMaterial` resources, so stored-state schema 1 is unchanged. The
+inverse mapping is deterministic from the operation type and the captured
+previous state; it does not alter the plan or its digest.
+
+## Considered alternatives
+
+- **Extend schema 1 with abstract recovery resources.** Rejected for now: it
+  changes stored-state and plan-digest compatibility and needs a separate
+  schema-2 review. It remains a future option if recover-by-inverse proves
+  insufficient for a specific operation.
+- **Write untracked state files outside the journal.** Rejected: violates the
+  journal-first contract and the no-history-rewrite rule.
+- **Block M3-03/M3-04 indefinitely.** Rejected: recover-by-inverse with
+  journal-bound evidence provides a truthful recovery policy without schema
+  changes, while keeping package rollback explicitly out of scope.
+
+## Consequences
+
+M3-03 and M3-04 mutations may be designed and implemented only after owner
+approval of this ADR, with per-operation risk tiers, typed confirmation, and
+disposable-VM evidence per ADR-0009. Until then both remain refused or absent.
+Service mutations additionally require downtime guidance and verification of
+the resulting unit state; package mutations additionally require native lock,
+signature-trust, and interrupted-dpkg handling tests.
+
+## Verification
+
+Owner review of this ADR; then fixture tests for previous-state capture,
+inverse recovery, quarantine on uncertainty, and the no-automatic-package-
+rollback rule, plus disposable-VM matrices per ADR-0009 before any support
+claim.
+
+## Owner approval
+
+**Pending.** This document is a proposal for owner review, not an accepted
+decision.

@@ -1,0 +1,87 @@
+# ADR-0014: Optional HTTP API transport (M6)
+
+- Status: **Proposed — pending owner review, independent security review, and adversarial tests**
+- Date: 2026-12-29
+- Review: M6 (plan section 10); implements ADR-0003 (local privileges) and ADR-0009 (test isolation)
+- Owner approval: **pending** — no API listener, socket unit, or remote mutation is authorized by this ADR
+
+## Context
+
+The plan defers an optional HTTP API (M6) until the local engine, operation
+journal, and recovery contracts are proven. M6 must add remote management
+without weakening the existing local privilege model: no root network
+listener by default, no unrestricted privileged proxy, and local installation
+remains independent of the API.
+
+The threat model for this transport is recorded separately in
+[the M6 API threat model](../security/m6-api-threat-model.md).
+
+## Decision (proposed)
+
+### Transport progression
+
+1. **Local Unix socket first** where appropriate, using peer credentials and
+   restrictive socket permissions for principal identification.
+2. **Authenticated loopback HTTP** as the initial network transport.
+3. **Explicit remote TLS opt-in** only; remote mutation additionally requires
+   the independent security review and adversarial integration tests required
+   by the M6 gate.
+
+### Trust boundaries
+
+- The API frontend is unprivileged; the trusted executor is the servctl
+  engine with the privileges required for each operation.
+- Every request is re-authorized executor-side. Clients submit operation
+  types and parameters; plans and their digests are constructed and bound by
+  the engine, never accepted from the client as trusted input.
+- Principal, authentication, and role/capability mapping follow the M6 threat
+  model: Unix peer credentials for the socket, authenticated tokens for HTTP,
+  and per-operation capability checks.
+
+### Engine contract
+
+- Axum-based transport with versioned request/response schemas and strict
+  validation.
+- Durable operation IDs and status so clients can reconnect after disconnects
+  or restarts; cancellation and concurrency behavior documented and tested
+  against the existing operation-lock and recovery contracts.
+- No secrets in logs, journal, or audit records; rate limits, request size
+  limits, and concurrency bounds enforced at the transport.
+
+### Packaging
+
+Optional service/socket units are packaged but **not enabled by default**.
+OpenAPI documentation and secure deployment guidance are produced before any
+remote use. Enabling a listener remains a separate explicit operator action.
+
+## Considered alternatives
+
+- **Root HTTP listener on all interfaces.** Rejected: violates the no-root-
+  network-listener gate and expands the privileged attack surface.
+- **Trusting client-supplied plans or authorization tokens as proof.**
+  Rejected: the executor must re-authorize every operation; forged-plan and
+  authorization-bypass tests are mandatory.
+- **Deferring the API until after M7/M8.** Accepted as the current plan
+  order; this ADR records the design so the deferral is an explicit decision,
+  not an oversight.
+
+## Consequences
+
+No API code, listener, or unit is implemented or enabled by this ADR. M6
+implementation may start only after owner approval, and remote mutation
+additionally requires independent security review and the adversarial
+integration test matrix from the threat model. The CLI and local installation
+remain fully functional without the API.
+
+## Verification
+
+Owner review of this ADR and the threat model; then the adversarial
+integration tests (authorization bypass, forged plans, stale requests,
+cross-user access, malformed inputs, rate limits, secrets, disconnects,
+restart recovery) and disposable-VM evidence per ADR-0009 before any support
+claim.
+
+## Owner approval
+
+**Pending.** This document is a proposal for owner review, not an accepted
+decision.
