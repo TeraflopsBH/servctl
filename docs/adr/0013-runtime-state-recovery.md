@@ -145,3 +145,15 @@ dpkg/apt repair with a truthful `Unknown` outcome (never a fabricated
 rollback) and verified `recovery_of` linkage. `make check` at `a2b1299`
 passed **259 Rust tests**, **37 Python VM tests**, and **12 packaging
 tests**. Failed earlier attempts are preserved as failed runs.
+
+## Refinement (2026-12-29, owner-approved)
+
+Repository *configuration files* are classified separately from package
+*state*: `packages.repository.add`/`packages.repository.remove` (M3-04
+increment 3) edit marker-owned files below `/etc/apt/sources.list.d/` and
+use exact file recovery (the previous bytes, or the previous absence for an
+added file, are restored from digest-verified recovery material) with
+destructive confirmation. Package install/upgrade state mutations remain
+`irreversible` with native dpkg/apt repair-only recovery as described
+above. Servctl never fetches repository keys and never disables signature
+verification (`trusted=yes` is refused by construction).

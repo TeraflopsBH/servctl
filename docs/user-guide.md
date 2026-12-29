@@ -90,6 +90,25 @@ then use `servctl operations recover OPERATION_ID --destructive-yes` for native
 dpkg/apt repair. Recovery never restores or fabricates a previous package
 state.
 
+Repository source inspection and configuration (M3-04) list the configured
+APT sources and manage servctl-owned source files below
+`/etc/apt/sources.list.d/`:
+
+```sh
+servctl packages repositories
+servctl packages repository add myrepo https://example.com/debian stable main contrib \
+    --keyring /etc/apt/keyrings/myrepo.gpg --dry-run
+servctl packages repository add myrepo https://example.com/debian stable main contrib \
+    --keyring /etc/apt/keyrings/myrepo.gpg --destructive-yes
+servctl packages repository remove myrepo --destructive-yes
+```
+
+servctl only manages files it created (`servctl-NAME.list` with a marker
+line) and never overwrites hand-written configuration. New entries always
+reference an existing root-owned keyring through `signed-by=`; servctl never
+fetches keys and never writes `trusted=yes`. Recovery restores the exact
+previous file bytes (or the previous absence for an added file).
+
 Storage mount mutations (M4-S2, ADR-0011) follow the same destructive
 confirmation model and additionally refuse protected targets (root, boot/EFI,
 active swap, devices with holders, unbound identities). Apply is

@@ -117,7 +117,8 @@ separate root check and selects the backend from the durable operation type. The
 the bound plan. Interactive confirmation uses digest-bound operation and
 resource fields rather than the non-authoritative human-readable summary.
 
-Destructive plans (M3-04 `packages.install`/`packages.upgrade`, M4-S2
+Destructive plans (M3-04 `packages.install`/`packages.upgrade`,
+`packages.repository.add`/`packages.repository.remove`, M4-S2
 `storage.mount.set`, `storage.unmount.set`, `storage.fstab.add`,
 `storage.fstab.remove`, and their linked recoveries) use the separate destructive
 confirmation policy: non-interactive use requires the explicit
