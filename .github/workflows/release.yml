@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Debian package (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debhelper dpkg-dev python3 curl ca-certificates gcc libc6-dev pkg-config \
+            qemu-utils qemu-system-x86 openssh-client
+      - name: Build Debian package
+        run: python3 packaging/build_dev_package.py --skip-builddeps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servctl-debian-${{ matrix.arch }}
+          path: target/packaging/artifacts/*.deb
+
+  sign-and-publish:
+    name: Sign and publish GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Sign artifacts
+        env:
+          SERCTL_RELEASE_SECRET_ASC: ${{ secrets.SERCTL_RELEASE_SECRET_ASC }}
+          SERCTL_RELEASE_PASSPHRASE: ${{ secrets.SERCTL_RELEASE_PASSPHRASE }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnupg
+          for deb in release-artifacts/*.deb; do
+            packaging/release/sign_artifact.sh "$deb"
+          done
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME:-v0.1.0}"
+          gh release create "$tag" release-artifacts/*.deb release-artifacts/*.sig \
+            packaging/release/public-key.asc \
+            --title "servctl $tag" \
+            --notes "servctl $tag release. Verify signatures with packaging/release/verify_artifact.sh and the committed public key (fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531)."

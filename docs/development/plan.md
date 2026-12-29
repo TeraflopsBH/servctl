@@ -350,3 +350,19 @@ Provisional choices needing explicit owner review: license, Debian 13 amd64/arm6
 A successful servctl implementation makes Debian simpler to administer without becoming a prerequisite for its administration. A smaller, well-tested release is preferable to a larger release with uncertain state, uncontrolled privilege, hidden changes or unreliable recovery.
 
 **Powerful administration. Native Debian. No unnecessary complexity.**
+
+## Release gate decisions (owner-approved 2026-12-29)
+
+- Initial release version **0.1.0**; MSRV **Rust 1.85.0** (verified by full
+  workspace build and tests on rustc 1.85.0; builds use the
+  `rust-toolchain.toml` toolchain).
+- Support matrix: Debian 13 **amd64 and arm64**, built natively in GitHub
+  Actions; other architectures later with their own evidence.
+- Signing: dedicated **ed25519 GnuPG release key** (fingerprint
+  `8A897760E98C12A94FBB214C96D84E421DAEE531`); private key never committed,
+  CI receives it as GitHub secrets; public key committed at
+  `packaging/release/public-key.asc`.
+- CI provider: **GitHub Actions**; publication endpoint: **GitHub Releases**
+  of `https://github.com/TeraflopsBH/servctl` (tag `v*` triggers signed
+  publication). Signed APT repository (Release/InRelease) deferred as a
+  follow-up increment. See [docs/release/publishing.md](../release/publishing.md).

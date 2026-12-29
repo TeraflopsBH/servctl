@@ -10,3 +10,6 @@
 /tests/vm/work/
 __pycache__/
 *.pyc
+*.key
+release-secret.asc
+*.sec.asc

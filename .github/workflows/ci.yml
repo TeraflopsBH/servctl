@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: make check (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-utils qemu-system-x86 openssh-client \
+            debhelper dpkg-dev python3 curl ca-certificates gcc libc6-dev pkg-config
+      - name: Run full check suite
+        run: make check
+
+  package:
+    name: Debian package (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debhelper dpkg-dev python3 curl ca-certificates gcc libc6-dev pkg-config \
+            qemu-utils qemu-system-x86 openssh-client
+      - name: Build Debian package
+        run: python3 packaging/build_dev_package.py --skip-builddeps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servctl-debian-amd64
+          path: target/packaging/artifacts/*.deb
+
+  package-arm64:
+    name: Debian package (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debhelper dpkg-dev python3 curl ca-certificates gcc libc6-dev pkg-config \
+            qemu-utils qemu-system-x86 openssh-client
+      - name: Build Debian package
+        run: python3 packaging/build_dev_package.py --skip-builddeps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servctl-debian-arm64
+          path: target/packaging/artifacts/*.deb
