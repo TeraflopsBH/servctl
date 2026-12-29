@@ -66,6 +66,23 @@ servctl accounts users create alice --dry-run
 
 Review the plan, then apply with `--yes`.
 
+### Recovery-gated networkd plans
+
+The current networkd increment is **plan-only**. It supports dry-run plans for
+persistent, servctl-owned snippets; it does not apply network changes:
+
+```sh
+servctl network mutate address ens3 192.0.2.20/24 --dry-run --json
+servctl network mutate route ens3 default 192.0.2.2 --dry-run
+servctl network mutate dns ens3 192.0.2.54 --dry-run
+```
+
+The target must be an existing strict `/etc/systemd/network/50-servctl-INTERFACE.network`
+snippet with exact interface ownership and active networkd binding. Wildcard,
+generated, conflicting, or unknown ownership is refused. Non-dry-run network
+mutation commands are refused until M4-N4 independent recovery is implemented
+and armed. See [the networkd adapter contract](architecture/networkd-adapter.md).
+
 ## Auditing and history
 
 - `servctl operations list --json` — durable operation records, no changes.
@@ -113,9 +130,10 @@ material as part of package removal or purge.
 
 ## Known limitations
 
-- Mutations are currently limited to hostname and local account
-  create/modify; service, package, network, and storage mutations are not
-  implemented or advertised.
+- Hostname and local account create/modify mutations are implemented. Service,
+  package, and storage mutations are not implemented or advertised. Networkd
+  address/route/DNS operations currently provide dry-run plans only; no network
+  apply is enabled until M4-N4 independent recovery and M4-N5 VM gates pass.
 - Network and storage write policies are proposals pending owner review
   (ADR-0010, ADR-0011).
 - VM evidence covers the declared Debian 13.8 QEMU configuration; it is

@@ -37,6 +37,8 @@ Mutation operations:
 - `accounts.user.create`
 - `accounts.user.modify`
 - `accounts.group.create`
+- `network.networkd.address.set`, `network.networkd.route.set`, and
+  `network.networkd.dns.set` — **dry-run plans only; no apply path**
 
 The generic operations CLI also provides `list`, `show`, `reconcile`, and
 `recover`. Reconciliation inspects native state without replaying writes;
@@ -99,9 +101,11 @@ background service and supplies no service unit or maintainer script.
 
 ## Known limitations
 
-- Service, package, network, and storage mutations are not implemented or
-  advertised. Network and storage write policies remain proposed under
-  ADR-0010 and ADR-0011.
+- Service, package, and storage mutations are not implemented or advertised.
+  Networkd address/route/DNS operations are dry-run plans only; no network apply
+  is enabled until M4-N4 independent recovery and M4-N5 VM evidence pass. ADR-0010
+  is approved only for M4-N3 planning/implementation with those limits; ADR-0011
+  remains proposed.
 - User/group deletion, UID/GID changes on existing users, and destructive
   account operations remain deferred.
 - M3-03/M3-04 runtime-state mutations remain gated on a recovery-material

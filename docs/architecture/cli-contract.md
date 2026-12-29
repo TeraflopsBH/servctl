@@ -79,6 +79,16 @@ verified `rolled_back`.
 when unresolved records exist. The full operator procedure is in
 [operation-contract.md](operation-contract.md).
 
+## Recovery-gated networkd planning
+
+`servctl network mutate address|route|dns ... --dry-run` emits the same schema-1
+plan envelope as other mutation previews. The current increment has no apply
+engine: a non-dry-run network mutation returns `unsupported_backend` (exit 4)
+before planning, native commands, or operation-state writes. The eligible
+persistent snippet and ownership rules are specified in
+[networkd-adapter.md](networkd-adapter.md). This refusal does not authorize or
+perform a network change.
+
 ## Mutation authorization
 
 The CLI principal does not receive a blanket set of mutation capabilities.

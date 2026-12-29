@@ -48,7 +48,7 @@ This ADR does not itself contain network mutation code. Read-only discovery and 
 
 ## Verification
 
-Owner approval of the revised ADR was recorded on 2026-12-29. Next are fixture/contract tests for ownership and refusal paths, M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
+Owner approval of the revised ADR was recorded on 2026-12-29. The M4-N3 plan-only increment is `fbb5ae0`; its exact snippet and refusal contract is recorded in `docs/architecture/networkd-adapter.md`. Next are M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
 
 ## Owner approval
 
