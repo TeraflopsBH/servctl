@@ -88,7 +88,7 @@ servctl --config /path/to/servctl.toml system info --json
 
 Run the complete local checks with `make check`. The provider-neutral VM manifest validator and its safety tests are available through `make vm-test` and `make vm-validate MANIFEST=tests/vm/example-manifest.json`; see the [VM test foundation](tests/vm/README.md). Packaging contract tests are available through `make package-test`. The optional Docker-based container lifecycle matrix is available through `make lifecycle-test`; it is container-only evidence, not VM or release acceptance. Actual VM/CI execution and Debian VM package installation/lifecycle validation remain pending.
 
-The JSON envelope and exit-code contract is documented in the
+The [user guide](docs/user-guide.md) covers installation, privileges, dry-runs, auditing, recovery, and uninstall. The JSON envelope and exit-code contract is documented in the
 [CLI contract](docs/architecture/cli-contract.md). To inspect or recover
 durable operations: `servctl operations list`, `servctl operations show ID`,
 `servctl operations reconcile ID`, and `servctl operations recover ID

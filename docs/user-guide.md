@@ -1,0 +1,118 @@
+# servctl user guide
+
+servctl is a Debian-native server administration tool. All operations go
+through one durable operation engine with typed plans, authorization,
+journaling, verification, and recovery. This guide covers installation,
+privileges, dry-runs, auditing, recovery, and uninstall.
+
+## Installation
+
+### Thin installer (Debian family)
+
+```sh
+# Show what would be done on this system without changing anything
+sh packaging/install.sh
+
+# Install from a local package file (root required)
+sudo sh packaging/install.sh --local /path/to/servctl.deb
+
+# Install from the signed servctl APT repository (root required)
+sudo sh packaging/install.sh --repository
+```
+
+The installer prints existing-system APT instructions in instruction mode,
+refuses unsupported platforms before writing, and is idempotent: unchanged
+key and source files are not rewritten. A repository with the wrong signing
+key is rejected.
+
+### Development build
+
+```sh
+cargo build --release --locked
+# binary: target/release/servctl, TUI: target/release/servctl-tui
+```
+
+A debhelper development package workflow is available through `make package`
+(unsigned artifacts under `target/packaging/artifacts/`).
+
+Configuration is read from `/etc/servctl/servctl.toml` when present; missing
+files use safe defaults without writes. Use `--config PATH` to select another
+read-only file.
+
+## Privileges
+
+- **Read-only commands** (system info, packages, services, accounts, network,
+  storage, doctor, operations list/show) need no root. They never change
+  native state.
+- **Mutations** (hostname set, account create/modify, operations
+  reconcile/recover) require root or sudo and the matching capability. On
+  non-interactive stdin, mutations additionally require `--yes` after
+  reviewing the plan; otherwise they are refused with
+  `authorization_denied` (exit 3).
+- Destructive operations use a separate typed confirmation policy; see
+  ADR-0011 for the storage protected-target policy (proposed).
+
+## Dry-run plans
+
+Every mutation supports `--dry-run`: it prints the full schema-1 plan
+(operation type, typed parameters, per-resource before/after digests,
+preconditions, risk, verification, and recovery policy) **without writing
+state or acquiring the mutation lock**:
+
+```sh
+servctl system hostname set new-host --dry-run --json
+servctl accounts users create alice --dry-run
+```
+
+Review the plan, then apply with `--yes`.
+
+## Auditing and history
+
+- `servctl operations list --json` — durable operation records, no changes.
+- `servctl operations show ID` — one record and its immutable intent; plain
+  output includes next-step guidance for unresolved operations.
+- `servctl doctor --json` — read-only health checks, including a warning when
+  unresolved operation records exist.
+- The audit log is written to `/var/log/servctl/audit.log`; operation state,
+  intents, and recovery material live under `/var/lib/servctl/`.
+
+All JSON output follows the envelope and exit-code contract in
+[cli-contract.md](../architecture/cli-contract.md).
+
+## Recovery
+
+If an operation is interrupted or its outcome is uncertain:
+
+1. Inspect read-only: `servctl operations list`, `servctl operations show ID`.
+2. Reconcile without replaying native writes:
+   `servctl operations reconcile ID --json`.
+3. If recovery is still required, preview the linked recovery plan:
+   `servctl operations recover ID --dry-run`.
+4. Perform linked recovery: `servctl operations recover ID --yes`.
+
+Recovery restores exact previous bytes verified by digest and never
+overwrites external or ambiguous edits; such states are refused with
+`recovery_failed` and preserved for operator review. The full operator
+procedure is in [operation-contract.md](../architecture/operation-contract.md).
+
+## Uninstall
+
+```sh
+sudo apt remove servctl        # keep configuration and logs
+sudo apt purge servctl         # also remove servctl configuration
+```
+
+Removal does not stop or modify native system services. servctl has no
+mandatory background service: after removal, the system runs exactly as
+before. Operation history and audit logs under `/var/lib/servctl` and
+`/var/log/servctl` are removed only by purge.
+
+## Known limitations
+
+- Mutations are currently limited to hostname and local account
+  create/modify; service, package, network, and storage mutations are not
+  implemented or advertised.
+- Network and storage write policies are proposals pending owner review
+  (ADR-0010, ADR-0011).
+- VM evidence covers the declared Debian 13.8 QEMU configuration; it is
+  development evidence, not a universal support claim.

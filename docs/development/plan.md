@@ -276,10 +276,10 @@ Release scope is decided using test evidence, not by the number of completed mod
 ### Release checklist
 
 - [ ] Published support matrix per Debian release, architecture and backend.
-- [ ] Stable CLI commands, JSON schema/exit codes and config/journal compatibility documented.
-- [ ] User guides for installation, privilege, dry-run, auditing, recovery and uninstall.
+- [x] Stable CLI commands, JSON schema/exit codes and config/journal compatibility documented (`docs/architecture/cli-contract.md`).
+- [x] User guides for installation, privilege, dry-run, auditing, recovery and uninstall (`docs/user-guide.md`).
 - [ ] VM test evidence for every advertised mutation, package lifecycle, upgrades with state and unresolved journal behavior.
-- [ ] Security review of native execution, filesystem paths, privilege and secret redaction; dependency/license audit.
+- [~] Security review of native execution, filesystem paths, privilege and secret redaction; dependency/license audit. **Dependency/license audit completed 2026-12-29** (`docs/development/license-audit.md`: 130 packages, all permissive, no copyleft in the Linux build); the native execution/filesystem/privilege/secret-redaction security review remains open.
 - [ ] Release version/package revision selected; locked reproducible-build process documented and artifacts checked.
 - [ ] Repository Release/InRelease signed, package indexes generated from final artifacts, signatures/checksums verified; no same-version replacement.
 - [ ] Standalone artifacts authenticated with signed manifest/detached signatures and trusted key documentation.
