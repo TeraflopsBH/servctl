@@ -14,10 +14,10 @@ privileges, dry-runs, auditing, recovery, and uninstall.
 sh packaging/install.sh
 
 # Install from a local package file (root required)
-sudo sh packaging/install.sh --local /path/to/servctl.deb
+sudo sh packaging/install.sh --install-local /path/to/servctl_0.1.0_amd64.deb
 
-# Install from the signed servctl APT repository (root required)
-sudo sh packaging/install.sh --repository
+# Install from a signed APT repository (root required)
+sudo sh packaging/install.sh --install-repo REPOSITORY_URL KEY_URL
 ```
 
 The installer prints existing-system APT instructions in instruction mode,
@@ -104,8 +104,12 @@ sudo apt purge servctl         # also remove servctl configuration
 
 Removal does not stop or modify native system services. servctl has no
 mandatory background service: after removal, the system runs exactly as
-before. Operation history and audit logs under `/var/lib/servctl` and
-`/var/log/servctl` are removed only by purge.
+before. Package removal and purge do **not** delete operation history, audit
+records, or recovery material under `/var/lib/servctl` and `/var/log/servctl`.
+This preserves unresolved recovery evidence as required by the state contract.
+Purge removes the package payload and configuration conffile only. Manual state
+cleanup requires a separate operator review; never delete unresolved recovery
+material as part of package removal or purge.
 
 ## Known limitations
 

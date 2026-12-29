@@ -4,13 +4,13 @@ servctl is a Debian-native, terminal-first server administration tool under deve
 
 ## Bootstrap status
 
-This checkout contains the Rust workspace, read-only diagnostics, and an M2 safety-kernel core: typed operation contracts, authorization, fake-backend orchestration, and file-backed journal/lock/audit/recovery primitives. It does **not** implement a native hostname adapter or mutation CLI commands, privileged mutations, network/storage writes, an HTTP API, a database, plugins, or a web UI. See [the bootstrap status](docs/development/bootstrap-status.md) and [M0 remediation record](docs/development/m0-remediation.md) for verified checks and open gates.
+This checkout contains the Rust workspace, read-only diagnostics and TUI read parity, a durable operation engine with typed plans and file-backed journal/lock/audit/recovery primitives, native hostname changes, and local account create/modify mutations with exact-file recovery. It does **not** implement service, package, network, or storage mutations, an HTTP API, a database, plugins, or a web UI. Native mutation and package lifecycle development evidence is recorded in [the bootstrap status](docs/development/bootstrap-status.md); production release and publication gates remain open. See the [M0 remediation record](docs/development/m0-remediation.md) for the original review history.
 
 The project is licensed under the **MIT license**; see the `LICENSE` file. The repository is a local owner-controlled repository; owner review is required for changes, and publication is blocked until repository ownership is specified. See [owner decisions](docs/development/owner-decisions.md) for the full decision record.
 
 Debian 13 with amd64/arm64 is the initial development/validation target, with Debian 12 amd64 as a compatibility candidate. Debian VM evidence is required before any support claim. The bootstrap MSRV is Rust 1.85; the development toolchain is pinned to Rust 1.101.0. Final release MSRV and support matrix remain owner decisions.
 
-ADR-0001 through ADR-0006 and ADR-0009 are accepted for bootstrap scope with limits (owner decision 2026-12-24). The M2 core is implemented with local tests; native mutation conformance and ADR-0009 VM gates remain required before native mutation or support claims.
+ADR-0001 through ADR-0006 and ADR-0009 are accepted for bootstrap scope with limits (owner decision 2026-12-24). Local tests, disposable Debian 13 QEMU mutation checks, and package lifecycle checks provide development evidence for the declared configuration; they are not a universal support claim or production release approval.
 
 ## Development
 
@@ -86,7 +86,7 @@ servctl --config /path/to/servctl.toml system info --json
 
 ## Test isolation
 
-Run the complete local checks with `make check`. The provider-neutral VM manifest validator and its safety tests are available through `make vm-test` and `make vm-validate MANIFEST=tests/vm/example-manifest.json`; see the [VM test foundation](tests/vm/README.md). Packaging contract tests are available through `make package-test`. The optional Docker-based container lifecycle matrix is available through `make lifecycle-test`; it is container-only evidence, not VM or release acceptance. Actual VM/CI execution and Debian VM package installation/lifecycle validation remain pending.
+Run the complete local checks with `make check`. The provider-neutral VM manifest validator and its safety tests are available through `make vm-test` and `make vm-validate MANIFEST=tests/vm/example-manifest.json`; see the [VM test foundation](tests/vm/README.md). Packaging contract tests are available through `make package-test`. The optional Docker-based container lifecycle matrix is available through `make lifecycle-test`; it is container-only evidence, not VM or release acceptance. Disposable Debian 13 QEMU mutation and package lifecycle runs are recorded in [the bootstrap status](docs/development/bootstrap-status.md); broader CI, architecture, and production release acceptance remain open.
 
 The [user guide](docs/user-guide.md) covers installation, privileges, dry-runs, auditing, recovery, and uninstall. The JSON envelope and exit-code contract is documented in the
 [CLI contract](docs/architecture/cli-contract.md). To inspect or recover
@@ -94,7 +94,7 @@ durable operations: `servctl operations list`, `servctl operations show ID`,
 `servctl operations reconcile ID`, and `servctl operations recover ID
 --dry-run|--yes`; `servctl doctor` reports unresolved operation records.
 
-No destructive or privileged integration tests should be run on the development host. Debian VM and packaging acceptance gates remain pending; see `docs/development/plan.md`.
+No destructive or privileged integration tests should be run on the development host. Use the disposable QEMU VM for mutation and package lifecycle testing; production Debian, architecture, signing, and publication acceptance gates remain pending in `docs/development/plan.md`.
 
 ## Change history
 

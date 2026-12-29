@@ -10,6 +10,6 @@ Package: servctl
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: Debian-native terminal-first server administration
- servctl provides read-only system and package diagnostics and a typed
- operation safety kernel for subsequent reviewed administration features.
- This is a local development package; native mutation support is not advertised.
+ servctl provides read-only system diagnostics and durable hostname and local
+ account mutations with typed plans, authorization, and verified recovery.
+ This is an unsigned local development package; production support is not advertised.

@@ -46,6 +46,11 @@ The package payload is limited to:
 
 There are no service units, init scripts, daemon setup, APT repository changes,
 or native hostname/network/storage operations. No maintainer script is supplied.
+Removal and purge therefore leave `/var/lib/servctl` and `/var/log/servctl`
+untouched, preserving operation history, audit records, and unresolved recovery
+material as required by the state contract. Purge removes only the package
+payload and configuration conffile; manual state cleanup is a separate,
+reviewed operator action.
 
 ## Thin installer (M1-10)
 
@@ -101,7 +106,8 @@ and mounts the test script and package artifacts read-only. Only
 `target/lifecycle-evidence/` is writable on the host. The harness refuses to run
 outside Docker without an explicit container-test opt-in. It covers fresh
 install, upgrade, downgrade refusal and explicit downgrade, reinstall, removal,
-purge, modified conffiles, native-file preservation, and an ephemeral signed APT
+purge, modified conffiles, native hostname/file preservation, operation
+history/audit/recovery-material preservation, and an ephemeral signed APT
 repository with tampered-signature rejection. Test keys and repositories are
 created only inside the disposable container and are not committed.
 

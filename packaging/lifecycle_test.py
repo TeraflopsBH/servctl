@@ -149,10 +149,41 @@ def require_vm_debian(name: str, vm_uuid: str, virtualization: str) -> dict[str,
 def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     binary = Path("/usr/bin/servctl")
     config = Path("/etc/servctl/servctl.toml")
-    sentinel = Path("/etc/servctl-lifecycle-native-sentinel")
+    sentinel_id = uuid.uuid4().hex
+    sentinel = Path(f"/etc/servctl-lifecycle-native-sentinel-{sentinel_id}")
     sentinel.write_text("native state must remain unchanged\n", encoding="utf-8")
-    native_paths = [Path("/etc/hosts"), Path("/etc/passwd"), sentinel]
+    native_paths = [Path("/etc/hostname"), Path("/etc/hosts"), Path("/etc/passwd"), sentinel]
     before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in native_paths}
+    hostname_before = run(["hostname"]).stdout.strip()
+
+    # Package removal and purge must not erase the durable operation contract.
+    # Use unique records so a repeated test never overwrites existing history.
+    operation_dir = Path(f"/var/lib/servctl/operations/lifecycle-purge-{sentinel_id}")
+    recovery_dir = operation_dir / "recovery" / "material"
+    recovery_dir.mkdir(parents=True, exist_ok=True)
+    operation_intent = operation_dir / "intent.json"
+    recovery_material = recovery_dir / "0000.bin"
+    operation_intent.write_text(
+        '{"schema_version":1,"lifecycle_sentinel":true}\n', encoding="utf-8"
+    )
+    recovery_material.write_bytes(b"preserve unresolved recovery material\x00")
+    quarantine = Path(f"/var/lib/servctl/state/quarantine/lifecycle-purge-{sentinel_id}.json")
+    quarantine.parent.mkdir(parents=True, exist_ok=True)
+    quarantine.write_text('{"lifecycle_sentinel":true}\n', encoding="utf-8")
+    audit = Path("/var/log/servctl/audit.log")
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    audit_sentinel = f'{{"schema_version":1,"event":"lifecycle_purge_{sentinel_id}"}}\n'.encode()
+    with audit.open("ab") as stream:
+        stream.write(audit_sentinel)
+    preserved = {
+        str(path): path.read_bytes()
+        for path in (operation_intent, recovery_material, quarantine, audit)
+    }
+
+    def require_preserved() -> None:
+        for name, expected in preserved.items():
+            path = Path(name)
+            require(path.is_file() and path.read_bytes() == expected, f"package lifecycle changed {name}")
 
     install(original)
     require(installed_version() == "0.1.0", "fresh install did not select 0.1.0")
@@ -196,7 +227,12 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     run(["dpkg", "-r", "servctl"])
     require(not binary.exists(), "removal left the servctl binary")
     require(config.is_file() and config.read_bytes() == modified, "removal did not preserve the conffile")
-    record(steps, "removal_preserves_conffile")
+    require_preserved()
+    record(
+        steps,
+        "removal_preserves_conffile",
+        {"operation_state_and_audit_preserved": True},
+    )
 
     install(original, "--force-confold")
     require(installed_version() == "0.1.0", "reinstall after removal failed")
@@ -205,7 +241,12 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
 
     run(["dpkg", "-P", "servctl"])
     require(not binary.exists() and not config.exists(), "purge left package payload or conffile")
-    record(steps, "purge_removes_package_and_conffile")
+    require_preserved()
+    record(
+        steps,
+        "purge_removes_package_and_conffile",
+        {"operation_state_recovery_material_and_audit_preserved": True},
+    )
 
     install(original)
     require(installed_version() == "0.1.0", "clean install after purge failed")
@@ -214,14 +255,20 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     run(["dpkg", "-P", "servctl"])
 
     after = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in native_paths}
-    require(before == after, "native sentinel, hosts, or passwd changed during lifecycle tests")
+    require(before == after, "native hostname, sentinel, hosts, or passwd changed during lifecycle tests")
+    require(run(["hostname"]).stdout.strip() == hostname_before, "package lifecycle changed the kernel hostname")
+    require_preserved()
     for service in (
         Path("/etc/init.d/servctl"),
         Path("/lib/systemd/system/servctl.service"),
         Path("/usr/lib/systemd/system/servctl.service"),
     ):
         require(not service.exists(), f"unexpected servctl service file: {service}")
-    record(steps, "native_files_and_service_absence_preserved")
+    record(
+        steps,
+        "native_files_and_service_absence_preserved",
+        {"hostname_operation_state_and_audit_preserved": True},
+    )
 
 
 def apt_command(source_list: Path, lists: Path, cache: Path, *args: str) -> list[str]:
