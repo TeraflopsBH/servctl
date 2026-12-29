@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `2d276ea5f298abdbea55dc0e852ceed76ac735c1`
+**Development source revision:** `e85ef027b969cf52b51821c59d8fdddc1158dce0`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -184,12 +184,12 @@ the exact previous state, and automatic inverse recovery of a partial apply.
 Two earlier test-script attempts are preserved as failed runs and are not
 counted as passes. No service mutation was performed on the development host.
 
-At source revision `2d276ea5f298abdbea55dc0e852ceed76ac735c1`, `make check`
-passed **241 Rust tests** (including **20 TUI tests**), **37 Python VM-harness
+At source revision `e85ef027b969cf52b51821c59d8fdddc1158dce0`, `make check`
+passed **243 Rust tests** (including **22 TUI tests**), **37 Python VM-harness
 tests**, and **12 packaging tests**. The TUI now provides plan → confirm →
-apply for hostname, service, and account create mutations through the same
-engines and confirmation tokens as the CLI; no TUI apply was executed on the
-development host during testing.
+apply for every approved mutation (hostname, service, and account create/
+modify) through the same engines and confirmation tokens as the CLI; no TUI
+apply was executed on the development host during testing.
 
 Disposition evidence also includes the M2-08 matrix in
 [the development matrix](development/m2-08-matrix.md), hostname/account

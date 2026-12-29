@@ -2,6 +2,17 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI account modify flow at `e85ef02`
+
+Completed TUI coverage of every approved mutation: added `accounts user
+modify` as a three-step input form (username → gecos/home/shell → new value)
+feeding `AccountsMutationBackend::plan_modify_user` and the same confirm →
+apply engine path as the other TUI mutations. Unknown modify fields render a
+typed `invalid_input` error without planning or execution. `make check` passed
+**243 Rust tests** (including **22 TUI tests**), **37 Python VM tests**, and
+**12 packaging tests**. No TUI apply was executed on the development host
+during testing.
+
 ## 2026-12-29 — TUI account create mutations at `2d276ea`
 
 Extended the TUI plan → confirm → apply flow with `accounts user create` and
