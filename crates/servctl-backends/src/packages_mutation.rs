@@ -708,12 +708,17 @@ impl MutationBackend for PackagesMutationBackend {
                     ServctlError::invalid_input("package plan is missing the package parameter")
                 })?;
                 let state = self.read_package_state(package)?;
-                Ok(BTreeMap::from([
+                let mut evidence = BTreeMap::from([
                     ("resource".to_string(), package.clone()),
                     ("status".to_string(), state.status),
-                    ("version".to_string(), state.version),
                     ("digest".to_string(), current.digest),
-                ]))
+                ]);
+                // Evidence values must be non-empty; a not-installed package
+                // has no version, so the version key is omitted entirely.
+                if !state.version.is_empty() {
+                    evidence.insert("version".to_string(), state.version);
+                }
+                Ok(evidence)
             }
         }
     }
@@ -1190,6 +1195,17 @@ mod tests {
             backend.verify(&plan, &NullContext).unwrap().status,
             VerificationStatus::Mismatch
         );
+    }
+
+    #[test]
+    fn capture_previous_state_omits_empty_version_for_not_installed_package() {
+        let runner = FakePackageRunner::new(&[]);
+        let mut backend = package_backend(runner);
+        let plan = backend.plan_install("m3-04-demo").unwrap();
+        let evidence = backend.capture_previous_state(&plan, &NullContext).unwrap();
+        assert_eq!(evidence.get("status").unwrap(), "not-installed");
+        assert!(!evidence.contains_key("version"));
+        assert!(evidence.values().all(|value| !value.is_empty()));
     }
 
     #[test]
