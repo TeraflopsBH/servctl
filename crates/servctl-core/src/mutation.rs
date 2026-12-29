@@ -374,36 +374,13 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
             original_error: record.original_error.clone(),
             recovery_error: recovery_error.or_else(|| record.recovery_error.clone()),
         };
-        let finish_result = self.store.finish(
+        self.finalize_with_audit(
             &plan,
-            report.outcome,
-            report.original_error.clone(),
-            report.recovery_error.clone(),
-        );
-        let audit_result = self.store.record_audit(AuditEvent {
-            operation_id: operation_id.clone(),
-            correlation_id,
-            actor: "servctl-reconciliation".to_string(),
-            operation_type: plan.operation_type.clone(),
-            authorization: "reconciled".to_string(),
-            outcome: Some(report.outcome),
-            error: report
-                .original_error
-                .clone()
-                .or_else(|| report.recovery_error.clone()),
-        });
-        if let Err(error) = finish_result {
-            return Err(uncertain(
-                "reconciled outcome could not be finalized",
-                &error,
-            ));
-        }
-        if let Err(error) = audit_result {
-            return Err(uncertain(
-                "reconciliation audit could not be finalized",
-                &error,
-            ));
-        }
+            "servctl-reconciliation",
+            "reconciled",
+            &correlation_id,
+            &report,
+        )?;
         Ok(report)
     }
 
@@ -802,6 +779,78 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         (outcome, recovery_error)
     }
 
+    fn finalize_with_audit(
+        &mut self,
+        plan: &OperationPlan,
+        actor: &str,
+        authorization: &str,
+        correlation_id: &CorrelationId,
+        report: &OperationReport,
+    ) -> Result<(), ServctlError> {
+        let audit_event = AuditEvent {
+            operation_id: plan.operation_id.clone(),
+            correlation_id: correlation_id.clone(),
+            actor: actor.to_string(),
+            operation_type: plan.operation_type.clone(),
+            authorization: authorization.to_string(),
+            outcome: Some(report.outcome),
+            error: report
+                .original_error
+                .clone()
+                .or_else(|| report.recovery_error.clone()),
+        };
+        if let Err(audit_error) = self.store.record_audit(audit_event) {
+            let recovery_error = report
+                .recovery_error
+                .clone()
+                .or_else(|| Some(audit_error.record()));
+            let quarantine_result = self.store.finish(
+                plan,
+                OperationOutcome::Unknown,
+                report.original_error.clone(),
+                recovery_error,
+            );
+            if let Err(quarantine_error) = quarantine_result {
+                return Err(uncertain(
+                    "operation audit and quarantine could not be finalized; native outcome is unknown",
+                    &quarantine_error,
+                ));
+            }
+            return Err(uncertain(
+                "operation audit could not be finalized; native outcome is unknown",
+                &audit_error,
+            ));
+        }
+        if let Err(finish_error) = self.store.finish(
+            plan,
+            report.outcome,
+            report.original_error.clone(),
+            report.recovery_error.clone(),
+        ) {
+            let recovery_error = report
+                .recovery_error
+                .clone()
+                .or_else(|| Some(finish_error.record()));
+            let quarantine_result = self.store.finish(
+                plan,
+                OperationOutcome::Unknown,
+                report.original_error.clone(),
+                recovery_error,
+            );
+            if let Err(quarantine_error) = quarantine_result {
+                return Err(uncertain(
+                    "operation outcome and quarantine could not be finalized; native outcome is unknown",
+                    &quarantine_error,
+                ));
+            }
+            return Err(uncertain(
+                "operation outcome could not be finalized; native outcome is unknown",
+                &finish_error,
+            ));
+        }
+        Ok(())
+    }
+
     fn finish_report(
         &mut self,
         plan: &OperationPlan,
@@ -809,36 +858,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         correlation_id: &CorrelationId,
         report: OperationReport,
     ) -> Result<OperationReport, ServctlError> {
-        let finish_result = self.store.finish(
-            plan,
-            report.outcome,
-            report.original_error.clone(),
-            report.recovery_error.clone(),
-        );
-        let audit_result = self.store.record_audit(AuditEvent {
-            operation_id: plan.operation_id.clone(),
-            correlation_id: correlation_id.clone(),
-            actor: actor.to_string(),
-            operation_type: plan.operation_type.clone(),
-            authorization: "granted".to_string(),
-            outcome: Some(report.outcome),
-            error: report
-                .original_error
-                .clone()
-                .or_else(|| report.recovery_error.clone()),
-        });
-        if let Err(error) = finish_result {
-            return Err(uncertain(
-                "operation outcome could not be finalized; native outcome is unknown",
-                &error,
-            ));
-        }
-        if let Err(error) = audit_result {
-            return Err(uncertain(
-                "operation audit could not be finalized; native outcome is unknown",
-                &error,
-            ));
-        }
+        self.finalize_with_audit(plan, actor, "granted", correlation_id, &report)?;
         Ok(report)
     }
 }
@@ -987,6 +1007,7 @@ mod tests {
         verify_results: VecDeque<Result<Verification, ServctlError>>,
         recover_result: Option<Result<RecoveryOutcome, ServctlError>>,
         recovery_source: Option<PathBuf>,
+        audit_fault_path: Option<PathBuf>,
         calls: Vec<String>,
     }
 
@@ -1028,6 +1049,12 @@ mod tests {
             _context: &mut ExecutionContext,
         ) -> Result<ApplyOutcome, ServctlError> {
             self.calls.push("apply".to_string());
+            if let Some(path) = &self.audit_fault_path {
+                if path.exists() {
+                    fs::remove_file(path).unwrap();
+                }
+                fs::create_dir(path).unwrap();
+            }
             self.apply_result
                 .clone()
                 .unwrap_or(Ok(ApplyOutcome::Changed))
@@ -1075,6 +1102,7 @@ mod tests {
         fail_audit: bool,
         fail_final_audit: bool,
         fail_finish: bool,
+        fail_finish_once: bool,
         fail_recovery_step: bool,
     }
 
@@ -1152,7 +1180,8 @@ mod tests {
             original_error: Option<ErrorRecord>,
             recovery_error: Option<ErrorRecord>,
         ) -> Result<(), ServctlError> {
-            if self.fail_finish {
+            if self.fail_finish || (self.fail_finish_once && self.finished.is_empty()) {
+                self.fail_finish_once = false;
                 return Err(ServctlError::execution("fake finish failure"));
             }
             self.finished.push((plan.operation_id.clone(), outcome));
@@ -1483,6 +1512,49 @@ mod tests {
         let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
         assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         assert!(engine.backend().calls.iter().any(|call| call == "apply"));
+        assert_eq!(
+            engine.store().finished.last().unwrap().1,
+            OperationOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn reconciliation_audit_failure_leaves_unknown_quarantined_operation() {
+        let plan = plan();
+        let store = FakeStore {
+            fail_final_audit: true,
+            ..unresolved_store(&plan, OperationState::Verifying, None)
+        };
+        let mut engine = MutationEngine::new(store, backend());
+
+        let error = reconcile(&mut engine, &plan).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        let record = engine.store().existing.as_ref().unwrap();
+        assert_eq!(record.phase, OperationState::Unknown);
+        assert_eq!(record.outcome, Some(OperationOutcome::Unknown));
+        assert!(record.quarantined);
+        assert_eq!(
+            engine.store().finished.last().unwrap().1,
+            OperationOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn transient_finish_failure_attempts_unknown_quarantine() {
+        let plan = plan();
+        let store = FakeStore {
+            fail_finish_once: true,
+            ..Default::default()
+        };
+        let mut engine = MutationEngine::new(store, backend());
+
+        let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        assert_eq!(
+            engine.store().finished.last().unwrap().1,
+            OperationOutcome::Unknown
+        );
+        assert_eq!(engine.store().audits.len(), 2);
     }
 
     #[test]
@@ -1718,6 +1790,32 @@ mod tests {
         let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
         assert_eq!(record.phase, OperationState::IntentPersisted);
         assert!(record.outcome.is_none());
+    }
+
+    #[test]
+    fn file_store_final_audit_failure_leaves_unknown_quarantined_operation() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let paths = FileStatePaths::for_testing(&directory.path);
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recovery_source = Some(source);
+        backend.verify_results = VecDeque::from([Ok(Verification {
+            status: VerificationStatus::Matches,
+            fingerprints: desired_fingerprints(&plan),
+        })]);
+        backend.audit_fault_path = Some(paths.audit_path.clone());
+        let store = FileOperationStore::new(paths);
+        let mut engine = MutationEngine::new(store, backend);
+
+        let error = execute(&mut engine, &plan, &root_principal()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::Unknown);
+        assert_eq!(record.outcome, Some(OperationOutcome::Unknown));
+        assert!(record.quarantined);
     }
 
     #[test]
