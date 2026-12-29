@@ -98,11 +98,28 @@ default-closed to disposable test environments and refuses on normal builds:
 ```sh
 servctl storage mount /dev/vdb1 /mnt/data --dry-run
 servctl storage mount /dev/vdb1 /mnt/data --destructive-yes
+servctl storage unmount /mnt/data --dry-run
+servctl storage unmount /mnt/data --destructive-yes
 ```
 
 Every plan binds the device path, filesystem UUID, size, and mount table
 entry and revalidates them immediately before mounting; drift is refused with
-`stale_plan`. Recovery restores the previous mount state by inverse unmount.
+`stale_plan`. Recovery restores the previous mount state by inverse unmount
+(mount) or remount (unmount).
+
+Persistent mount configuration (M4-S2) edits `/etc/fstab` atomically under
+the same protected-target policy and destructive confirmation:
+
+```sh
+servctl storage fstab add /dev/vdb1 /mnt/data --dry-run
+servctl storage fstab add /dev/vdb1 /mnt/data --destructive-yes
+servctl storage fstab remove /mnt/data --destructive-yes
+```
+
+The add plan requires a source device with a stable filesystem UUID and
+refuses protected targets, active swap sources, and targets that already
+have an entry. Recovery restores the exact previous fstab bytes from
+digest-verified recovery material.
 
 ### Local API socket (M6, optional)
 

@@ -76,3 +76,7 @@ partial failure to `rolled_back`, and truthful reconciliation of a
 desired-state error to `succeeded`. `make check` passed **274 Rust tests**,
 **37 Python VM tests**, and **12 packaging tests**. Unmount and persistent
 mount configuration remain separate increments; M4-S4 stays gated.
+
+## Implementation status (2026-12-29)
+
+M4-S2 is fully implemented under this policy: `storage.mount.set` (`f0bb6d9`), `storage.unmount.set` (`717da3a`), and `storage.fstab.add`/`storage.fstab.remove` (`65c64f9`) all enforce the protected-target assessment, stable binding revalidation (`stale_plan` on drift), destructive confirmation, and the default-closed apply gate (test-only feature + disposable VM DMI identity + virtio/loop media). Validated by disposable Debian 13.8 QEMU runs `67b3bc0e-e4f2-4331-9568-6eeaca90b47a`, `c8b974ce-0bda-454f-af64-a4fb2cec93b5`, and `78a26b57-bdf6-4bc4-87a3-35b5b4da75f0`. Partitioning and formatting (M4-S4) remain separately gated.
