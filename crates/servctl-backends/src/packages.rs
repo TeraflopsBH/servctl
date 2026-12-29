@@ -23,7 +23,7 @@ impl PackageStatusBackend {
             operations: vec!["packages.status"],
             resource_ownership: vec!["packages"],
             native_prerequisites: vec!["/usr/bin/dpkg-query"],
-            lock_scope: "native-dpkg-query-read",
+            lock_scope: "none-read-only",
             recovery: "not-applicable",
             interrupt_policy: "bounded-read; timeout-outcome-unknown",
         }
