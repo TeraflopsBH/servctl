@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — ADR-0010 persistent recovery mechanism selected
+
+Recorded the owner’s selection of an operation-bound persistent systemd template timer/service for M4-N4 independent network recovery. The design must preserve durable armed state across terminal loss and reboot, arm before any snippet write, disarm or no-op only after a truthful clean outcome, handle lock/contention races safely, and pass disposable-VM reboot/disconnect matrices before any apply or support claim. Updated ADR-0010, the M4-N4 plan entry, and the owner decision register. No network mutation code or live apply was authorized by this documentation decision.
+
 ## 2026-12-29 — M4-N3 plan-only networkd planning
 
 Commit `fbb5ae0` adds the `network.set` capability and dry-run-only `network.networkd.address.set`, `network.networkd.route.set`, and `network.networkd.dns.set` operations. The new plan-only backend requires an existing strict servctl-owned `/etc/systemd/network/50-servctl-INTERFACE.network` snippet, exact persistent ownership, active networkd and binding checks, and conservative refusal of wildcard, generated, empty-match, symlink, unknown, or conflicting configuration. It produces schema-1 digest-bound plans without implementing `MutationBackend` or an apply path. Non-dry-run `network mutate` commands return `unsupported_backend` before planning or state writes. Added `docs/architecture/networkd-adapter.md` and updated the CLI contract, user guide, release-notes draft, plan, and status. `make check` at `fbb5ae0` passed **216 Rust tests**, **37 Python VM tests**, and **12 packaging tests**. M4-N4 independent recovery remains required before any apply.

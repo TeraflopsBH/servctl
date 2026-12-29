@@ -52,4 +52,4 @@ Owner approval of the revised ADR was recorded on 2026-12-29. The M4-N3 plan-onl
 
 ## Owner approval
 
-**Approved by the owner on 2026-12-29 for M4-N3 planning and implementation with the safety limits in this ADR.** This is not authorization for a network apply, production use, or a support claim. M4-N4 independent recovery must be implemented and armed before any apply; M4-N5 VM evidence and a separate support/release approval remain required.
+**Approved by the owner on 2026-12-29 for M4-N3 planning and implementation with the safety limits in this ADR.** The owner also selected an **operation-bound persistent systemd template timer/service** for M4-N4 independent recovery. This is not authorization for a network apply, production use, or a support claim. M4-N4 must be implemented and armed before any apply; M4-N5 VM evidence and a separate support/release approval remain required.
