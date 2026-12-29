@@ -1,7 +1,7 @@
 # Owner decisions
 
 - Date: 2026-12-24
-- Status: **Recorded** — owner decisions approved on 2026-12-24
+- Status: **Recorded** — owner decisions approved on 2026-12-24 and 2026-12-29
 
 This register records the owner-approved decisions from 2026-12-24 and the remaining deferred items. Each decision is scoped as stated; bootstrap acceptance does not authorize unsafe host mutation or claim Debian/VM support.
 
@@ -25,7 +25,13 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 | **Repository ownership for publication** | Deferred | Publication remains blocked until the owner specifies repository ownership, endpoints, and contribution policy for public distribution. |
 | **Production signing and publication infrastructure** | Deferred | Production signing keys, package repository, CI provider, and release endpoints remain deferred under ADR-0007. |
 | **Production package identity and key provenance** | Deferred | Package name, production key provenance, and release policy remain owner decisions under ADR-0007. |
-| **Dependency-license compatibility review** | Deferred | Required as a release gate; not yet performed. |
+| **Final release dependency-license compatibility review** | Deferred | The bootstrap dependency/license audit is complete; a final release-scope review remains required before publication. |
+
+## Owner decision (2026-12-29)
+
+| Decision | Status | Scope and limits |
+|---|---|---|
+| **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. **No network apply, production use, or support claim is authorized.** M4-N4/M4-N5 and separate support/release approval remain required. See [ADR-0010](../adr/0010-network-write-backend.md). |
 
 ## Boundary statement
 

@@ -2,6 +2,10 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — ADR-0010 owner approval with safety limits
+
+Recorded the owner’s 2026-12-29 approval of the revised ADR-0010 **for M4-N3 planning and implementation only**. The ADR now has accepted-with-limits status, while M4-N4 independent recovery, M4-N5 disposable-VM matrices, and any network support/release claim remain mandatory. No network apply is authorized by the approval. Updated the ADR, M4-N2 plan entry, bootstrap status, and owner decision register.
+
 ## 2026-12-29 — ADR-0010 network write safety review
 
 Revised `docs/adr/0010-network-write-backend.md` after owner-requested review while keeping it **Proposed — pending owner review**. The proposal now restricts writes to persistent exact-match `/etc/systemd/network` configuration, requires active-networkd and interface-binding proof, refuses wildcard/generated/ambiguous ownership, defines a fixed narrow native apply/verification sequence, and requires independent M4-N4 rollback armed before any apply plus ADR-0009 VM matrices. Read-only QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a` and `e4070d09-7de4-4c71-b848-d0c6779a46ca` at `a7f671a` showed active networkd but an ineligible netplan-generated `/run/systemd/network/10-netplan-all.network` with `Name=en*`; servctl reported `unknown`. Updated the M4-N2 plan and bootstrap status. No network mutation code or development-host mutation was performed.

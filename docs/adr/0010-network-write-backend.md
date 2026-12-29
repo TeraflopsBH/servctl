@@ -1,9 +1,9 @@
 # ADR-0010: Network write backend selection
 
-- Status: **Proposed — revised after safety review; pending owner approval and disposable-VM evidence**
+- Status: **Accepted for M4-N3 planning with safety limits; M4-N4/M4-N5 and support approval pending**
 - Date: 2026-12-29
 - Review: M4-N2; implements the M4 high-risk gate and ADR-0009 test-isolation policy
-- Owner approval: **pending** — no network mutation is authorized or implemented by this ADR
+- Owner approval: **approved 2026-12-29 for M4-N3 planning/implementation only** — no network apply or support claim is authorized
 
 ## Context
 
@@ -11,9 +11,9 @@ M4-N1 delivered read-only network discovery: interfaces, addresses, routes, DNS,
 
 The schema-1 mutation engine's recovery model is file-centric: `RecoveryMaterial` stores native files copied and digest-verified by the engine. Any write backend whose desired state exists only as runtime state (not native files) cannot use that recovery model without a new ADR, the same constraint that gates the M3-03/M3-04 service and package mutations.
 
-## Decision (proposed)
+## Decision (approved with limits)
 
-**Proposed first supported network write backend: systemd-networkd, through persistent file-centric native configuration only, and only after every safety condition below is satisfied.**
+**Approved first network write backend for M4-N3 planning: systemd-networkd, through persistent file-centric native configuration only, and only after every safety condition below is satisfied.**
 
 Rationale:
 
@@ -30,7 +30,7 @@ Rationale:
 
 ### Required safety conditions before implementation or any support claim
 
-- **Owner approval.** This ADR must be explicitly approved by the owner. Implementation of M4-N3 narrow writes may start only after that approval; no network write operation is authorized by this proposal itself.
+- **Owner approval.** The owner approved this revised ADR on 2026-12-29 for M4-N3 planning and implementation only. No network apply or support claim is authorized by that approval; the remaining conditions below are mandatory.
 - **Eligible ownership and targets.** Only persistent, administrator-owned configuration below `/etc/systemd/network` with an exact, unambiguous interface match is eligible. Refuse `/run`, `/lib`, `/usr/lib`, netplan-generated files, wildcard matches, symlink/unsafe paths, unsupported file types, and any conflicting or unknown manager state. Recheck ownership and native preconditions immediately before mutation.
 - **Active-manager and binding proof.** Verify that systemd-networkd is active and that the target interface is actually configured by the selected persistent file. File presence alone is not ownership proof. Detection must conservatively account for wildcard and generated configuration rather than treating an ignored match as proof of unmanaged state.
 - **Fixed native apply and verification.** Use closed, absolute-path, bounded, noninteractive native commands with the backend contract's environment, output, timeout, and process-lifecycle controls. Define and test the exact Debian 13 reload/reconfigure sequence; do not assume that `networkctl reload` applies only the target or that a global reload/restart is safe. Verify addresses, routes, DNS, and unrelated-interface state after every apply and recovery attempt. Sensitive network operations must never be generically killed on timeout or cancellation; uncertain outcomes require reconciliation.
@@ -40,16 +40,16 @@ Rationale:
 
 ## Safety review — 2026-12-29
 
-Read-only disposable Debian 13.8 QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a` and `e4070d09-7de4-4c71-b848-d0c6779a46ca` at source revision `a7f671a13bad48c70acb54c08dfc0ddefb42f273` established that systemd-networkd is active and enabled, but `ens3` is configured from `/run/systemd/network/10-netplan-all.network` with `[Match] Name=en*`. That file is netplan-generated runtime configuration, not an eligible persistent `/etc` target. servctl reports the interface as `unknown` because the current read-only detector intentionally ignores wildcard matches. This is a safe refusal for the observed configuration, but it also demonstrates that the current detector is not a complete ownership proof for mixed or generated configurations. The ADR is therefore revised with the mandatory conditions above; it remains proposed.
+Read-only disposable Debian 13.8 QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a` and `e4070d09-7de4-4c71-b848-d0c6779a46ca` at source revision `a7f671a13bad48c70acb54c08dfc0ddefb42f273` established that systemd-networkd is active and enabled, but `ens3` is configured from `/run/systemd/network/10-netplan-all.network` with `[Match] Name=en*`. That file is netplan-generated runtime configuration, not an eligible persistent `/etc` target. servctl reports the interface as `unknown` because the current read-only detector intentionally ignores wildcard matches. This is a safe refusal for the observed configuration, but it also demonstrates that the current detector is not a complete ownership proof for mixed or generated configurations. The ADR was therefore revised with the mandatory conditions above and approved only for M4-N3 planning/implementation; it is not a network apply or support approval.
 
 ## Consequences
 
-No network mutation code is written by this ADR. Read-only discovery and manager detection remain available and unchanged. Implementation of M4-N3 narrow writes may start only after owner approval, and no apply may be executed until the independent M4-N4 recovery mechanism is implemented and armed. Until then every network write operation remains absent or explicitly refused. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, this proposal must be revised rather than silently switching backends or editing generated configuration.
+This ADR does not itself contain network mutation code. Read-only discovery and manager detection remain available and unchanged. Owner approval permits M4-N3 narrow-write planning and implementation, but no apply may be executed until the independent M4-N4 recovery mechanism is implemented and armed. Until then every network write operation remains absent, plan-only, or explicitly refused. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, the design must be revised rather than silently switching backends or editing generated configuration.
 
 ## Verification
 
-Owner review of this revised ADR; then fixture/contract tests for ownership and refusal paths, M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
+Owner approval of the revised ADR was recorded on 2026-12-29. Next are fixture/contract tests for ownership and refusal paths, M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
 
 ## Owner approval
 
-**Pending.** This document is a revised proposal for owner review, not an accepted decision and not authorization for network mutation.
+**Approved by the owner on 2026-12-29 for M4-N3 planning and implementation with the safety limits in this ADR.** This is not authorization for a network apply, production use, or a support claim. M4-N4 independent recovery must be implemented and armed before any apply; M4-N5 VM evidence and a separate support/release approval remain required.
