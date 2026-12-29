@@ -11,8 +11,17 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
-use servctl_backends::HostnameBackend;
-use servctl_core::{FileOperationStore, FileStatePaths, OperationStore};
+use servctl_backends::{
+    AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend, StorageBackend,
+    SystemInfoBackend, SystemdBackend,
+};
+use servctl_core::{
+    Capability, FileOperationStore, FileStatePaths, LocalReadContext, OperationStore, ReadBackends,
+    ReadEngine, ReadOperation, ReadOutput, ServctlError,
+};
+use servctl_modules::{
+    AccountsModule, NetworkModule, PackagesModule, ServicesModule, StorageModule, SystemModule,
+};
 
 use crate::render::{error_lines, plan_detail, record_lines};
 
@@ -79,6 +88,71 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only swap area inspection",
     },
 ];
+
+/// Map a read-only operation list index to its shared read-engine operation.
+/// Mutation and composition entries return `None` and keep their existing
+/// preview/history/CLI-hint behavior.
+fn read_operation_for_index(index: usize) -> Option<ReadOperation> {
+    match index {
+        0 => Some(ReadOperation::SystemInfo),
+        1 => Some(ReadOperation::PackagesStatus),
+        5 => Some(ReadOperation::SystemServices),
+        6 => Some(ReadOperation::Accounts),
+        7 => Some(ReadOperation::NetworkInterfaces),
+        8 => Some(ReadOperation::NetworkRoutes),
+        9 => Some(ReadOperation::NetworkDns),
+        10 => Some(ReadOperation::StorageBlockDevices),
+        11 => Some(ReadOperation::StorageMounts),
+        12 => Some(ReadOperation::StorageSwaps),
+        _ => None,
+    }
+}
+
+/// Execute one read operation through the same module and backend registries
+/// the CLI uses, with a local read context granting read capabilities.
+fn execute_read(operation: ReadOperation) -> Result<ReadOutput, ServctlError> {
+    let mut modules = servctl_core::ModuleRegistry::new();
+    for descriptor in [
+        SystemModule::descriptor(),
+        PackagesModule::descriptor(),
+        ServicesModule::descriptor(),
+        AccountsModule::descriptor(),
+        NetworkModule::descriptor(),
+        StorageModule::descriptor(),
+    ] {
+        modules.register(descriptor)?;
+    }
+    let mut backends = servctl_core::BackendRegistry::new();
+    for descriptor in [
+        SystemInfoBackend::descriptor(),
+        PackageStatusBackend::descriptor(),
+        SystemdBackend::descriptor(),
+        AccountsBackend::descriptor(),
+        NetworkBackend::descriptor(),
+        StorageBackend::descriptor(),
+    ] {
+        backends.register(descriptor)?;
+    }
+    let engine = ReadEngine::new(modules, backends);
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::SystemRead, Capability::PackagesRead],
+    );
+    engine.execute(operation, &context)
+}
 
 /// Which screen the application currently shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,11 +267,30 @@ impl App {
                 self.view = View::Input;
             }
             4 => self.show_history(),
-            _ => {
-                let item = &OPERATIONS[self.selected];
-                self.status = format!("run '{}' with the servctl CLI for JSON output", item.id);
+            index => {
+                if let Some(operation) = read_operation_for_index(index) {
+                    self.run_read(operation);
+                } else {
+                    let item = &OPERATIONS[self.selected];
+                    self.status = format!("run '{}' with the servctl CLI for JSON output", item.id);
+                }
             }
         }
+    }
+
+    /// Execute a read-only operation through the same read engine the CLI
+    /// uses and render its typed output as JSON in the detail view. The TUI
+    /// still never executes mutations itself.
+    fn run_read(&mut self, operation: ReadOperation) {
+        self.detail_title = operation.id().to_string();
+        self.detail_lines = match execute_read(operation) {
+            Ok(output) => vec![
+                serde_json::to_string_pretty(&output)
+                    .unwrap_or_else(|error| format!("unable to render output: {error}")),
+            ],
+            Err(error) => error_lines(&error),
+        };
+        self.view = View::Detail;
     }
 
     /// Render the read-only durable operation history through the same core
@@ -348,13 +441,49 @@ mod tests {
             app.next();
         }
         assert_eq!(app.selected, OPERATIONS.len() - 1, "selection must clamp");
-        app.selected = 0;
+        // Doctor remains a composition entry without a read operation, so it
+        // keeps the CLI hint instead of executing through the read engine.
+        app.selected = 2;
         app.handle_key_event(key(KeyCode::Enter));
         assert!(app.status.contains("servctl CLI"), "missing CLI hint");
+        assert!(app.status.contains("doctor"), "wrong operation selected");
+    }
+
+    #[test]
+    fn read_operation_selection_executes_through_shared_engine() {
+        let mut app = App::new("0.1.0");
+        app.selected = 0; // system info
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Detail);
+        assert_eq!(app.detail_title, "system.info");
+        let rendered = app.detail_lines.join("\n");
         assert!(
-            app.status.contains("system info"),
-            "wrong operation selected"
+            rendered.contains("\"hostname\""),
+            "missing output: {rendered}"
         );
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+    }
+
+    #[test]
+    fn read_operation_mapping_covers_every_read_entry() {
+        for (index, expected) in [
+            (0, ReadOperation::SystemInfo),
+            (1, ReadOperation::PackagesStatus),
+            (5, ReadOperation::SystemServices),
+            (6, ReadOperation::Accounts),
+            (7, ReadOperation::NetworkInterfaces),
+            (8, ReadOperation::NetworkRoutes),
+            (9, ReadOperation::NetworkDns),
+            (10, ReadOperation::StorageBlockDevices),
+            (11, ReadOperation::StorageMounts),
+            (12, ReadOperation::StorageSwaps),
+        ] {
+            assert_eq!(read_operation_for_index(index), Some(expected));
+        }
+        for index in [2, 3, 4, OPERATIONS.len()] {
+            assert_eq!(read_operation_for_index(index), None);
+        }
     }
 
     #[test]
