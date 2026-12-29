@@ -9,7 +9,7 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    StorageBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
+    StorageBackend, StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
     SystemdMutationBackend,
 };
 use servctl_core::{
@@ -115,6 +115,7 @@ type NetworkEngine = MutationEngine<FileOperationStore, NetworkMutationBackend>;
 type ServicesEngine = MutationEngine<FileOperationStore, SystemdMutationBackend>;
 type PackagesEngine = MutationEngine<FileOperationStore, PackagesMutationBackend>;
 type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
+type FstabEngine = MutationEngine<FileOperationStore, StorageFstabBackend>;
 
 #[derive(Debug, Args)]
 pub struct PackagesRefreshArgs {
@@ -363,6 +364,129 @@ pub fn execute_storage_mount(
 }
 
 #[derive(Debug, Args)]
+pub struct StorageFstabAddArgs {
+    /// Device path below /dev or UUID= identifier for the entry source.
+    source: String,
+    /// Absolute mount target path for the fstab entry.
+    target: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StorageFstabRemoveArgs {
+    /// Absolute mount target path of the fstab entry to remove.
+    target: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+fn fstab_mutation_context<'a>(
+    context: &'a dyn ReadContext,
+    system: &'a SystemInfoBackend,
+    packages: &'a PackageStatusBackend,
+    services: &'a SystemdBackend,
+    accounts: &'a AccountsBackend,
+    network: &'a NetworkBackend,
+    storage: &'a StorageBackend,
+) -> LocalReadContext<'a> {
+    LocalReadContext::new(
+        ReadBackends {
+            system,
+            packages,
+            services,
+            accounts,
+            network,
+            storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone())
+}
+
+/// Plan or apply one M4-S2 fstab entry addition under the ADR-0011
+/// protected-target policy. Recovery restores the exact previous fstab bytes.
+pub fn execute_storage_fstab_add(
+    args: StorageFstabAddArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageFstabBackend::new().plan_add(&args.source, &args.target)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = fstab_mutation_context(
+        context, &system, &packages, &services, &accounts, &network, &storage,
+    );
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_fstab_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+/// Plan or apply one M4-S2 fstab entry removal under the ADR-0011
+/// protected-target policy. Recovery restores the exact previous fstab bytes.
+pub fn execute_storage_fstab_remove(
+    args: StorageFstabRemoveArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageFstabBackend::new().plan_remove(&args.target)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = fstab_mutation_context(
+        context, &system, &packages, &services, &accounts, &network, &storage,
+    );
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_fstab_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
 pub struct ServiceMutationArgs {
     /// systemd service unit name (for example demo.service).
     unit: String,
@@ -427,6 +551,7 @@ enum MutationFlavor {
     Services,
     Packages,
     Storage,
+    StorageFstab,
 }
 
 impl MutationFlavor {
@@ -446,6 +571,7 @@ impl MutationFlavor {
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
             "storage.mount.set" | "storage.unmount.set" => Ok(Self::Storage),
+            "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -460,6 +586,7 @@ impl MutationFlavor {
             Self::Services => Capability::SystemServicesSet,
             Self::Packages => Capability::PackagesSet,
             Self::Storage => Capability::StorageSet,
+            Self::StorageFstab => Capability::StorageSet,
         }
     }
 }
@@ -872,6 +999,7 @@ fn execute_recover(
         MutationFlavor::Services => new_services_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Packages => new_packages_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Storage => new_storage_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::StorageFstab => new_fstab_engine().recovery_plan(&operation_id)?,
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -943,6 +1071,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::Storage => new_storage_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::StorageFstab => new_fstab_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -1025,6 +1161,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::StorageFstab => new_fstab_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
     }?;
     let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
@@ -1062,6 +1203,13 @@ fn new_storage_engine() -> StorageEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         StorageMutationBackend::new(),
+    )
+}
+
+fn new_fstab_engine() -> FstabEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        StorageFstabBackend::new(),
     )
 }
 

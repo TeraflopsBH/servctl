@@ -131,7 +131,7 @@ impl MountState {
 
 pub struct StorageMutationBackend {
     runner: Box<dyn CommandRunner>,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl Default for StorageMutationBackend {
@@ -170,11 +170,11 @@ impl StorageMutationBackend {
     }
 
     #[cfg(test)]
-    fn with_runner_and_root(runner: Box<dyn CommandRunner>, root: PathBuf) -> Self {
+    pub(crate) fn with_runner_and_root(runner: Box<dyn CommandRunner>, root: PathBuf) -> Self {
         Self { runner, root }
     }
 
-    fn read_text(&self, relative: &str) -> Result<String, ServctlError> {
+    pub(crate) fn read_text(&self, relative: &str) -> Result<String, ServctlError> {
         read_text_file_below(&self.root, relative, MAX_STORAGE_FILE_BYTES).map_err(|error| {
             ServctlError::new(
                 ErrorCode::StateUnavailable,
@@ -203,7 +203,7 @@ impl StorageMutationBackend {
     }
 
     /// Fresh read-only native snapshot for the ADR-0011 policy and binding.
-    fn safety_snapshot(&self) -> Result<StorageSafetySnapshot, ServctlError> {
+    pub(crate) fn safety_snapshot(&self) -> Result<StorageSafetySnapshot, ServctlError> {
         let output = self.runner.run(CommandRequest {
             program: PathBuf::from(LSBLK_COMMAND),
             args: vec![
@@ -232,6 +232,7 @@ impl StorageMutationBackend {
                     path: device.path.clone(),
                     size_bytes: device.size_bytes,
                     fs_uuid: device.fs_uuid.clone(),
+                    filesystem: device.filesystem.clone(),
                     kind: device.kind.clone(),
                     holders: self.holders(&device.name)?,
                 })
@@ -266,16 +267,21 @@ impl StorageMutationBackend {
         })
     }
 
-    /// Default-closed apply gate: test feature + disposable VM identity +
-    /// disposable virtual media only (virtio or loop devices).
-    fn apply_gate_allowed(&self, source: &str) -> bool {
+    /// Disposable VM identity check shared with the fstab backend.
+    pub(crate) fn test_vm_identity_matches(&self) -> bool {
         if !cfg!(any(feature = "storage-apply-test", test)) {
             return false;
         }
         let Ok(uuid) = self.read_text("sys/class/dmi/id/product_uuid") else {
             return false;
         };
-        if uuid.trim() != STORAGE_APPLY_TEST_VM_UUID {
+        uuid.trim() == STORAGE_APPLY_TEST_VM_UUID
+    }
+
+    /// Default-closed apply gate: test feature + disposable VM identity +
+    /// disposable virtual media only (virtio or loop devices).
+    fn apply_gate_allowed(&self, source: &str) -> bool {
+        if !self.test_vm_identity_matches() {
             return false;
         }
         let name = source.rsplit('/').next().unwrap_or_default();

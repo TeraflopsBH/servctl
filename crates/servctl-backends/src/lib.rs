@@ -9,6 +9,7 @@ mod network_recovery;
 mod packages;
 mod packages_mutation;
 mod storage;
+mod storage_fstab;
 mod storage_mutation;
 mod system;
 mod systemd;
@@ -27,6 +28,7 @@ pub use network_mutation::{
 pub use packages::PackageStatusBackend;
 pub use packages_mutation::{PACKAGES_REFRESH_OPERATION, PackagesMutationBackend};
 pub use storage::StorageBackend;
+pub use storage_fstab::StorageFstabBackend;
 pub use storage_mutation::{
     STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION, StorageMutationBackend,
 };

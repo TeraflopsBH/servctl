@@ -26,8 +26,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
-    PackagesMutationBackend, StorageBackend, StorageMutationBackend, SystemInfoBackend,
-    SystemdBackend, SystemdMutationBackend,
+    PackagesMutationBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -114,6 +114,8 @@ pub enum MutationOperation {
     PackagesUpgrade { package: String },
     StorageMount { source: String, target: String },
     StorageUnmount { target: String },
+    StorageFstabAdd { source: String, target: String },
+    StorageFstabRemove { target: String },
 }
 
 #[derive(Debug)]
@@ -261,6 +263,19 @@ fn parse_mutation_operation(
                 target: string_parameter(parameters, "target")?,
             }
         }
+        "storage.fstab.add" => {
+            expect_parameter_keys(parameters, &["source", "target"])?;
+            MutationOperation::StorageFstabAdd {
+                source: string_parameter(parameters, "source")?,
+                target: string_parameter(parameters, "target")?,
+            }
+        }
+        "storage.fstab.remove" => {
+            expect_parameter_keys(parameters, &["target"])?;
+            MutationOperation::StorageFstabRemove {
+                target: string_parameter(parameters, "target")?,
+            }
+        }
         _ => return Ok(None),
     };
     Ok(Some(mutation))
@@ -310,6 +325,7 @@ pub struct Executor {
     services_engine: MutationEngine<FileOperationStore, SystemdMutationBackend>,
     packages_engine: MutationEngine<FileOperationStore, PackagesMutationBackend>,
     storage_engine: MutationEngine<FileOperationStore, StorageMutationBackend>,
+    fstab_engine: MutationEngine<FileOperationStore, StorageFstabBackend>,
 }
 
 impl Executor {
@@ -354,6 +370,10 @@ impl Executor {
             storage_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
                 StorageMutationBackend::new(),
+            ),
+            fstab_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                StorageFstabBackend::new(),
             ),
         })
     }
@@ -650,6 +670,54 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.storage_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageFstabAdd { source, target } => {
+                let plan = self.fstab_engine.backend().plan_add(&source, &target)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.fstab_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageFstabRemove { target } => {
+                let plan = self.fstab_engine.backend().plan_remove(&target)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.fstab_engine,
                     plan,
                     confirmation,
                     &principal,

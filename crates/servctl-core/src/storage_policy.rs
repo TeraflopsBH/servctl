@@ -18,6 +18,7 @@ pub struct DeviceIdentity {
     pub path: String,
     pub size_bytes: u64,
     pub fs_uuid: Option<String>,
+    pub filesystem: Option<String>,
     pub kind: String,
     pub holders: Vec<String>,
 }
@@ -173,6 +174,62 @@ pub fn assess_unmount_target(
     }
 }
 
+/// Evaluate a persistent fstab configuration change. Adding an entry
+/// refuses protected targets, root/boot/swap source devices, held devices,
+/// and unbound identities; removing an entry refuses protected targets and
+/// root/boot/swap source devices so the system cannot be made unbootable.
+pub fn assess_fstab_target(
+    snapshot: &StorageSafetySnapshot,
+    source: &str,
+    target: &str,
+    remove: bool,
+) -> TargetAssessment {
+    let mut reasons: Vec<String> = Vec::new();
+    if matches!(target, "/" | "/boot" | "/boot/efi") {
+        reasons.push(format!(
+            "fstab target {target} is a protected root/boot target"
+        ));
+    }
+    if !remove {
+        let Some(device) = snapshot.devices.iter().find(|device| device.path == source) else {
+            reasons.push(format!(
+                "source device {source} is not present in the block device inventory; its identity cannot be bound stably"
+            ));
+            return TargetAssessment::Refused(reasons);
+        };
+        if !device.holders.is_empty() {
+            reasons.push(format!(
+                "source device {source} has holders ({}); in-use device relationships are protected",
+                device.holders.join(", ")
+            ));
+        }
+    }
+    if snapshot
+        .mounts
+        .iter()
+        .any(|mount| mount.target == "/" && mount.source == source)
+    {
+        reasons.push(format!(
+            "source device {source} is the root filesystem backing device"
+        ));
+    }
+    if snapshot.mounts.iter().any(|mount| {
+        matches!(mount.target.as_str(), "/boot" | "/boot/efi") && mount.source == source
+    }) {
+        reasons.push(format!(
+            "source device {source} is a boot or EFI system partition"
+        ));
+    }
+    if snapshot.swap_paths.iter().any(|path| path == source) {
+        reasons.push(format!("source device {source} is an active swap area"));
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -216,6 +273,7 @@ mod tests {
             path: path.to_string(),
             size_bytes: 1_073_741_824,
             fs_uuid: Some("1234-5678".to_string()),
+            filesystem: Some("ext4".to_string()),
             kind: "part".to_string(),
             holders: holders.iter().map(|holder| holder.to_string()).collect(),
         }
@@ -349,6 +407,45 @@ mod tests {
         held.mounts.push(mount("/dev/dm-2", "/mnt/held"));
         assert!(matches!(
             assess_unmount_target(&held, "/dev/dm-2", "/mnt/held"),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn fstab_assessment_refuses_protected_targets_and_sources() {
+        let snap = snapshot();
+        assert_eq!(
+            assess_fstab_target(&snap, "/dev/vdb1", "/mnt/data", false),
+            TargetAssessment::Allowed
+        );
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/vdb1", "/", false),
+            TargetAssessment::Refused(_)
+        ));
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/sda2", "/mnt/data", false),
+            TargetAssessment::Refused(_)
+        ));
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/dm-2", "/mnt/data", false),
+            TargetAssessment::Refused(_)
+        ));
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/missing", "/mnt/data", false),
+            TargetAssessment::Refused(_)
+        ));
+        // Removal refuses protected targets and root sources but allows an
+        // ordinary entry removal.
+        assert_eq!(
+            assess_fstab_target(&snap, "/dev/vdb1", "/mnt/data", true),
+            TargetAssessment::Allowed
+        );
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/vdb1", "/boot/efi", true),
+            TargetAssessment::Refused(_)
+        ));
+        assert!(matches!(
+            assess_fstab_target(&snap, "/dev/sda2", "/mnt/data", true),
             TargetAssessment::Refused(_)
         ));
     }

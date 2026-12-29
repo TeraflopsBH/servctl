@@ -183,6 +183,17 @@ enum StorageCommands {
     Mount(mutation::StorageMountArgs),
     /// Unmount a target with destructive confirmation (M4-S2).
     Unmount(mutation::StorageUnmountArgs),
+    /// Manage persistent fstab entries with destructive confirmation (M4-S2).
+    #[command(subcommand)]
+    Fstab(FstabCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum FstabCommands {
+    /// Add a persistent fstab entry with destructive confirmation (M4-S2).
+    Add(mutation::StorageFstabAddArgs),
+    /// Remove a persistent fstab entry with destructive confirmation (M4-S2).
+    Remove(mutation::StorageFstabRemoveArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -561,6 +572,12 @@ fn execute_storage(
         }
         StorageCommands::Mount(args) => mutation::execute_storage_mount(args, json, context)?,
         StorageCommands::Unmount(args) => mutation::execute_storage_unmount(args, json, context)?,
+        StorageCommands::Fstab(FstabCommands::Add(args)) => {
+            mutation::execute_storage_fstab_add(args, json, context)?
+        }
+        StorageCommands::Fstab(FstabCommands::Remove(args)) => {
+            mutation::execute_storage_fstab_remove(args, json, context)?
+        }
     }
     Ok(())
 }
