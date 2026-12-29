@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `e85ef027b969cf52b51821c59d8fdddc1158dce0`
+**Development source revision:** `ffc5d90d0af23d6bd8e968ace143132738d00444`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -190,6 +190,17 @@ tests**, and **12 packaging tests**. The TUI now provides plan → confirm →
 apply for every approved mutation (hostname, service, and account create/
 modify) through the same engines and confirmation tokens as the CLI; no TUI
 apply was executed on the development host during testing.
+
+Packaging at the same revision was verified reproducible: two independent
+Debian 13 container builds produced byte-identical artifacts (main package
+SHA256 `bfc783b64704d10569047d16a6c99414b8b09a63a51921b054b0869e8100fc6a`).
+The container lifecycle matrix (run `e8004fd9-c5b4-4e4d-9fcc-37d5cdabaa25`)
+and the disposable Debian 13.8 QEMU lifecycle matrix (run
+`4deb66a1-f963-4517-95b0-6a1d1930dbdb`) each passed all 13 steps with that
+package, including removal/purge preservation of operation history, audit
+data, quarantine, and unresolved recovery material. These are development
+results for the unsigned package, not production signing or publication
+approval.
 
 Disposition evidence also includes the M2-08 matrix in
 [the development matrix](development/m2-08-matrix.md), hostname/account

@@ -2,6 +2,25 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Reproducible package and lifecycle evidence refresh at `ffc5d90`
+
+Re-ran the documented two-build reproducibility procedure at
+`ffc5d90d0af23d6bd8e968ace143132738d00444` in a fresh Debian 13 container:
+two independent builds produced byte-identical main package, debug-symbol
+package, source `.dsc`, and source tarball (all four `cmp` checks passed).
+The main package SHA-256 is
+`bfc783b64704d10569047d16a6c99414b8b09a63a51921b054b0869e8100fc6a`. The
+container lifecycle matrix passed all 13 steps at the same revision (run
+`e8004fd9-c5b4-4e4d-9fcc-37d5cdabaa25`), and the disposable Debian 13.8 QEMU
+package lifecycle matrix also passed all 13 steps with the same package (run
+`4deb66a1-f963-4517-95b0-6a1d1930dbdb`, guest run
+`5f407a8c-d9ec-45cf-afbf-abd4346dc8e6`), including removal/purge preservation
+of operation history, audit data, quarantine, and unresolved recovery material.
+Updated `docs/development/reproducible-build.md` with the new verified
+revision and hashes. These are development results for the unsigned package;
+production signing, publication, and the remaining release gates stay
+owner-gated.
+
 ## 2026-12-29 — TUI account modify flow at `e85ef02`
 
 Completed TUI coverage of every approved mutation: added `accounts user

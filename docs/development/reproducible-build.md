@@ -1,7 +1,8 @@
 # Reproducible development package builds
 
 Date: 2026-12-29  
-Verified source revision: `e3cee33258a1935a9d34115a6cc4800e6f2bc497`
+Verified source revision: `e3cee33258a1935a9d34115a6cc4800e6f2bc497`  
+Re-verified source revision: `ffc5d90d0af23d6bd8e968ace143132738d00444` (2026-12-29)
 
 ## Scope
 
@@ -79,6 +80,33 @@ artifact, not committed evidence). `.buildinfo` and `.changes` files are not
 part of this comparison because they contain independent build paths; they are
 not the binary/source artifacts being promoted here. A future release process
 must define their normalization or exclude them explicitly.
+
+## Re-verification at `ffc5d90`
+
+The two-build procedure above was run again at
+`ffc5d90d0af23d6bd8e968ace143132738d00444` in a fresh Debian 13 container with
+two independent staging directories. All four compared artifacts were
+byte-identical between builds (`cmp` passed for each; the build log records
+`REPRO MATCH` for all four):
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `servctl_0.1.0_amd64.deb` | `bfc783b64704d10569047d16a6c99414b8b09a63a51921b054b0869e8100fc6a` |
+| `servctl-dbgsym_0.1.0_amd64.deb` | `cdf5e14efbfdd05b25120c17d66dbcfb227f5b777b6e6011706ee530f568b8e5` |
+| `servctl_0.1.0.dsc` | `802e80ac732b30901949b130d4623270fa92b06d95874751b49a3e89c53b0b9c` |
+| `servctl_0.1.0.tar.xz` | `0ad5b541e119b237c36dba33c93757bea60911b4330f6b0058fbc49e3ca1b523` |
+
+The container package lifecycle matrix also passed all 13 steps at the same
+revision with this package: run `e8004fd9-c5b4-4e4d-9fcc-37d5cdabaa25`
+(results under `target/lifecycle-evidence-ffc5d90/`). The disposable Debian
+13.8 QEMU package lifecycle matrix also passed all 13 steps at the same
+revision with the same package hash: provider run
+`4deb66a1-f963-4517-95b0-6a1d1930dbdb` (guest lifecycle run
+`5f407a8c-d9ec-45cf-afbf-abd4346dc8e6`, evidence under
+`target/vm-evidence/qemu-debian-13/runs/4deb66a1-f963-4517-95b0-6a1d1930dbdb/`),
+using the offline tool-debs bundle inside the disposable VM only. These are
+development results for the unsigned package, not production signing or
+publication approval.
 
 ## Disposable VM package lifecycle evidence
 
