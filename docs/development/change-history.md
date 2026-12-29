@@ -144,3 +144,16 @@ further hypervisors plug in through the registry. Ten new tests cover
 registration, unknown-provider refusal, config validation, provider mismatch,
 and a registered fake provider running end-to-end through `VmRunner`; all 37
 Python VM tests and the complete `make check` pass.
+
+## 2026-12-29 — M3-01 servctl-tui interactive entry point
+
+Added the `crates/servctl-tui` workspace crate (Ratatui 0.29, crossterm 0.28)
+with the `servctl-tui` binary: a no-argument interactive entry point rendering
+the read-only CLI operation list, q/Esc/Ctrl-C quit and Up/Down/Enter
+navigation, terminal restoration on every exit path and via a panic hook, and
+a plain-message non-TTY fallback (exit 2) that never emits escape sequences.
+The TUI executes no mutations at this stage; M3-02 renders typed plans and
+outcomes with CLI parity. Five unit tests (TestBackend rendering, key mapping,
+navigation, fallback predicate) pass, and a real-binary non-TTY run returned
+exit 2 with a plain stderr message and no escape sequences. The complete
+`make check` passes with the new workspace member.
