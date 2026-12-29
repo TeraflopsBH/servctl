@@ -38,6 +38,8 @@ use servctl_modules::{
     SystemModule,
 };
 
+pub mod http;
+
 pub const API_SCHEMA_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;

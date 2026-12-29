@@ -73,6 +73,9 @@ enum ApiCommands {
     /// Serve the local Unix-socket API (read-only operation set and journal
     /// status; every mutation is refused in this increment).
     Serve(ApiServeArgs),
+    /// Serve authenticated loopback HTTP (ADR-0014 increment 2). Loopback
+    /// addresses only; every mutation is refused in this increment.
+    ServeHttp(ApiServeHttpArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -80,6 +83,16 @@ struct ApiServeArgs {
     /// Absolute path of the Unix socket to bind.
     #[arg(long)]
     socket: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+struct ApiServeHttpArgs {
+    /// Loopback listen address (for example 127.0.0.1:8089).
+    #[arg(long)]
+    listen: String,
+    /// Root-only file (mode 0600) containing the bearer token.
+    #[arg(long)]
+    token_file: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -286,6 +299,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Api(ApiCommands::Serve(args))) => {
             servctl_api::serve(&args.socket, config)?;
+        }
+        Some(Commands::Api(ApiCommands::ServeHttp(args))) => {
+            servctl_api::http::serve_http(&args.listen, &args.token_file, config)?;
         }
         Some(Commands::Doctor) => {
             let report = doctor(&engine, &context);

@@ -9,6 +9,12 @@ license.workspace = true
 servctl-core = { path = "../servctl-core" }
 servctl-backends = { path = "../servctl-backends" }
 servctl-modules = { path = "../servctl-modules" }
+axum = "0.8"
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

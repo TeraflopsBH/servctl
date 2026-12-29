@@ -2109,6 +2109,24 @@ mod tests {
     }
 
     #[test]
+    fn parses_api_serve_http_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "api",
+            "serve-http",
+            "--listen",
+            "127.0.0.1:8089",
+            "--token-file",
+            "/run/servctl/api.token",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Api(crate::ApiCommands::ServeHttp(_)))
+        ));
+    }
+
+    #[test]
     fn envelopes_follow_the_schema1_success_error_split() {
         let context = EnvelopeContext {
             operation_id: Some(OperationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap()),
