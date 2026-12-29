@@ -19,8 +19,8 @@ use ratatui::{
 };
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
-    NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend,
+    ModifyUserParams, NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -124,6 +124,10 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "accounts group create",
         summary: "apply with exact file recovery (root required)",
     },
+    OperationItem {
+        id: "accounts user modify",
+        summary: "apply with exact file recovery (root required)",
+    },
 ];
 
 /// Map a read-only operation list index to its shared read-engine operation.
@@ -208,6 +212,12 @@ pub enum MutationKind {
     ServiceAction(&'static str),
     CreateUser,
     CreateGroup,
+    /// First modify step: collect the account name.
+    ModifyUserStart,
+    /// Second modify step: collect gecos, home, or shell.
+    ModifyUserField,
+    /// Third modify step: collect the new value for the chosen field.
+    ModifyUserValue(&'static str),
 }
 
 impl MutationKind {
@@ -217,6 +227,9 @@ impl MutationKind {
             Self::ServiceAction(action) => format!("system services {action}"),
             Self::CreateUser => "accounts user create".to_string(),
             Self::CreateGroup => "accounts group create".to_string(),
+            Self::ModifyUserStart | Self::ModifyUserField | Self::ModifyUserValue(_) => {
+                "accounts user modify".to_string()
+            }
         }
     }
 
@@ -224,7 +237,11 @@ impl MutationKind {
         match self {
             Self::HostnameSet => Capability::SystemHostnameSet,
             Self::ServiceAction(_) => Capability::SystemServicesSet,
-            Self::CreateUser | Self::CreateGroup => Capability::SystemAccountsSet,
+            Self::CreateUser
+            | Self::CreateGroup
+            | Self::ModifyUserStart
+            | Self::ModifyUserField
+            | Self::ModifyUserValue(_) => Capability::SystemAccountsSet,
         }
     }
 
@@ -239,6 +256,7 @@ impl MutationKind {
             17 => Some(Self::ServiceAction("disable")),
             18 => Some(Self::CreateUser),
             19 => Some(Self::CreateGroup),
+            20 => Some(Self::ModifyUserStart),
             _ => None,
         }
     }
@@ -288,6 +306,7 @@ pub struct App {
     pub input: String,
     pub input_kind: Option<MutationKind>,
     pub pending: Option<PendingMutation>,
+    pub modify_name: String,
 }
 
 impl App {
@@ -303,6 +322,7 @@ impl App {
             input: String::new(),
             input_kind: None,
             pending: None,
+            modify_name: String::new(),
         }
     }
 
@@ -341,11 +361,11 @@ impl App {
                     self.input_kind = None;
                     self.view = View::List;
                 }
-                KeyCode::Enter => self.submit_plan(),
+                KeyCode::Enter => self.submit_input(),
                 KeyCode::Backspace => {
                     self.input.pop();
                 }
-                KeyCode::Char(c) if c.is_ascii_alphanumeric() || c == '-' || c == '.' => {
+                KeyCode::Char(c) if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ' ') => {
                     self.input.push(c);
                 }
                 _ => {}
@@ -369,6 +389,7 @@ impl App {
     fn select(&mut self) {
         if let Some(kind) = MutationKind::from_index(self.selected) {
             self.input.clear();
+            self.modify_name.clear();
             self.input_kind = Some(kind);
             self.view = View::Input;
             return;
@@ -414,6 +435,39 @@ impl App {
         self.view = View::Detail;
     }
 
+    /// Handle Enter in the input view. Account modify is a three-step form
+    /// (username, field, value); every other mutation collects one value and
+    /// proceeds directly to plan building.
+    fn submit_input(&mut self) {
+        match self.input_kind {
+            Some(MutationKind::ModifyUserStart) => {
+                self.modify_name = std::mem::take(&mut self.input);
+                self.input_kind = Some(MutationKind::ModifyUserField);
+            }
+            Some(MutationKind::ModifyUserField) => {
+                let field = std::mem::take(&mut self.input);
+                let kind = match field.as_str() {
+                    "gecos" => Some(MutationKind::ModifyUserValue("gecos")),
+                    "home" => Some(MutationKind::ModifyUserValue("home")),
+                    "shell" => Some(MutationKind::ModifyUserValue("shell")),
+                    _ => None,
+                };
+                match kind {
+                    Some(kind) => self.input_kind = Some(kind),
+                    None => {
+                        self.input_kind = None;
+                        self.detail_title = "accounts user modify".to_string();
+                        self.detail_lines = error_lines(&ServctlError::invalid_input(
+                            "modify field must be gecos, home, or shell",
+                        ));
+                        self.view = View::Detail;
+                    }
+                }
+            }
+            _ => self.submit_plan(),
+        }
+    }
+
     /// Build a typed plan for the pending mutation through the same backend
     /// the CLI uses and render it for explicit confirmation. Planning errors
     /// render exactly like CLI error envelopes and never reach execution.
@@ -439,6 +493,25 @@ impl App {
                     name: value,
                     ..Default::default()
                 })
+            }
+            MutationKind::ModifyUserValue(field) => {
+                let mut params = ModifyUserParams {
+                    name: self.modify_name.clone(),
+                    ..Default::default()
+                };
+                match field {
+                    "gecos" => params.gecos = Some(value),
+                    "home" => params.home = Some(value),
+                    _ => params.shell = Some(value),
+                }
+                AccountsMutationBackend::new().plan_modify_user(params)
+            }
+            MutationKind::ModifyUserStart | MutationKind::ModifyUserField => {
+                self.detail_title = kind.title();
+                self.detail_lines =
+                    error_lines(&ServctlError::internal("modify form step was skipped"));
+                self.view = View::Detail;
+                return;
             }
         };
         match result {
@@ -545,7 +618,11 @@ impl App {
                     correlation_id,
                 )
             }
-            MutationKind::CreateUser | MutationKind::CreateGroup => {
+            MutationKind::CreateUser
+            | MutationKind::CreateGroup
+            | MutationKind::ModifyUserStart
+            | MutationKind::ModifyUserField
+            | MutationKind::ModifyUserValue(_) => {
                 let mut engine = servctl_core::MutationEngine::new(
                     FileOperationStore::new(FileStatePaths::default()),
                     AccountsMutationBackend::new(),
@@ -602,6 +679,21 @@ impl App {
                     Some(MutationKind::CreateGroup) => (
                         "group",
                         "accounts group create — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::ModifyUserStart) => (
+                        "username",
+                        "accounts user modify — username, Enter for next · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::ModifyUserField) => (
+                        "field",
+                        "accounts user modify — gecos/home/shell, Enter for next · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::ModifyUserValue(field)) => (
+                        field,
+                        format!(
+                            "accounts user modify — new {field} value, Enter for plan · Esc cancel"
+                        ),
                     ),
                     None => ("value", "input".to_string()),
                 };
@@ -778,7 +870,7 @@ mod tests {
         ] {
             assert_eq!(read_operation_for_index(index), Some(expected));
         }
-        for index in [2, 3, 4, 13, 14, 15, 16, 17, 18, 19, OPERATIONS.len()] {
+        for index in [2, 3, 4, 13, 14, 15, 16, 17, 18, 19, 20, OPERATIONS.len()] {
             assert_eq!(read_operation_for_index(index), None);
         }
     }
@@ -880,7 +972,11 @@ mod tests {
             MutationKind::from_index(19),
             Some(MutationKind::CreateGroup)
         );
-        for index in [0, 2, 4, 12, 20] {
+        assert_eq!(
+            MutationKind::from_index(20),
+            Some(MutationKind::ModifyUserStart)
+        );
+        for index in [0, 2, 4, 12, 21] {
             assert_eq!(MutationKind::from_index(index), None);
         }
     }
@@ -912,6 +1008,53 @@ mod tests {
         app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.view, View::List);
         assert!(app.input_kind.is_none());
+    }
+
+    #[test]
+    fn account_modify_walks_username_field_value_steps() {
+        let mut app = App::new("0.1.0");
+        app.selected = 20;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Input);
+        assert_eq!(app.input_kind, Some(MutationKind::ModifyUserStart));
+        for c in "alice".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.modify_name, "alice");
+        assert_eq!(app.input_kind, Some(MutationKind::ModifyUserField));
+        for c in "gecos".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.input_kind, Some(MutationKind::ModifyUserValue("gecos")));
+        // Spaces are accepted for gecos values.
+        for c in "Alice Example".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.input, "Alice Example");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.input_kind.is_none());
+    }
+
+    #[test]
+    fn account_modify_rejects_unknown_field() {
+        let mut app = App::new("0.1.0");
+        app.selected = 20;
+        app.handle_key_event(key(KeyCode::Enter));
+        for c in "alice".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        for c in "bogus".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Detail);
+        assert!(app.input_kind.is_none());
+        let text = app.detail_lines.join("\n");
+        assert!(text.contains("invalid_input"), "missing error: {text}");
     }
 
     #[test]
