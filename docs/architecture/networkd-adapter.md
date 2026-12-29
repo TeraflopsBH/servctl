@@ -90,8 +90,13 @@ digest, as required by the schema-1 contract.
 The exact previous file bytes are captured as recovery material before any
 apply. The backend refuses stale preconditions, external or ambiguous edits,
 and recovery-material digest mismatches. Recovery restores the exact previous
-bytes, performs the explicitly defined narrow `networkctl` reload/reconfigure
-sequence, and verifies the restored state before reporting `Restored`.
+bytes, performs the explicitly defined Debian 13 `networkctl reload` followed by
+`networkctl reconfigure INTERFACE` sequence, and verifies the restored state
+before reporting `Restored`. Debian 13 does not support `reload
+--no-reconfigure`; `reload` applies changed `.network`/`.netdev` files and
+reconfigures their matching interfaces, while the explicit reconfigure command
+is the final named-target boundary. The VM matrix must prove that no unrelated
+interface changes during either step.
 
 ## Independent persistent watchdog (M4-N4)
 

@@ -678,7 +678,10 @@ impl NetworkMutationBackend {
     }
 
     fn reload_network(&self, interface: &str) -> Result<(), ServctlError> {
-        self.run_network_command(&["reload", "--no-reconfigure"])?;
+        // Debian 13 networkctl has no --no-reconfigure option. reload applies
+        // changed .network/.netdev files; the following command explicitly
+        // targets the named interface for the final verification boundary.
+        self.run_network_command(&["reload"])?;
         self.run_network_command(&["reconfigure", interface])?;
         Ok(())
     }
@@ -1754,6 +1757,10 @@ mod tests {
         assert!(fixture.calls.borrow().iter().any(|request| {
             request.program.as_path() == Path::new(NETWORKCTL_COMMAND)
                 && request.args.first().map(String::as_str) == Some("reconfigure")
+        }));
+        assert!(fixture.calls.borrow().iter().any(|request| {
+            request.program.as_path() == Path::new(NETWORKCTL_COMMAND)
+                && request.args == vec!["reload".to_string()]
         }));
     }
 
