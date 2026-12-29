@@ -4,9 +4,11 @@
 //! changing any installed package state. It uses the engine's runtime recovery
 //! mode (ADR-0013): the previous package-list state is journaled as evidence
 //! before the first native mutation, and no file recovery material is created.
-//! A refresh has no automatic rollback — a failed or uncertain refresh ends
-//! `recovery_required` and is resolved through reconciliation, because the
-//! previous list state cannot be restored by an inverse operation.
+//! A refresh has no automatic rollback — a failed refresh with unchanged
+//! lists ends `failed`, while a partial or uncertain refresh ends
+//! `recovery_required` and is resolved through reconciliation and operator
+//! review, because the previous list state cannot be restored by an inverse
+//! operation.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -57,6 +59,10 @@ fn compute_request_digest(
 pub struct PackagesMutationBackend {
     runner: Box<dyn CommandRunner>,
     lists_dir: PathBuf,
+    /// Set by `apply` so the mandatory readback can truthfully report whether
+    /// the native update succeeded. `None` on a fresh backend (reconciliation)
+    /// always yields `Mismatch`, never a false clean readback.
+    apply_succeeded: Option<bool>,
 }
 
 impl Default for PackagesMutationBackend {
@@ -70,6 +76,7 @@ impl PackagesMutationBackend {
         Self {
             runner: Box::new(NativeCommandRunner),
             lists_dir: PathBuf::from(DEFAULT_LISTS_DIR),
+            apply_succeeded: None,
         }
     }
 
@@ -89,7 +96,11 @@ impl PackagesMutationBackend {
 
     #[cfg(test)]
     fn with_runner(runner: Box<dyn CommandRunner>, lists_dir: PathBuf) -> Self {
-        Self { runner, lists_dir }
+        Self {
+            runner,
+            lists_dir,
+            apply_succeeded: None,
+        }
     }
 
     /// Fingerprint the package list directory as the sorted set of entry
@@ -128,8 +139,9 @@ impl PackagesMutationBackend {
 
     /// Build the typed refresh plan. The desired list state depends on the
     /// configured sources and cannot be known at plan time, so the planned
-    /// after-digest equals the precondition digest; verification proves
-    /// readability and reconciliation decides the truthful outcome.
+    /// after-digest equals the precondition digest; the readback status
+    /// reflects whether the native update succeeded, and reconciliation
+    /// decides the truthful outcome from the observed list state.
     pub fn plan_refresh(&self) -> Result<OperationPlan, ServctlError> {
         let current = self.lists_fingerprint()?;
         let parameters = BTreeMap::new();
@@ -246,11 +258,13 @@ impl MutationBackend for PackagesMutationBackend {
         let before = self.lists_fingerprint()?;
         let output = self.run_update()?;
         if !output.success() {
+            self.apply_succeeded = Some(false);
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
                 format!("apt-get update failed: {}", output.stderr.trim()),
             ));
         }
+        self.apply_succeeded = Some(true);
         let after = self.lists_fingerprint()?;
         if after.digest == before.digest {
             Ok(ApplyOutcome::NoChange)
@@ -265,11 +279,19 @@ impl MutationBackend for PackagesMutationBackend {
         _context: &dyn ReadContext,
     ) -> Result<Verification, ServctlError> {
         self.validate_plan(plan)?;
-        // Readback proves the package list directory is readable and
-        // consistent; the engine and reconciliation decide whether the
-        // refresh actually changed it.
+        // The readback status reflects whether the native update succeeded in
+        // this engine session. A failed update reports Mismatch so the engine
+        // can distinguish Failed (lists unchanged) from RecoveryRequired
+        // (lists partially changed); a fresh backend reconciling an
+        // unresolved operation always reports Mismatch and never a false
+        // clean readback.
+        let status = if self.apply_succeeded == Some(true) {
+            VerificationStatus::Matches
+        } else {
+            VerificationStatus::Mismatch
+        };
         Ok(Verification {
-            status: VerificationStatus::Matches,
+            status,
             fingerprints: vec![self.lists_fingerprint()?],
         })
     }
@@ -507,6 +529,53 @@ mod tests {
         directory.write("b.list");
         let error = backend.capture_previous_state(&plan, &context).unwrap_err();
         assert_eq!(error.code, ErrorCode::StalePlan);
+    }
+
+    #[test]
+    fn verify_status_reflects_apply_success_and_reconciliation_default() {
+        let directory = TestDir::new();
+        directory.write("a.list");
+        let mut backend = PackagesMutationBackend::with_runner(
+            Box::new(FakeRunner {
+                fail: false,
+                lists_dir: directory.0.clone(),
+                calls: Default::default(),
+            }),
+            directory.0.clone(),
+        );
+        let plan = backend.plan_refresh().unwrap();
+        let read_context = NullContext;
+        // A fresh backend reconciling an unresolved operation must never
+        // report a clean readback.
+        assert_eq!(
+            backend.verify(&plan, &read_context).unwrap().status,
+            VerificationStatus::Mismatch
+        );
+        let mut context = execution_context();
+        backend.apply(&plan, &mut context).unwrap();
+        assert_eq!(
+            backend.verify(&plan, &read_context).unwrap().status,
+            VerificationStatus::Matches
+        );
+
+        let mut failing = PackagesMutationBackend::with_runner(
+            Box::new(FakeRunner {
+                fail: true,
+                lists_dir: directory.0.clone(),
+                calls: Default::default(),
+            }),
+            directory.0.clone(),
+        );
+        let plan = failing.plan_refresh().unwrap();
+        failing.apply(&plan, &mut context).unwrap_err();
+        let verification = failing.verify(&plan, &read_context).unwrap();
+        assert_eq!(verification.status, VerificationStatus::Mismatch);
+        // The failed update left the lists unchanged, so the engine can
+        // truthfully report Failed instead of RecoveryRequired.
+        assert_eq!(
+            verification.fingerprints[0].digest,
+            plan.preconditions[0].digest
+        );
     }
 
     #[test]
