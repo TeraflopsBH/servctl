@@ -75,8 +75,10 @@ impl Config {
     }
 
     pub fn parse(content: &str) -> Result<Self, ServctlError> {
-        let config: Self = toml::from_str(content).map_err(|error| {
-            ServctlError::invalid_input(format!("invalid configuration: {error}"))
+        let config: Self = toml::from_str(content).map_err(|_| {
+            // TOML parser messages can include the offending line and its
+            // values. Keep only a safe category in errors and diagnostics.
+            ServctlError::invalid_input("invalid configuration: TOML syntax or schema error")
         })?;
         config.validate()?;
         Ok(config)
@@ -180,6 +182,12 @@ mod tests {
     #[test]
     fn rejects_unknown_fields() {
         assert!(Config::parse("[unknown]\nvalue = true\n").is_err());
+    }
+
+    #[test]
+    fn parser_errors_do_not_echo_configuration_values() {
+        let error = Config::parse("[core]\nlog_level = \"hunter2\"\n").unwrap_err();
+        assert!(!error.message.contains("hunter2"), "{}", error.message);
     }
 
     #[test]

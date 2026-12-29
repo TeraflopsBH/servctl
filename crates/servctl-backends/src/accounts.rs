@@ -5,12 +5,17 @@
 //! but never stored or returned: `UserEntry` and `GroupEntry` carry no secret
 //! material. No account is created, modified, or removed by this backend.
 
+#[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
 
 use servctl_core::{
     AccountsDirectory, AccountsReader, BackendDescriptor, GroupEntry, ServctlError, UserEntry,
 };
+
+use crate::native_file::read_text_file_below;
+
+const MAX_ACCOUNTS_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct AccountsBackend {
@@ -51,8 +56,12 @@ impl AccountsBackend {
 
     fn read_to_string(&self, relative: &str) -> Result<String, ServctlError> {
         let path = self.root.join(relative);
-        fs::read_to_string(&path).map_err(|error| {
-            ServctlError::execution(format!("unable to read {}: {error}", path.display()))
+        read_text_file_below(&self.root, relative, MAX_ACCOUNTS_FILE_BYTES).map_err(|error| {
+            ServctlError::execution(format!(
+                "unable to read {}: {}",
+                path.display(),
+                error.message
+            ))
         })
     }
 }

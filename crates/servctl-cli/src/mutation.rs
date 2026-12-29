@@ -14,7 +14,7 @@ use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
     MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport, Principal,
-    ReadBackends, ReadContext, RiskClass, ServctlError,
+    ReadBackends, ReadContext, RiskClass, ServctlError, redact_sensitive_values,
 };
 
 #[derive(Debug, Subcommand)]
@@ -133,7 +133,7 @@ fn execute_set(
         [Capability::SystemHostnameSet],
     )
     .with_config(context.config().clone());
-    let principal = current_principal()?;
+    let principal = current_principal_with_capabilities([Capability::SystemHostnameSet])?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -178,7 +178,7 @@ fn execute_recover(
         [Capability::SystemHostnameSet],
     )
     .with_config(context.config().clone());
-    let principal = current_principal()?;
+    let principal = current_principal_with_capabilities([Capability::SystemHostnameSet])?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -250,6 +250,12 @@ fn now_unix() -> u64 {
 }
 
 fn current_principal() -> Result<Principal, ServctlError> {
+    current_principal_with_capabilities([])
+}
+
+fn current_principal_with_capabilities(
+    capabilities: impl IntoIterator<Item = Capability>,
+) -> Result<Principal, ServctlError> {
     let real_uid = unsafe { libc::getuid() };
     let effective_uid = unsafe { libc::geteuid() };
     let invoking = unsafe {
@@ -264,11 +270,9 @@ fn current_principal() -> Result<Principal, ServctlError> {
             )
         }
     };
-    Ok(Principal::new(
-        effective_uid,
-        invoking,
-        [Capability::SystemHostnameSet, Capability::SystemAccountsSet],
-    ))
+    // Capabilities are granted per command, not as a blanket root-only CLI
+    // policy. The mutation engine still enforces the plan's required set.
+    Ok(Principal::new(effective_uid, invoking, capabilities))
 }
 
 fn require_root_principal() -> Result<Principal, ServctlError> {
@@ -280,6 +284,21 @@ fn require_root_principal() -> Result<Principal, ServctlError> {
         ));
     }
     Ok(principal)
+}
+
+fn confirmation_description(plan: &OperationPlan) -> String {
+    // plan.summary is deliberately not digest authority in schema 1. Use only
+    // digest-bound operation/resource fields for the interactive authorization
+    // prompt so display text cannot diverge from the approved operation.
+    if plan.resource_keys.is_empty() {
+        plan.operation_type.clone()
+    } else {
+        format!(
+            "{} [{}]",
+            plan.operation_type,
+            plan.resource_keys.join(", ")
+        )
+    }
 }
 
 fn confirmation_token(
@@ -307,7 +326,7 @@ fn confirmation_token(
         eprintln!(
             "Authorize operation {} ({})? [y/N] ",
             plan.operation_id.as_str(),
-            plan.summary
+            confirmation_description(plan)
         );
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).map_err(|error| {
@@ -324,9 +343,11 @@ fn confirmation_token(
 }
 
 fn emit_plan(plan: &OperationPlan, json: bool) -> Result<(), ServctlError> {
+    let mut output_plan = plan.clone();
+    output_plan.redact_display_summaries();
     if json {
         let envelope = Envelope::ok_with_context(
-            plan.clone(),
+            output_plan,
             EnvelopeContext {
                 operation_id: Some(plan.operation_id.clone()),
                 correlation_id: None,
@@ -337,7 +358,7 @@ fn emit_plan(plan: &OperationPlan, json: bool) -> Result<(), ServctlError> {
         );
         write_json(&envelope)?;
     } else {
-        print_plan(plan);
+        print_plan(&output_plan);
     }
     Ok(())
 }
@@ -527,14 +548,14 @@ fn print_report(report: &OperationReport) {
     if let Some(error) = &report.original_error {
         eprintln!(
             "Original error: {} [{}]",
-            error.message,
+            redact_sensitive_values(&error.message),
             error.code.as_str()
         );
     }
     if let Some(error) = &report.recovery_error {
         eprintln!(
             "Recovery error: {} [{}]",
-            error.message,
+            redact_sensitive_values(&error.message),
             error.code.as_str()
         );
     }
@@ -730,7 +751,7 @@ fn execute_account_mutation(
         [Capability::SystemAccountsSet],
     )
     .with_config(context.config().clone());
-    let principal = current_principal()?;
+    let principal = current_principal_with_capabilities([Capability::SystemAccountsSet])?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -929,18 +950,62 @@ mod tests {
     }
 
     #[test]
-    fn current_principal_grants_every_builtin_mutation_capability() {
+    fn current_principal_grants_only_explicit_command_capabilities() {
         let principal = current_principal().unwrap();
+        assert!(principal.capabilities.is_empty());
+        let hostname =
+            current_principal_with_capabilities([Capability::SystemHostnameSet]).unwrap();
         assert!(
-            principal
+            hostname
                 .capabilities
                 .contains(&Capability::SystemHostnameSet)
         );
         assert!(
-            principal
+            !hostname
                 .capabilities
                 .contains(&Capability::SystemAccountsSet)
         );
+        let accounts =
+            current_principal_with_capabilities([Capability::SystemAccountsSet]).unwrap();
+        assert!(
+            accounts
+                .capabilities
+                .contains(&Capability::SystemAccountsSet)
+        );
+        assert!(
+            !accounts
+                .capabilities
+                .contains(&Capability::SystemHostnameSet)
+        );
+    }
+
+    #[test]
+    fn confirmation_prompt_uses_digest_bound_fields_not_summary() {
+        let mut plan = OperationPlan {
+            schema_version: 1,
+            operation_id: OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            parameters: Default::default(),
+            recovery_of: None,
+            changes: vec![],
+            resource_keys: vec!["hostname".to_string()],
+            preconditions: vec![],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: servctl_core::PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Reversible,
+            verification: servctl_core::VerificationPolicy::NativeReadback,
+            recovery: servctl_core::RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Standard,
+            summary: "first display text".to_string(),
+            plan_digest: "b".repeat(64),
+        };
+        let first = confirmation_description(&plan);
+        plan.summary = "tampered display text".to_string();
+        assert_eq!(confirmation_description(&plan), first);
+        assert!(!first.contains("first display text"));
+        assert!(first.contains("system.hostname.set"));
+        assert!(first.contains("hostname"));
     }
 
     fn report_with_outcome(outcome: OperationOutcome) -> OperationReport {

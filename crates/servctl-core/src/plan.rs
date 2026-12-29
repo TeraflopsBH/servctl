@@ -295,12 +295,19 @@ impl OperationPlan {
 
     pub fn bind(mut self) -> Result<Self, ServctlError> {
         self.validate_mutation()?;
+        self.redact_display_summaries();
+        self.plan_digest = self.digest()?;
+        Ok(self)
+    }
+
+    /// Redact human-readable display text without changing the schema-1 digest.
+    /// Summaries are not digest authority; this is an output-safety measure for
+    /// plans loaded from durable state as well as newly constructed plans.
+    pub fn redact_display_summaries(&mut self) {
         self.summary = redact_sensitive_values(&self.summary);
         for change in &mut self.changes {
             change.summary = redact_sensitive_values(&change.summary);
         }
-        self.plan_digest = self.digest()?;
-        Ok(self)
     }
 
     pub fn digest(&self) -> Result<String, ServctlError> {

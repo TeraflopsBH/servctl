@@ -318,9 +318,8 @@ impl FileOperationStore {
                 "recovery source must be an absolute path without traversal",
             ));
         }
-        if let Some(parent) = path.parent() {
-            self.ensure_directory(parent)?;
-        }
+        // Recovery sources are read-only inputs. Never create their parent
+        // directories while attempting to read them.
         let metadata = fs::symlink_metadata(path)
             .map_err(|error| state_io("unable to inspect recovery source", error))?;
         self.check_source_file(path, &metadata)?;
@@ -377,7 +376,12 @@ impl FileOperationStore {
         serde_json::from_slice(&bytes).map_err(|error| {
             ServctlError::new(
                 ErrorCode::StateCorrupt,
-                format!("corrupt state JSON in {}: {error}", path.display()),
+                format!(
+                    "corrupt state JSON in {} at line {} column {}",
+                    path.display(),
+                    error.line(),
+                    error.column()
+                ),
             )
         })
     }
@@ -940,7 +944,10 @@ impl OperationStore for FileOperationStore {
                 ));
             }
         }
-        Ok(intent)
+        Ok(intent.map(|mut plan| {
+            plan.redact_display_summaries();
+            plan
+        }))
     }
 
     fn get(&mut self, operation_id: &OperationId) -> Result<Option<OperationRecord>, ServctlError> {
@@ -1552,6 +1559,63 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::StateCorrupt);
         assert_eq!(fs::read(&path).unwrap(), b"not json");
+    }
+
+    #[test]
+    fn loaded_intent_redacts_display_summaries_without_changing_digest() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_intent(&plan, &material).unwrap();
+        let path = store.intent_path(&plan.operation_id);
+        let mut value = serde_json::to_value(&plan).unwrap();
+        value["summary"] = serde_json::Value::String("password=hunter2".to_string());
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = store.intent(&plan.operation_id).unwrap().unwrap();
+        assert!(!loaded.summary.contains("hunter2"));
+        assert!(loaded.summary.contains("<redacted>"));
+        assert_eq!(loaded.plan_digest, plan.plan_digest);
+    }
+
+    #[test]
+    fn corrupt_state_errors_do_not_echo_json_values() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_intent(&plan, &material).unwrap();
+        let path = store.journal_path(&plan.operation_id);
+        fs::write(&path, b"{\"password\":\"hunter2\"").unwrap();
+        let error = store
+            .record_step(
+                &plan.operation_id,
+                StepEvent::StepStarted,
+                "apply",
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
+        assert!(!error.message.contains("hunter2"), "{}", error.message);
+    }
+
+    #[test]
+    fn reading_recovery_source_does_not_create_missing_directories() {
+        let directory = TestDir::new();
+        let store = FileOperationStore::new(directory.paths());
+        let missing = directory.path.join("missing/source.hostname");
+        let resource = RecoveryResource {
+            resource_key: "hostname".to_string(),
+            native_reference: missing.to_string_lossy().into_owned(),
+            content_digest: "0".repeat(64),
+        };
+        assert!(store.read_recovery_source(&resource).is_err());
+        assert!(!directory.path.join("missing").exists());
     }
 
     #[test]

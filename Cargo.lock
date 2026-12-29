@@ -695,6 +695,7 @@ dependencies = [
 name = "servctl-modules"
 version = "0.1.0"
 dependencies = [
+ "servctl-backends",
  "servctl-core",
 ]
 
@@ -704,8 +705,10 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "ratatui",
+ "serde_json",
  "servctl-backends",
  "servctl-core",
+ "servctl-modules",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ use servctl_core::{
     DoctorReport, DoctorStatus, Envelope, ErrorCode, FileOperationStore, FileStatePaths,
     LocalReadContext, LogLevel, ModuleRegistry, OperationStore, PackageStatus, ReadBackends,
     ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
+    redact_sensitive_values,
 };
 use servctl_modules::{
     AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, StorageModule,
@@ -770,7 +771,11 @@ fn exit_with_error(error: ServctlError, json: bool) -> ! {
             }
         }
     } else {
-        eprintln!("error: {} [{}]", error.message, error.code.as_str());
+        eprintln!(
+            "error: {} [{}]",
+            redact_sensitive_values(&error.message),
+            error.code.as_str()
+        );
     }
     process::exit(error.exit_code());
 }

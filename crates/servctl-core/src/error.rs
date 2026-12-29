@@ -84,6 +84,7 @@ impl ErrorCode {
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct ServctlError {
     pub code: ErrorCode,
     pub message: String,
@@ -133,7 +134,9 @@ impl ServctlError {
     pub fn api_error(&self) -> ApiError {
         ApiError {
             code: self.code,
-            message: self.message.clone(),
+            // Re-redact at the serialization boundary. This also covers errors
+            // assembled by older callers through struct literals.
+            message: redact_sensitive_values(&self.message),
             retryable: self.code.retryable(),
             recovery_required: self.code.recovery_required(),
         }
@@ -142,7 +145,7 @@ impl ServctlError {
     pub fn record(&self) -> ErrorRecord {
         ErrorRecord {
             code: self.code,
-            message: self.message.clone(),
+            message: redact_sensitive_values(&self.message),
             retryable: self.code.retryable(),
             recovery_required: self.code.recovery_required(),
         }
@@ -233,11 +236,31 @@ impl<T> Envelope<T> {
     }
 }
 
-const SENSITIVE_KEYS: [&str; 5] = ["password", "passwd", "secret", "token", "authorization"];
+const SENSITIVE_KEYS: [&str; 17] = [
+    "password",
+    "passwd",
+    "pwd",
+    "pass",
+    "secret",
+    "token",
+    "authorization",
+    "credential",
+    "credentials",
+    "api_key",
+    "apikey",
+    "api-key",
+    "private_key",
+    "private-key",
+    "shadow",
+    "cookie",
+    "access-token",
+];
 
 /// Redacts sensitive assignments before an error crosses an API boundary.
 /// The remainder of an affected line is redacted as well, since values may contain spaces.
-/// Callers must still avoid placing secrets in errors; this is defense in depth, not a secret store.
+/// Both key=value/key: value and whitespace-separated command forms are covered,
+/// including quoted JSON/TOML keys. Callers must still avoid placing secrets in
+/// errors; this is defense in depth, not a secret store.
 pub fn redact_sensitive_values(input: &str) -> String {
     input
         .split_inclusive('\n')
@@ -264,14 +287,25 @@ fn sensitive_value_start(line: &str) -> Option<usize> {
                 continue;
             }
 
-            let after_key = skip_horizontal_whitespace(line, key_end);
-            let separator = line.as_bytes().get(after_key).copied();
-            if separator != Some(b'=') && separator != Some(b':') {
+            let mut cursor = key_end;
+            // A quoted key has a closing quote between the key and its separator.
+            if matches!(line.as_bytes().get(cursor), Some(b'\"' | b'\'')) {
+                cursor += 1;
+            }
+            let whitespace_start = cursor;
+            let after_whitespace = skip_horizontal_whitespace(line, cursor);
+            let separator = line.as_bytes().get(after_whitespace).copied();
+            let value_start = if separator == Some(b'=') || separator == Some(b':') {
+                skip_horizontal_whitespace(line, after_whitespace + 1)
+            } else if after_whitespace > whitespace_start && after_whitespace < line.len() {
+                // Command forms such as `--password hunter2` and
+                // `password hunter2` have no explicit separator.
+                after_whitespace
+            } else {
                 search_from = key_end;
                 continue;
-            }
+            };
 
-            let value_start = skip_horizontal_whitespace(line, after_key + 1);
             if value_start < line.len() {
                 return Some(value_start);
             }
@@ -286,7 +320,7 @@ fn valid_key_start(line: &str, start: usize) -> bool {
         return true;
     }
     line[..start].chars().last().is_some_and(|character| {
-        character.is_whitespace() || matches!(character, '(' | '[' | '{' | '"' | '\'')
+        character.is_whitespace() || matches!(character, '(' | '[' | '{' | '"' | '\'' | '-')
     })
 }
 
@@ -378,5 +412,37 @@ mod tests {
             ServctlError::new(ErrorCode::InternalError, "token=abc123").message,
             "token=<redacted>"
         );
+    }
+
+    #[test]
+    fn sensitive_values_are_redacted_in_json_and_command_forms() {
+        let cases = [
+            (r#"{"password": "hunter2"}"#, "hunter2"),
+            (r#"{"api_key":"abc123"}"#, "abc123"),
+            ("password hunter2", "hunter2"),
+            ("--password=hunter2", "hunter2"),
+            ("api_key=abc", "abc"),
+            ("credential: xyz", "xyz"),
+            ("private_key = private-value", "private-value"),
+        ];
+        for (input, secret) in cases {
+            let redacted = redact_sensitive_values(input);
+            assert!(
+                !redacted.contains(secret),
+                "secret survived redaction of {input:?}: {redacted:?}"
+            );
+            assert!(redacted.contains("<redacted>"), "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn error_envelopes_redact_legacy_struct_literal_messages() {
+        let error = ServctlError {
+            code: ErrorCode::InternalError,
+            message: r#"{"password": "hunter2"}"#.to_string(),
+        };
+        let serialized = serde_json::to_string(&Envelope::<&str>::err(error)).unwrap();
+        assert!(!serialized.contains("hunter2"), "{serialized}");
+        assert!(serialized.contains("<redacted>"), "{serialized}");
     }
 }

@@ -6,7 +6,7 @@
 
 use servctl_core::{
     ConfirmationPolicy, ErrorRecord, OperationPlan, OperationRecord, PrivilegeLevel,
-    RecoveryPolicy, ServctlError, VerificationPolicy,
+    RecoveryPolicy, ServctlError, VerificationPolicy, redact_sensitive_values,
 };
 
 fn short_digest(digest: &str) -> String {
@@ -103,7 +103,7 @@ fn error_record_lines(prefix: &str, record: &ErrorRecord, lines: &mut Vec<String
         record.retryable,
         record.recovery_required
     ));
-    lines.push(format!("  {}", record.message));
+    lines.push(format!("  {}", redact_sensitive_values(&record.message)));
 }
 
 /// Render a stable servctl error exactly as the CLI error envelope presents it.
@@ -114,7 +114,7 @@ pub fn error_lines(error: &ServctlError) -> Vec<String> {
             error.code.as_str(),
             error.code.exit_code()
         ),
-        format!("message: {}", error.message),
+        format!("message: {}", redact_sensitive_values(&error.message)),
         format!(
             "retryable: {} recovery_required: {}",
             error.code.retryable(),

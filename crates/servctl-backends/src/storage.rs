@@ -6,6 +6,7 @@
 //! sysfs below a configurable root. No device, mount, filesystem, or swap
 //! setting is changed by this backend.
 
+#[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
 
@@ -15,9 +16,11 @@ use servctl_core::{
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
+use crate::native_file::{read_dir_below, read_text_file_below};
 
 const LSBLK_COMMAND: &str = "/usr/bin/lsblk";
 const MAX_LSBLK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STORAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub struct StorageBackend {
     runner: Box<dyn CommandRunner>,
@@ -64,23 +67,42 @@ impl StorageBackend {
 
     fn read_text(&self, relative: &str) -> Result<String, ServctlError> {
         let path = self.root.join(relative);
-        fs::read_to_string(&path).map_err(|error| {
-            ServctlError::execution(format!("unable to read {}: {error}", path.display()))
+        read_text_file_below(&self.root, relative, MAX_STORAGE_FILE_BYTES).map_err(|error| {
+            ServctlError::execution(format!(
+                "unable to read {}: {}",
+                path.display(),
+                error.message
+            ))
         })
     }
 
-    fn holders(&self, name: &str) -> Vec<String> {
-        let directory = self.root.join("sys/class/block").join(name).join("holders");
-        let Ok(entries) = fs::read_dir(directory) else {
-            return Vec::new();
+    fn holders(&self, name: &str) -> Result<Vec<String>, ServctlError> {
+        if !valid_device_name(name) {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "lsblk entry has an invalid device name",
+            ));
+        }
+        let relative = format!("sys/class/block/{name}/holders");
+        let Ok(entries) = read_dir_below(&self.root, &relative) else {
+            return Ok(Vec::new());
         };
         let mut holders: Vec<String> = entries
             .flatten()
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect();
         holders.sort();
-        holders
+        Ok(holders)
     }
+}
+
+fn valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'+'))
 }
 
 /// Flatten an lsblk JSON device tree (disks with nested children) into a
@@ -100,7 +122,11 @@ fn parse_lsblk(json: &str) -> Result<Vec<BlockDevice>, ServctlError> {
     let value: Value = serde_json::from_str(json).map_err(|error| {
         ServctlError::new(
             ErrorCode::StateCorrupt,
-            format!("unable to parse lsblk JSON output: {error}"),
+            format!(
+                "unable to parse lsblk JSON output at line {} column {}",
+                error.line(),
+                error.column()
+            ),
         )
     })?;
     let entries = value
@@ -118,6 +144,12 @@ fn parse_lsblk(json: &str) -> Result<Vec<BlockDevice>, ServctlError> {
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| ServctlError::new(ErrorCode::StateCorrupt, "lsblk entry has no name"))?;
+        if !valid_device_name(name) {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "lsblk entry has an invalid device name",
+            ));
+        }
         devices.push(BlockDevice {
             name: name.to_string(),
             path: entry
@@ -234,7 +266,7 @@ impl StorageReader for StorageBackend {
                 .filter(|mount| mount.source == device.path)
                 .map(|mount| mount.target.clone())
                 .collect();
-            device.holders = self.holders(&device.name);
+            device.holders = self.holders(&device.name)?;
         }
         Ok(devices)
     }
@@ -296,6 +328,16 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
     fn rejects_invalid_lsblk_json() {
         assert!(parse_lsblk("not json").is_err());
         assert!(parse_lsblk("{}").is_err());
+    }
+
+    #[test]
+    fn rejects_device_names_that_could_escape_sysfs_paths() {
+        let json = r#"{"blockdevices":[{"name":"../outside","path":"/dev/sda"}]}"#;
+        let error = parse_lsblk(json).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
+        assert!(!valid_device_name("sda/../outside"));
+        assert!(valid_device_name("nvme0n1"));
+        assert!(valid_device_name("dm-0"));
     }
 
     #[test]

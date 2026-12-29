@@ -15,10 +15,12 @@ use servctl_core::{
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
+use crate::native_file::{read_dir_below, read_text_file_at, read_text_file_below};
 
 const IP_COMMAND: &str = "/usr/bin/ip";
 const NMCLI_COMMAND: &str = "/usr/bin/nmcli";
 const MAX_IP_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_NETWORK_FILE_BYTES: u64 = 1024 * 1024;
 
 pub struct NetworkBackend {
     runner: Box<dyn CommandRunner>,
@@ -58,6 +60,17 @@ impl NetworkBackend {
         Self { runner, root }
     }
 
+    fn read_text(&self, relative: &str) -> Result<String, ServctlError> {
+        let path = self.root.join(relative);
+        read_text_file_below(&self.root, relative, MAX_NETWORK_FILE_BYTES).map_err(|error| {
+            ServctlError::execution(format!(
+                "unable to read {}: {}",
+                path.display(),
+                error.message
+            ))
+        })
+    }
+
     fn run_ip(&self, args: &[&str]) -> Result<String, ServctlError> {
         let output = self.runner.run(CommandRequest {
             program: PathBuf::from(IP_COMMAND),
@@ -79,7 +92,11 @@ fn parse_json_array(json: &str, command: &str) -> Result<Vec<Value>, ServctlErro
     let value: Value = serde_json::from_str(json).map_err(|error| {
         ServctlError::new(
             ErrorCode::StateCorrupt,
-            format!("unable to parse {command} JSON output: {error}"),
+            format!(
+                "unable to parse {command} JSON output at line {} column {}",
+                error.line(),
+                error.column()
+            ),
         )
     })?;
     value.as_array().cloned().ok_or_else(|| {
@@ -232,8 +249,7 @@ impl NetworkBackend {
     fn networkd_managed_names(&self) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
         for relative in ["etc/systemd/network", "run/systemd/network"] {
-            let directory = self.root.join(relative);
-            let Ok(entries) = fs::read_dir(&directory) else {
+            let Ok(entries) = read_dir_below(&self.root, relative) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -241,7 +257,8 @@ impl NetworkBackend {
                 if path.extension().and_then(|extension| extension.to_str()) != Some("network") {
                     continue;
                 }
-                let Ok(content) = fs::read_to_string(&path) else {
+                let Ok(content) = read_text_file_at(&self.root, &path, MAX_NETWORK_FILE_BYTES)
+                else {
                     continue;
                 };
                 let mut in_match = false;
@@ -271,8 +288,7 @@ impl NetworkBackend {
     /// Interface names claimed by ifupdown /etc/network/interfaces stanzas.
     fn ifupdown_managed_names(&self) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
-        let path = self.root.join("etc/network/interfaces");
-        let Ok(content) = fs::read_to_string(path) else {
+        let Ok(content) = self.read_text("etc/network/interfaces") else {
             return names;
         };
         for line in content.lines() {
@@ -295,7 +311,7 @@ impl NetworkBackend {
     fn networkmanager_managed_names(&self) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
         let nmcli = self.root.join(NMCLI_COMMAND.trim_start_matches('/'));
-        if nmcli.is_file() {
+        if fs::symlink_metadata(&nmcli).is_ok_and(|metadata| metadata.file_type().is_file()) {
             if let Ok(output) = self.run_nmcli() {
                 names.extend(parse_nmcli_devices(&output));
             }
@@ -304,15 +320,15 @@ impl NetworkBackend {
             }
         }
         // Keyfile fallback: [connection] interface-name=NAME entries.
-        let directory = self.root.join("etc/NetworkManager/system-connections");
-        if let Ok(entries) = fs::read_dir(&directory) {
+        if let Ok(entries) = read_dir_below(&self.root, "etc/NetworkManager/system-connections") {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|extension| extension.to_str()) != Some("nmconnection")
                 {
                     continue;
                 }
-                let Ok(content) = fs::read_to_string(&path) else {
+                let Ok(content) = read_text_file_at(&self.root, &path, MAX_NETWORK_FILE_BYTES)
+                else {
                     continue;
                 };
                 for line in content.lines() {
@@ -365,10 +381,7 @@ impl NetworkReader for NetworkBackend {
     }
 
     fn read_dns(&self) -> Result<DnsConfig, ServctlError> {
-        let path = self.root.join("etc/resolv.conf");
-        let content = fs::read_to_string(&path).map_err(|error| {
-            ServctlError::execution(format!("unable to read {}: {error}", path.display()))
-        })?;
+        let content = self.read_text("etc/resolv.conf")?;
         Ok(parse_resolv_conf(&content))
     }
 }

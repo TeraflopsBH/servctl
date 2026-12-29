@@ -1,9 +1,11 @@
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
@@ -89,39 +91,81 @@ impl CommandRunner for NativeCommandRunner {
             ))
         })?;
 
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
             terminate(&mut child);
             return Err(ServctlError::internal(
                 "native command pipes were not created",
             ));
         };
+        #[cfg(unix)]
+        if let Err(error) = set_nonblocking(&stdout).and_then(|_| set_nonblocking(&stderr)) {
+            terminate(&mut child);
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("unable to configure native command pipes: {error}"),
+            ));
+        }
+        #[cfg(not(unix))]
+        let _ = (&mut stdout, &mut stderr);
 
-        let stdout_handle = thread::spawn(move || read_limited(stdout, max_output_bytes));
-        let stderr_handle = thread::spawn(move || read_limited(stderr, max_output_bytes));
+        let mut stdout_buffer = OutputBuffer::new(max_output_bytes);
+        let mut stderr_buffer = OutputBuffer::new(max_output_bytes);
         let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+        let mut status = None;
 
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(error) => {
-                    terminate(&mut child);
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(ServctlError::new(
-                        ErrorCode::PartialOrUncertain,
-                        format!(
-                            "unable to determine native command outcome for {}: {error}",
-                            request.program.display()
-                        ),
-                    ));
+        loop {
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(Some(exit_status)) => status = Some(exit_status),
+                    Ok(None) => {}
+                    Err(error) => {
+                        terminate(&mut child);
+                        return Err(ServctlError::new(
+                            ErrorCode::PartialOrUncertain,
+                            format!(
+                                "unable to determine native command outcome for {}: {error}",
+                                request.program.display()
+                            ),
+                        ));
+                    }
                 }
             }
 
+            if let Err(error) = drain_pipe(&mut stdout, &mut stdout_buffer) {
+                abort_child(&mut child, &status);
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    format!("unable to read native command stdout; outcome is unknown: {error}"),
+                ));
+            }
+            if let Err(error) = drain_pipe(&mut stderr, &mut stderr_buffer) {
+                abort_child(&mut child, &status);
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    format!("unable to read native command stderr; outcome is unknown: {error}"),
+                ));
+            }
+
+            if stdout_buffer.overflow || stderr_buffer.overflow {
+                abort_child(&mut child, &status);
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    format!(
+                        "native command output exceeded {} bytes; outcome is unknown",
+                        max_output_bytes
+                    ),
+                ));
+            }
+
+            // Do not wait for pipe EOF after the child exits: an escaped
+            // descendant can retain a write end forever. The deadline and
+            // nonblocking reads bound the entire operation instead.
+            if status.is_some() && stdout_buffer.eof && stderr_buffer.eof {
+                break;
+            }
             if Instant::now() >= deadline {
-                terminate(&mut child);
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
+                abort_child(&mut child, &status);
                 return Err(ServctlError::new(
                     ErrorCode::PartialOrUncertain,
                     format!(
@@ -130,54 +174,94 @@ impl CommandRunner for NativeCommandRunner {
                 ));
             }
             thread::sleep(Duration::from_millis(10));
-        };
-
-        let stdout_result = stdout_handle.join();
-        let stderr_result = stderr_handle.join();
-        let stdout = reader_result(stdout_result, "stdout")?;
-        let stderr = reader_result(stderr_result, "stderr")?;
-
-        if stdout.len() > max_output_bytes || stderr.len() > max_output_bytes {
-            return Err(ServctlError::new(
-                ErrorCode::PartialOrUncertain,
-                format!(
-                    "native command output exceeded {} bytes; outcome is unknown",
-                    max_output_bytes
-                ),
-            ));
         }
 
+        let status = status.expect("child status is set when pipes reach EOF");
         let (code, signal) = status_parts(&status);
         Ok(CommandOutput {
             code,
             signal,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stdout: String::from_utf8_lossy(&stdout_buffer.bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_buffer.bytes).into_owned(),
         })
     }
 }
 
-fn read_limited<R: Read>(reader: R, limit: usize) -> std::io::Result<Vec<u8>> {
-    let mut limited = reader.take(limit.saturating_add(1) as u64);
-    let mut bytes = Vec::new();
-    limited.read_to_end(&mut bytes)?;
-    Ok(bytes)
+struct OutputBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+    overflow: bool,
+    eof: bool,
 }
 
-fn reader_result(
-    result: thread::Result<std::io::Result<Vec<u8>>>,
-    stream: &str,
-) -> Result<Vec<u8>, ServctlError> {
-    match result {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(error)) => Err(ServctlError::new(
-            ErrorCode::PartialOrUncertain,
-            format!("unable to read native command {stream}; outcome is unknown: {error}"),
-        )),
-        Err(_) => Err(ServctlError::new(
-            ErrorCode::PartialOrUncertain,
-            format!("native command {stream} reader panicked; outcome is unknown"),
-        )),
+impl OutputBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            overflow: false,
+            eof: false,
+        }
+    }
+}
+
+/// Drain currently available bytes without ever blocking on a pipe. Output
+/// beyond the limit is reported immediately; the caller then terminates the
+/// child rather than leaving a full pipe to block it.
+fn drain_pipe<R: Read>(reader: &mut R, output: &mut OutputBuffer) -> std::io::Result<()> {
+    if output.eof || output.overflow {
+        return Ok(());
+    }
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                output.eof = true;
+                return Ok(());
+            }
+            Ok(count) => {
+                let remaining = output.limit.saturating_sub(output.bytes.len());
+                if count > remaining {
+                    output.bytes.extend_from_slice(&chunk[..remaining]);
+                    output.overflow = true;
+                    return Ok(());
+                }
+                output.bytes.extend_from_slice(&chunk[..count]);
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblocking<R: AsRawFd>(reader: &R) -> std::io::Result<()> {
+    let fd = reader.as_raw_fd();
+    // Safety: fcntl is called on a live pipe descriptor owned by this process.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safety: O_NONBLOCK changes only this pipe's file status flags.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_nonblocking<R>(_reader: &R) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn abort_child(child: &mut Child, status: &Option<ExitStatus>) {
+    if status.is_none() {
+        terminate(child);
+    } else {
+        // try_wait already reaped the child. Do not signal a potentially
+        // reused process group merely because a descendant kept a pipe open.
+        let _ = child.wait();
     }
 }
 
@@ -243,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn large_output_cannot_deadlock_on_a_full_pipe() {
+        let request = CommandRequest {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), "head -c 100000 /dev/zero".to_string()],
+            max_output_bytes: 1024,
+            timeout_seconds: 2,
+        };
+        let started = Instant::now();
+        let error = NativeCommandRunner.run(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        assert!(error.message.contains("exceeded"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
     fn timeout_is_enforced_and_marked_unknown() {
         let request = CommandRequest {
             program: PathBuf::from("/usr/bin/sleep"),
@@ -270,6 +369,40 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(3),
             "descendant process kept the command alive"
         );
+    }
+
+    #[test]
+    fn escaped_descendant_cannot_hold_the_runner_open() {
+        let pid_path = std::env::temp_dir().join(format!(
+            "servctl-escaped-descendant-{}.pid",
+            servctl_core::OperationId::new().as_str()
+        ));
+        let script = format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 5' & wait",
+            pid_path.display()
+        );
+        let request = CommandRequest {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), script],
+            max_output_bytes: 1024,
+            timeout_seconds: 1,
+        };
+        let started = Instant::now();
+        let error = NativeCommandRunner.run(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "escaped descendant held the command runner open"
+        );
+        if let Ok(pid) = std::fs::read_to_string(&pid_path) {
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                // Safety: this is the PID written by the test's own helper.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(pid_path);
     }
 
     #[test]

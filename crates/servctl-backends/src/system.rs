@@ -1,7 +1,12 @@
+#[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
 
 use servctl_core::{BackendDescriptor, ServctlError, SystemInfo, SystemInfoReader};
+
+use crate::native_file::read_text_file_below;
+
+const MAX_SYSTEM_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SystemInfoBackend {
@@ -42,9 +47,14 @@ impl SystemInfoBackend {
 
     fn read_trimmed(&self, relative: &str) -> Result<String, ServctlError> {
         let path = self.root.join(relative);
-        let value = fs::read_to_string(&path).map_err(|error| {
-            ServctlError::execution(format!("unable to read {}: {error}", path.display()))
-        })?;
+        let value =
+            read_text_file_below(&self.root, relative, MAX_SYSTEM_FILE_BYTES).map_err(|error| {
+                ServctlError::execution(format!(
+                    "unable to read {}: {}",
+                    path.display(),
+                    error.message
+                ))
+            })?;
         Ok(value.trim().to_string())
     }
 }
