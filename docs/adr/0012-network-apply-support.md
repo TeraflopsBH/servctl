@@ -82,11 +82,19 @@ this document.
 ## Verification
 
 Default-feature and `network-apply`/`network-apply-test` CLI tests pass, including
-the Debian 13 amd64 scope checks. A release-candidate Debian 13 amd64 VM matrix
-covering apply/readback/recovery and unrelated-interface preservation, plus any
-additional architecture/backend evidence required by the approved support matrix,
-remains required. The existing ac2b823 results are development evidence for one
-guarded configuration, not release acceptance.
+the Debian 13 amd64 scope checks. At `8ca68428f48423dc6c32483cd07af281e94c208a`,
+the release-candidate Debian 13.8 amd64 QEMU matrices passed for normal-build
+refusal, ineligible-target refusal, feature-enabled apply/restore with packaged
+`recovery-disarm` (run `2ac72ba2-96e8-4699-ae05-8a7be786e912`), unrelated-interface
+preservation with exact restoration (run `67a2516b-c7f6-4430-bdf4-1b3a8c0b6483`),
+and injected reload failure with exact rollback and watchdog removal (run
+`8a42271b-1667-435d-ae7f-6865aebae57b`); container lifecycle run
+`a6c2ac43-415e-45bc-b91a-39ed23121bba` passed all 13 steps at the same revision.
+These are development results for one guarded configuration, not release
+acceptance. The remaining release conditions above — final version/MSRV,
+published support matrix, production signing/repository/artifact authentication,
+CI/provider selection, and normal-build approval — are still required before any
+production apply, publication, or support claim.
 
 ## Owner approval
 

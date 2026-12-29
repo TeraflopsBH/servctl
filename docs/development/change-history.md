@@ -2,6 +2,27 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — Limited network apply release-candidate evidence at `8ca6842`
+
+Built the Debian package at `8ca68428f48423dc6c32483cd07af281e94c208a` in a
+Debian 13 container; `servctl_0.1.0_amd64.deb` SHA256 is
+`01488606e5f0e91e3627723f500ea2f2c66d4f7216bafaf146cd10f94c3d6183`. Container
+lifecycle run `a6c2ac43-415e-45bc-b91a-39ed23121bba` passed all 13 steps at the
+same revision. Three release-candidate disposable Debian 13.8 QEMU runs passed:
+clean/gates `2ac72ba2-96e8-4699-ae05-8a7be786e912` (normal packaged binary
+refused live apply, release-feature binary refused the ineligible `ens3` target,
+release-feature apply/restore and packaged `recovery-disarm` completed with exact
+restoration), preservation `67a2516b-c7f6-4430-bdf4-1b3a8c0b6483` (release-feature
+address/route/DNS changes verified while unrelated `ens3` state stayed unchanged,
+then exact restoration), and reload failure `8a42271b-1667-435d-ae7f-6865aebae57b`
+(injected first `networkctl reload` failure produced `partial_or_uncertain` with
+`recovery_required`, exact rollback with a linked `rolled_back` operation, and
+exact restoration). Updated ADR-0012, the network adapter document,
+bootstrap status, and the release-notes draft with these results. These are
+release-candidate development results for one guarded VM configuration; normal
+builds and packages remain closed, and the remaining ADR-0012 release gates are
+still owner-gated. No production apply, publication, or support claim is made.
+
 ## 2026-12-29 — Limited network apply release feature and ADR-0012 approval
 
 Recorded the owner’s limited approval in [ADR-0012](adr/0012-network-apply-support.md)

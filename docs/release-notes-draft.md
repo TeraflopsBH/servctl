@@ -3,7 +3,7 @@
 **Status:** draft for the unsigned `0.1.0` development package; not approved for
 publication.  
 **Date:** 2026-12-29  
-**Development source revision:** `ac2b823f1e6b47f4d537bc3a9fa58cf3e55a6c3b`
+**Development source revision:** `8ca68428f48423dc6c32483cd07af281e94c208a`
 
 This document describes the current local development snapshot. It is not a
 final release announcement, a production support matrix, or authorization to
@@ -40,7 +40,10 @@ Mutation operations:
 - `network.networkd.address.set`, `network.networkd.route.set`, and
   `network.networkd.dns.set` — **dry-run plans and M4-N4 recovery backend;
   normal builds keep live CLI apply disabled. The guarded M4-N5 disposable-VM
-  matrices passed at `ac2b823`, but separate owner authorization is still required**
+  matrices passed at `ac2b823`, and the default-closed `network-apply`
+  release-candidate feature passed limited QEMU matrices at `8ca6842`, but
+  separate owner authorization and the ADR-0012 release gates are still
+  required**
 
 The generic operations CLI also provides `list`, `show`, `reconcile`, and
 `recover`. Reconciliation inspects native state without replaying writes;
@@ -50,7 +53,7 @@ linked recovery uses the operation's durable recovery material.
 
 | Environment | Current evidence and claim |
 | --- | --- |
-| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for advertised reads, hostname/account mutations, package lifecycle, and the guarded M4-N5 network recovery matrices at `ac2b823`. This is not a universal production support claim or live-apply authorization. |
+| Debian 13.8 amd64, disposable QEMU/KVM VM | Development validation for advertised reads, hostname/account mutations, package lifecycle, the guarded M4-N5 network recovery matrices at `ac2b823`, and the limited `network-apply` release-candidate matrices at `8ca6842`. This is not a universal production support claim or live-apply authorization. |
 | Debian 13 arm64 | Approved initial development/validation target, but no arm64 VM evidence has been recorded. |
 | Debian 12 amd64 | Compatibility candidate only; no support claim or mutation evidence. |
 | Zorin OS and other non-Debian/derivative hosts | Safe read-only diagnostics may be useful, but native mutation is not supported or authorized. |
@@ -107,9 +110,11 @@ does not enable them.
 
 - Service, package, and storage mutations are not implemented or advertised.
   Networkd address/route/DNS operations provide dry-run plans and the M4-N4
-  recovery backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, but
-  normal builds still refuse live network apply until the owner separately
-  authorizes it. ADR-0010 is approved only for M4-N3 planning/implementation
+  recovery backend. The M4-N5 disposable-VM matrices passed at `ac2b823`, and
+  the default-closed `network-apply` release-candidate feature passed limited
+  QEMU matrices at `8ca6842`, but normal builds still refuse live network apply
+  until the owner separately authorizes it and the ADR-0012 release gates are
+  complete. ADR-0010 is approved only for M4-N3 planning/implementation
   with those limits; ADR-0011 remains proposed. ADR-0012 records the limited
   live-apply/support approval with release gates still pending.
 - User/group deletion, UID/GID changes on existing users, and destructive
@@ -147,6 +152,20 @@ The guarded M4-N5 disposable Debian 13.8 QEMU matrix passed clean apply
 `90e376cb-a0ae-4b37-865d-f8ca9b286c9a` passed all 13 steps; the ac2b823 package
 SHA256 is `a5a858cd0fed240b566bc2046ee708b2c77f67575230acd811eba1036a8544ee`.
 Failed test-script attempts remain preserved and are not counted as passes.
+
+At source revision `8ca68428f48423dc6c32483cd07af281e94c208a`, `make check`
+passed **224 Rust tests**, **37 Python VM-harness tests**, and **12 packaging
+tests**, plus 14 CLI tests under each of the `network-apply`,
+`network-apply-test`, and combined feature builds. The Debian package
+`servctl_0.1.0_amd64.deb` SHA256 is
+`01488606e5f0e91e3627723f500ea2f2c66d4f7216bafaf146cd10f94c3d6183`; container
+lifecycle run `a6c2ac43-415e-45bc-b91a-39ed23121bba` passed all 13 steps. The
+release-candidate QEMU runs passed clean/gates
+`2ac72ba2-96e8-4699-ae05-8a7be786e912`, preservation
+`67a2516b-c7f6-4430-bdf4-1b3a8c0b6483`, and reload failure with exact rollback
+`8a42271b-1667-435d-ae7f-6865aebae57b`. These results are development evidence
+for the named guarded configurations, not release acceptance or production
+support.
 
 Disposition evidence also includes the M2-08 matrix in
 [the development matrix](development/m2-08-matrix.md), hostname/account

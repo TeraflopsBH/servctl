@@ -197,3 +197,33 @@ preserved under `target/vm-evidence/` and are not counted as passes.
 The normal CLI gate remains closed. These are development results for one guarded
 VM configuration, not production use or a support claim; the owner must separately
 authorize any live apply, support, or release.
+
+## Release-candidate evidence at `8ca6842`
+
+At `8ca68428f48423dc6c32483cd07af281e94c208a`, the separate `network-apply`
+release-candidate build and the normal packaged binary were validated in the
+same disposable Debian 13.8 amd64 QEMU target (snapshot `clean-m4n5`). The
+Debian package `servctl_0.1.0_amd64.deb` SHA256 is
+`01488606e5f0e91e3627723f500ea2f2c66d4f7216bafaf146cd10f94c3d6183`; container
+lifecycle run `a6c2ac43-415e-45bc-b91a-39ed23121bba` passed all 13 steps at the
+same revision. Three release-candidate QEMU runs passed:
+
+- clean/gates `2ac72ba2-96e8-4699-ae05-8a7be786e912`: the normal packaged binary
+  refused live apply with `unsupported_backend`, the release-feature binary
+  refused the ineligible `ens3` target, and the release-feature apply/restore
+  plus packaged `recovery-disarm` completed with exact restoration;
+- preservation `67a2516b-c7f6-4430-bdf4-1b3a8c0b6483`: release-feature
+  address/route/DNS changes were applied and verified while unrelated `ens3`
+  runtime state and configuration remained unchanged, then the original snippet
+  hash and all runtime values were restored exactly;
+- reload failure `8a42271b-1667-435d-ae7f-6865aebae57b`: an injected first
+  `networkctl reload` failure produced a `partial_or_uncertain`/
+  `recovery_required` result, exact rollback to the previous state with a
+  linked `rolled_back` operation, and exact restoration of the original
+  snippet, runtime address, and `networkctl` binary.
+
+These are release-candidate development results for one guarded VM
+configuration. They do not enable the feature in packages, satisfy the remaining
+ADR-0012 release gates (final version/MSRV, published support matrix,
+signing/repository/artifact authentication, CI/provider selection, and
+normal-build approval), or authorize production apply, publication, or support.
