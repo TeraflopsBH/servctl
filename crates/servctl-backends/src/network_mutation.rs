@@ -11,6 +11,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use serde::Deserialize;
 use serde_json::json;
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ConfirmationPolicy, ErrorCode, ExecutionContext,
@@ -257,11 +258,55 @@ impl Snippet {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct NetworkctlStatus {
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "NetworkFile")]
+    network_file: String,
+    #[serde(rename = "Addresses", default)]
+    addresses: Vec<NetworkctlAddress>,
+    #[serde(rename = "Routes", default)]
+    routes: Vec<NetworkctlRoute>,
+    #[serde(rename = "DNS", default)]
+    dns: Vec<NetworkctlDns>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct NetworkctlAddress {
+    #[serde(rename = "Family")]
+    family: u8,
+    #[serde(rename = "Address")]
+    address: Vec<u8>,
+    #[serde(rename = "PrefixLength")]
+    prefix_length: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct NetworkctlRoute {
+    #[serde(rename = "Family")]
+    family: u8,
+    #[serde(rename = "Destination")]
+    destination: Vec<u8>,
+    #[serde(rename = "DestinationPrefixLength")]
+    destination_prefix_length: u8,
+    #[serde(rename = "Gateway", default)]
+    gateway: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct NetworkctlDns {
+    #[serde(rename = "Family")]
+    family: u8,
+    #[serde(rename = "Address")]
+    address: Vec<u8>,
+}
+
 struct NativeState {
     relative: String,
     before: Vec<u8>,
     snippet: Snippet,
-    status: String,
+    status: NetworkctlStatus,
 }
 
 pub struct NetworkMutationBackend {
@@ -408,16 +453,24 @@ impl NetworkMutationBackend {
         &self,
         interface: &str,
         relative: &str,
-    ) -> Result<String, ServctlError> {
+    ) -> Result<NetworkctlStatus, ServctlError> {
         let active = self.run_native(SYSTEMCTL_COMMAND, &["is-active", "systemd-networkd"])?;
         if active.trim() != "active" {
             return Err(ServctlError::unsupported(
                 "systemd-networkd is not active; network mutation planning is refused",
             ));
         }
-        let status = self.run_native(NETWORKCTL_COMMAND, &["status", interface, "--no-pager"])?;
-        let expected = format!("Configuring with /{relative}");
-        if !status.contains(&expected) {
+        // Debian 13's human-readable status does not include a consistent
+        // `on INTERFACE` suffix or route gateways. Its JSON status is the
+        // stable native readback boundary for addresses, routes, and DNS.
+        let encoded = self.run_native(
+            NETWORKCTL_COMMAND,
+            &["status", interface, "--json=short", "--no-pager"],
+        )?;
+        let status: NetworkctlStatus = serde_json::from_str(&encoded)
+            .map_err(|_| ServctlError::unsupported("networkctl returned an invalid JSON status"))?;
+        let expected_file = format!("/{relative}");
+        if status.name != interface || status.network_file != expected_file {
             return Err(ServctlError::unsupported(
                 "networkd is not bound to the eligible persistent snippet; refusing ambiguous target",
             ));
@@ -981,28 +1034,79 @@ fn network_request_from_plan(plan: &OperationPlan) -> Result<NetworkRequest, Ser
     Ok(request)
 }
 
-fn runtime_matches(request: &NetworkRequest, status: &str) -> bool {
-    let interface = request.interface();
+fn runtime_matches(request: &NetworkRequest, status: &NetworkctlStatus) -> bool {
+    if status.name != request.interface() {
+        return false;
+    }
     match request {
         NetworkRequest::Address { address, .. } => {
-            let ip = address.split('/').next().unwrap_or(address);
-            let expected = format!("Address: {ip} on {interface}");
-            status
-                .lines()
-                .any(|line| line.trim_start().starts_with(&expected))
+            let Some((ip, prefix)) = parse_cidr(address) else {
+                return false;
+            };
+            status.addresses.iter().any(|entry| {
+                entry.family == address_family(ip)
+                    && entry.prefix_length == prefix
+                    && ip_bytes_eq(&entry.address, ip)
+            })
         }
-        NetworkRequest::Route { gateway, .. } => {
-            let expected = format!("Gateway: {gateway} on {interface}");
-            status
-                .lines()
-                .any(|line| line.trim_start().starts_with(&expected))
+        NetworkRequest::Route {
+            destination,
+            gateway,
+            ..
+        } => {
+            let Ok(gateway) = gateway.parse::<IpAddr>() else {
+                return false;
+            };
+            status.routes.iter().any(|route| {
+                route.family == address_family(gateway)
+                    && route
+                        .gateway
+                        .as_deref()
+                        .is_some_and(|bytes| ip_bytes_eq(bytes, gateway))
+                    && route_destination_matches(route, destination, gateway)
+            })
         }
-        NetworkRequest::Dns { nameserver, .. } => status.lines().any(|line| {
-            line.trim_start()
-                .strip_prefix("DNS:")
-                .is_some_and(|values| values.split_whitespace().any(|value| value == nameserver))
-        }),
+        NetworkRequest::Dns { nameserver, .. } => {
+            let Ok(nameserver) = nameserver.parse::<IpAddr>() else {
+                return false;
+            };
+            status.dns.iter().any(|entry| {
+                entry.family == address_family(nameserver)
+                    && ip_bytes_eq(&entry.address, nameserver)
+            })
+        }
     }
+}
+
+fn parse_cidr(value: &str) -> Option<(IpAddr, u8)> {
+    let (address, prefix) = value.split_once('/')?;
+    Some((address.parse().ok()?, prefix.parse().ok()?))
+}
+
+fn address_family(address: IpAddr) -> u8 {
+    if address.is_ipv4() { 2 } else { 10 }
+}
+
+fn ip_bytes_eq(bytes: &[u8], address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => bytes == address.octets().as_slice(),
+        IpAddr::V6(address) => bytes == address.octets().as_slice(),
+    }
+}
+
+fn route_destination_matches(route: &NetworkctlRoute, destination: &str, gateway: IpAddr) -> bool {
+    if destination == "default" {
+        let expected_bytes = if gateway.is_ipv4() { 4 } else { 16 };
+        return route.destination_prefix_length == 0
+            && route.destination.len() == expected_bytes
+            && route.destination.iter().all(|byte| *byte == 0);
+    }
+    let Some((destination, prefix)) = parse_cidr(destination) else {
+        return false;
+    };
+    route.family == address_family(destination)
+        && route.destination_prefix_length == prefix
+        && ip_bytes_eq(&route.destination, destination)
 }
 
 fn validate_interface(interface: &str) -> Result<(), ServctlError> {
@@ -1241,6 +1345,46 @@ mod tests {
     use std::path::Path;
     use std::rc::Rc;
 
+    fn test_ip_bytes(address: IpAddr) -> Vec<u8> {
+        match address {
+            IpAddr::V4(address) => address.octets().to_vec(),
+            IpAddr::V6(address) => address.octets().to_vec(),
+        }
+    }
+
+    fn test_status(address: &str, gateway: &str, dns: &str) -> String {
+        let (address, prefix) = address.split_once('/').unwrap();
+        let address = address.parse::<IpAddr>().unwrap();
+        let gateway = gateway.parse::<IpAddr>().unwrap();
+        let dns = dns.parse::<IpAddr>().unwrap();
+        let destination = if gateway.is_ipv4() { "0.0.0.0" } else { "::" };
+        let destination = destination.parse::<IpAddr>().unwrap();
+        json!({
+            "Name": "ens3",
+            "NetworkFile": "/etc/systemd/network/50-servctl-ens3.network",
+            "Addresses": [{
+                "Family": if address.is_ipv4() { 2 } else { 10 },
+                "Address": test_ip_bytes(address),
+                "PrefixLength": prefix.parse::<u8>().unwrap(),
+            }],
+            "Routes": [{
+                "Family": if gateway.is_ipv4() { 2 } else { 10 },
+                "Destination": test_ip_bytes(destination),
+                "DestinationPrefixLength": 0,
+                "Gateway": test_ip_bytes(gateway),
+            }],
+            "DNS": [{
+                "Family": if dns.is_ipv4() { 2 } else { 10 },
+                "Address": test_ip_bytes(dns),
+            }],
+        })
+        .to_string()
+    }
+
+    fn test_network_status(address: &str, gateway: &str, dns: &str) -> NetworkctlStatus {
+        serde_json::from_str(&test_status(address, gateway, dns)).unwrap()
+    }
+
     struct FakeRunner {
         status: String,
         calls: Rc<RefCell<Vec<CommandRequest>>>,
@@ -1347,12 +1491,9 @@ mod tests {
                             .to_string()
                     };
                     let address = directive("Address");
-                    let address = address.split('/').next().unwrap_or(&address).to_string();
                     let gateway = directive("Gateway");
                     let dns = directive("DNS");
-                    *self.status.borrow_mut() = format!(
-                        "ens3: Configuring with /etc/systemd/network/50-servctl-ens3.network\n  Address: {address} on ens3\n  Gateway: {gateway} on ens3\n  DNS: {dns}\n"
-                    );
+                    *self.status.borrow_mut() = test_status(&address, &gateway, &dns);
                     Ok(Self::output(String::new()))
                 }
                 _ => Err(ServctlError::unsupported("unexpected networkctl arguments")),
@@ -1485,8 +1626,7 @@ mod tests {
         NetworkMutationBackend::with_root_and_runner(
             root.to_path_buf(),
             Box::new(FakeRunner {
-                status: "ens3: Configuring with /etc/systemd/network/50-servctl-ens3.network\n"
-                    .to_string(),
+                status: test_status("192.0.2.10/24", "192.0.2.1", "192.0.2.53"),
                 calls: Rc::new(RefCell::new(Vec::new())),
             }),
         )
@@ -1651,10 +1791,11 @@ mod tests {
         fn new(reconfigure_failures: usize) -> Self {
             let root = fixture();
             let recovery_root = root.join("var/lib/servctl/operations");
-            let status = Rc::new(RefCell::new(
-                "ens3: Configuring with /etc/systemd/network/50-servctl-ens3.network\n  Address: 192.0.2.10 on ens3\n  Gateway: 192.0.2.1 on ens3\n  DNS: 192.0.2.53\n"
-                    .to_string(),
-            ));
+            let status = Rc::new(RefCell::new(test_status(
+                "192.0.2.10/24",
+                "192.0.2.1",
+                "192.0.2.53",
+            )));
             let calls = Rc::new(RefCell::new(Vec::new()));
             let watchdog_present_at_reload = Rc::new(RefCell::new(false));
             let runner = ApplyFakeRunner {
@@ -1798,9 +1939,48 @@ mod tests {
             interface: "ens3".to_string(),
             address: "192.0.2.20/24".to_string(),
         };
-        let stale = "  Address: 192.0.2.10 on ens3\n";
-        let current = "  Address: 192.0.2.20 on ens3\n";
-        assert!(!runtime_matches(&request, stale));
-        assert!(runtime_matches(&request, current));
+        let stale = test_network_status("192.0.2.10/24", "192.0.2.1", "192.0.2.53");
+        let current = test_network_status("192.0.2.20/24", "192.0.2.1", "192.0.2.53");
+        assert!(!runtime_matches(&request, &stale));
+        assert!(runtime_matches(&request, &current));
+    }
+
+    #[test]
+    fn runtime_readback_checks_prefix_route_and_dns() {
+        let mut status = test_network_status("192.0.2.20/24", "192.0.2.1", "192.0.2.53");
+        let address = NetworkRequest::Address {
+            interface: "ens3".to_string(),
+            address: "192.0.2.20/24".to_string(),
+        };
+        status.addresses[0].prefix_length = 25;
+        assert!(!runtime_matches(&address, &status));
+        status.addresses[0].prefix_length = 24;
+        assert!(runtime_matches(&address, &status));
+
+        let default_route = NetworkRequest::Route {
+            interface: "ens3".to_string(),
+            destination: "default".to_string(),
+            gateway: "192.0.2.1".to_string(),
+        };
+        assert!(runtime_matches(&default_route, &status));
+        let specific_route = NetworkRequest::Route {
+            interface: "ens3".to_string(),
+            destination: "198.51.100.0/24".to_string(),
+            gateway: "192.0.2.1".to_string(),
+        };
+        assert!(!runtime_matches(&specific_route, &status));
+        status.routes[0].destination = vec![198, 51, 100, 0];
+        status.routes[0].destination_prefix_length = 24;
+        assert!(runtime_matches(&specific_route, &status));
+        status.routes[0].destination_prefix_length = 25;
+        assert!(!runtime_matches(&specific_route, &status));
+
+        let dns = NetworkRequest::Dns {
+            interface: "ens3".to_string(),
+            nameserver: "192.0.2.53".to_string(),
+        };
+        assert!(runtime_matches(&dns, &status));
+        status.dns[0].address = vec![192, 0, 2, 54];
+        assert!(!runtime_matches(&dns, &status));
     }
 }
