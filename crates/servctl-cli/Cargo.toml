@@ -14,6 +14,8 @@ network-apply-test = []
 # Disposable-VM-only storage apply validation (ADR-0011). Never enabled for
 # release packages; the backend gate also pins the disposable VM identity.
 storage-apply-test = ["servctl-backends/storage-apply-test"]
+# Disposable-VM-only repository configuration apply validation.
+repository-apply-test = ["servctl-backends/repository-apply-test"]
 
 [[bin]]
 name = "servctl"

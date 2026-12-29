@@ -6,6 +6,15 @@ pub trait SystemInfoReader {
 
 pub trait PackageStatusReader {
     fn read_package_status(&self) -> Result<PackageStatus, ServctlError>;
+
+    /// Read-only APT repository source inspection (M3-04 increment 3).
+    /// The default refuses; backends that can parse native APT source
+    /// files override it.
+    fn read_repositories(&self) -> Result<Vec<crate::RepositoryEntry>, ServctlError> {
+        Err(ServctlError::unsupported(
+            "repository source inspection is not available on this backend",
+        ))
+    }
 }
 
 /// Read-only systemd service unit inspection.

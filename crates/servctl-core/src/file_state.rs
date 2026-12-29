@@ -320,8 +320,21 @@ impl FileOperationStore {
         }
         // Recovery sources are read-only inputs. Never create their parent
         // directories while attempting to read them.
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|error| state_io("unable to inspect recovery source", error))?;
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && resource.content_digest == sha256_hex(&[]) =>
+            {
+                // A plan may bind an absent native file as its previous
+                // state (for example a newly created configuration file):
+                // the approved precondition digest is then the digest of
+                // empty content, and the recovery material is empty. Any
+                // other missing source remains a hard error.
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(state_io("unable to inspect recovery source", error)),
+        };
         self.check_source_file(path, &metadata)?;
         if metadata.len() > MAX_RECOVERY_FILE_SIZE {
             return Err(ServctlError::new(
@@ -1761,6 +1774,28 @@ mod tests {
         };
         assert!(store.read_recovery_source(&resource).is_err());
         assert!(!directory.path.join("missing").exists());
+    }
+
+    #[test]
+    fn absent_recovery_source_yields_empty_material_only_for_empty_digest() {
+        let directory = TestDir::new();
+        let store = FileOperationStore::new(directory.paths());
+        let missing = directory.path.join("missing/source.list");
+        // A missing source bound to the digest of empty content (an absent
+        // previous file) yields empty recovery material.
+        let absent = RecoveryResource {
+            resource_key: "etc/apt/sources.list.d/servctl-test.list".to_string(),
+            native_reference: missing.to_string_lossy().into_owned(),
+            content_digest: sha256_hex(&[]),
+        };
+        assert_eq!(
+            store.read_recovery_source(&absent).unwrap(),
+            Vec::<u8>::new()
+        );
+        // Any other missing source remains a hard error.
+        let mut wrong_digest = absent.clone();
+        wrong_digest.content_digest = "0".repeat(64);
+        assert!(store.read_recovery_source(&wrong_digest).is_err());
     }
 
     #[test]

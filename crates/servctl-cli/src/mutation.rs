@@ -9,8 +9,8 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    StorageBackend, StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend,
+    PackagesRepositoryBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -116,6 +116,7 @@ type ServicesEngine = MutationEngine<FileOperationStore, SystemdMutationBackend>
 type PackagesEngine = MutationEngine<FileOperationStore, PackagesMutationBackend>;
 type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
 type FstabEngine = MutationEngine<FileOperationStore, StorageFstabBackend>;
+type RepositoryEngine = MutationEngine<FileOperationStore, PackagesRepositoryBackend>;
 
 #[derive(Debug, Args)]
 pub struct PackagesRefreshArgs {
@@ -233,6 +234,139 @@ pub fn execute_packages_mutation(
         mutation_confirmation_token(&plan, &principal, args.yes, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_packages_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
+pub struct PackagesRepositoryAddArgs {
+    /// Repository name; servctl manages the file
+    /// /etc/apt/sources.list.d/servctl-NAME.list.
+    name: String,
+    /// Repository URI with an explicit scheme (http, https, ftp, or file).
+    uri: String,
+    /// Distribution suite (for example stable).
+    suite: String,
+    /// One or more components (for example main contrib).
+    components: Vec<String>,
+    /// Existing root-owned keyring referenced through signed-by=.
+    #[arg(long)]
+    keyring: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive repository mutation.
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PackagesRepositoryRemoveArgs {
+    /// Repository name of a servctl-managed source file.
+    name: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive repository mutation.
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M3-04 repository source addition under exact file
+/// recovery (the previous state is an absent file).
+pub fn execute_packages_repository_add(
+    args: PackagesRepositoryAddArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let components = args.components.join(" ");
+    let plan = PackagesRepositoryBackend::new().plan_add(
+        &args.name,
+        &args.uri,
+        &args.suite,
+        &components,
+        &args.keyring,
+    )?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::PackagesSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_repository_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+/// Plan or apply one M3-04 repository source removal under exact file
+/// recovery (the previous bytes are restored).
+pub fn execute_packages_repository_remove(
+    args: PackagesRepositoryRemoveArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = PackagesRepositoryBackend::new().plan_remove(&args.name)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::PackagesSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
+    let now = now_unix();
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_repository_engine().execute(
         plan.clone(),
         &mutation_context,
         &principal,
@@ -552,6 +686,7 @@ enum MutationFlavor {
     Packages,
     Storage,
     StorageFstab,
+    PackagesRepository,
 }
 
 impl MutationFlavor {
@@ -572,6 +707,9 @@ impl MutationFlavor {
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
             "storage.mount.set" | "storage.unmount.set" => Ok(Self::Storage),
             "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
+            "packages.repository.add" | "packages.repository.remove" => {
+                Ok(Self::PackagesRepository)
+            }
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -587,6 +725,7 @@ impl MutationFlavor {
             Self::Packages => Capability::PackagesSet,
             Self::Storage => Capability::StorageSet,
             Self::StorageFstab => Capability::StorageSet,
+            Self::PackagesRepository => Capability::PackagesSet,
         }
     }
 }
@@ -1000,6 +1139,9 @@ fn execute_recover(
         MutationFlavor::Packages => new_packages_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Storage => new_storage_engine().recovery_plan(&operation_id)?,
         MutationFlavor::StorageFstab => new_fstab_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::PackagesRepository => {
+            new_repository_engine().recovery_plan(&operation_id)?
+        }
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -1079,6 +1221,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::StorageFstab => new_fstab_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::PackagesRepository => new_repository_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -1166,6 +1316,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::PackagesRepository => new_repository_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
     }?;
     let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
@@ -1210,6 +1365,13 @@ fn new_fstab_engine() -> FstabEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         StorageFstabBackend::new(),
+    )
+}
+
+fn new_repository_engine() -> RepositoryEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        PackagesRepositoryBackend::new(),
     )
 }
 

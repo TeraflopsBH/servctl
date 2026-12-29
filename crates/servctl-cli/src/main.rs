@@ -206,6 +206,19 @@ enum PackagesCommands {
     Install(mutation::PackagesMutationArgs),
     /// Upgrade an installed package with explicit destructive confirmation (M3-04).
     Upgrade(mutation::PackagesMutationArgs),
+    /// List configured APT repository sources (read-only, M3-04).
+    Repositories,
+    /// Manage servctl-managed APT repository sources (M3-04).
+    #[command(subcommand)]
+    Repository(RepositoryCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum RepositoryCommands {
+    /// Add a servctl-managed repository source with destructive confirmation.
+    Add(mutation::PackagesRepositoryAddArgs),
+    /// Remove a servctl-managed repository source with destructive confirmation.
+    Remove(mutation::PackagesRepositoryRemoveArgs),
 }
 
 fn main() {
@@ -307,6 +320,32 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         Some(Commands::Packages(PackagesCommands::Upgrade(args))) => {
             mutation::execute_packages_mutation("upgrade", args, cli.json, &context)?;
         }
+        Some(Commands::Packages(PackagesCommands::Repositories)) => {
+            let entries = read_repositories(&engine, &context)?;
+            if cli.json {
+                print_json(&Envelope::ok(entries))?;
+            } else {
+                for entry in &entries {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        entry.source_file,
+                        entry.location,
+                        entry.types.join(","),
+                        entry.uris.join(","),
+                        entry.suites.join(","),
+                        entry.signed_by.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+        Some(Commands::Packages(PackagesCommands::Repository(RepositoryCommands::Add(args)))) => {
+            mutation::execute_packages_repository_add(args, cli.json, &context)?;
+        }
+        Some(Commands::Packages(PackagesCommands::Repository(RepositoryCommands::Remove(
+            args,
+        )))) => {
+            mutation::execute_packages_repository_remove(args, cli.json, &context)?;
+        }
         Some(Commands::Operations(command)) => {
             mutation::execute_operations(command, cli.json, &context)?;
         }
@@ -383,6 +422,18 @@ fn read_package_status(
         ReadOutput::PackagesStatus(status) => Ok(status),
         _ => Err(ServctlError::internal(
             "read engine returned the wrong package-status output type",
+        )),
+    }
+}
+
+fn read_repositories(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<Vec<servctl_core::RepositoryEntry>, ServctlError> {
+    match engine.execute(ReadOperation::PackagesRepositories, context)? {
+        ReadOutput::PackagesRepositories(entries) => Ok(entries),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong repositories output type",
         )),
     }
 }

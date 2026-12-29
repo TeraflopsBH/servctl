@@ -51,6 +51,10 @@ impl ReadEngine {
                 .package_status()
                 .read_package_status()
                 .map(ReadOutput::PackagesStatus),
+            ReadOperation::PackagesRepositories => context
+                .package_status()
+                .read_repositories()
+                .map(ReadOutput::PackagesRepositories),
             ReadOperation::SystemServices => {
                 context.services().read_services().map(ReadOutput::Services)
             }

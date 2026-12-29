@@ -53,6 +53,10 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only package status",
     },
     OperationItem {
+        id: "packages repositories",
+        summary: "read-only APT repository source inspection",
+    },
+    OperationItem {
         id: "doctor",
         summary: "read-only diagnostics",
     },
@@ -137,14 +141,15 @@ fn read_operation_for_index(index: usize) -> Option<ReadOperation> {
     match index {
         0 => Some(ReadOperation::SystemInfo),
         1 => Some(ReadOperation::PackagesStatus),
-        5 => Some(ReadOperation::SystemServices),
-        6 => Some(ReadOperation::Accounts),
-        7 => Some(ReadOperation::NetworkInterfaces),
-        8 => Some(ReadOperation::NetworkRoutes),
-        9 => Some(ReadOperation::NetworkDns),
-        10 => Some(ReadOperation::StorageBlockDevices),
-        11 => Some(ReadOperation::StorageMounts),
-        12 => Some(ReadOperation::StorageSwaps),
+        2 => Some(ReadOperation::PackagesRepositories),
+        6 => Some(ReadOperation::SystemServices),
+        7 => Some(ReadOperation::Accounts),
+        8 => Some(ReadOperation::NetworkInterfaces),
+        9 => Some(ReadOperation::NetworkRoutes),
+        10 => Some(ReadOperation::NetworkDns),
+        11 => Some(ReadOperation::StorageBlockDevices),
+        12 => Some(ReadOperation::StorageMounts),
+        13 => Some(ReadOperation::StorageSwaps),
         _ => None,
     }
 }
@@ -248,15 +253,15 @@ impl MutationKind {
     /// List index that opens the input for this mutation kind.
     fn from_index(index: usize) -> Option<Self> {
         match index {
-            3 => Some(Self::HostnameSet),
-            13 => Some(Self::ServiceAction("start")),
-            14 => Some(Self::ServiceAction("stop")),
-            15 => Some(Self::ServiceAction("restart")),
-            16 => Some(Self::ServiceAction("enable")),
-            17 => Some(Self::ServiceAction("disable")),
-            18 => Some(Self::CreateUser),
-            19 => Some(Self::CreateGroup),
-            20 => Some(Self::ModifyUserStart),
+            4 => Some(Self::HostnameSet),
+            14 => Some(Self::ServiceAction("start")),
+            15 => Some(Self::ServiceAction("stop")),
+            16 => Some(Self::ServiceAction("restart")),
+            17 => Some(Self::ServiceAction("enable")),
+            18 => Some(Self::ServiceAction("disable")),
+            19 => Some(Self::CreateUser),
+            20 => Some(Self::CreateGroup),
+            21 => Some(Self::ModifyUserStart),
             _ => None,
         }
     }
@@ -395,7 +400,7 @@ impl App {
             return;
         }
         match self.selected {
-            4 => self.show_history(),
+            5 => self.show_history(),
             index => {
                 if let Some(operation) = read_operation_for_index(index) {
                     self.run_read(operation);
@@ -826,13 +831,13 @@ mod tests {
         let mut app = App::new("0.1.0");
         app.previous();
         assert_eq!(app.selected, 0);
-        for _ in 0..20 {
+        for _ in 0..OPERATIONS.len() {
             app.next();
         }
         assert_eq!(app.selected, OPERATIONS.len() - 1, "selection must clamp");
         // Doctor remains a composition entry without a read operation, so it
         // keeps the CLI hint instead of executing through the read engine.
-        app.selected = 2;
+        app.selected = 3;
         app.handle_key_event(key(KeyCode::Enter));
         assert!(app.status.contains("servctl CLI"), "missing CLI hint");
         assert!(app.status.contains("doctor"), "wrong operation selected");
@@ -859,18 +864,19 @@ mod tests {
         for (index, expected) in [
             (0, ReadOperation::SystemInfo),
             (1, ReadOperation::PackagesStatus),
-            (5, ReadOperation::SystemServices),
-            (6, ReadOperation::Accounts),
-            (7, ReadOperation::NetworkInterfaces),
-            (8, ReadOperation::NetworkRoutes),
-            (9, ReadOperation::NetworkDns),
-            (10, ReadOperation::StorageBlockDevices),
-            (11, ReadOperation::StorageMounts),
-            (12, ReadOperation::StorageSwaps),
+            (2, ReadOperation::PackagesRepositories),
+            (6, ReadOperation::SystemServices),
+            (7, ReadOperation::Accounts),
+            (8, ReadOperation::NetworkInterfaces),
+            (9, ReadOperation::NetworkRoutes),
+            (10, ReadOperation::NetworkDns),
+            (11, ReadOperation::StorageBlockDevices),
+            (12, ReadOperation::StorageMounts),
+            (13, ReadOperation::StorageSwaps),
         ] {
             assert_eq!(read_operation_for_index(index), Some(expected));
         }
-        for index in [2, 3, 4, 13, 14, 15, 16, 17, 18, 19, 20, OPERATIONS.len()] {
+        for index in [3, 4, 5, 14, 15, 16, 17, 18, 19, 20, 21, OPERATIONS.len()] {
             assert_eq!(read_operation_for_index(index), None);
         }
     }
@@ -904,7 +910,7 @@ mod tests {
     #[test]
     fn hostname_set_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = 3;
+        app.selected = 4;
         app.handle_key_event(key(KeyCode::Enter));
         assert_eq!(app.view, View::Input);
         app.handle_key_event(key(KeyCode::Char('a')));
@@ -921,7 +927,7 @@ mod tests {
     #[test]
     fn plan_preview_renders_detail_and_escape_returns() {
         let mut app = App::new("0.1.0");
-        app.selected = 3;
+        app.selected = 4;
         app.handle_key_event(key(KeyCode::Enter));
         for c in "servctl-test".chars() {
             app.handle_key_event(key(KeyCode::Char(c)));
@@ -954,29 +960,29 @@ mod tests {
 
     #[test]
     fn mutation_kind_mapping_covers_hostname_and_service_entries() {
-        assert_eq!(MutationKind::from_index(3), Some(MutationKind::HostnameSet));
+        assert_eq!(MutationKind::from_index(4), Some(MutationKind::HostnameSet));
         for (index, action) in [
-            (13, "start"),
-            (14, "stop"),
-            (15, "restart"),
-            (16, "enable"),
-            (17, "disable"),
+            (14, "start"),
+            (15, "stop"),
+            (16, "restart"),
+            (17, "enable"),
+            (18, "disable"),
         ] {
             assert_eq!(
                 MutationKind::from_index(index),
                 Some(MutationKind::ServiceAction(action))
             );
         }
-        assert_eq!(MutationKind::from_index(18), Some(MutationKind::CreateUser));
+        assert_eq!(MutationKind::from_index(19), Some(MutationKind::CreateUser));
         assert_eq!(
-            MutationKind::from_index(19),
+            MutationKind::from_index(20),
             Some(MutationKind::CreateGroup)
         );
         assert_eq!(
-            MutationKind::from_index(20),
+            MutationKind::from_index(21),
             Some(MutationKind::ModifyUserStart)
         );
-        for index in [0, 2, 4, 12, 21] {
+        for index in [0, 3, 5, 13, OPERATIONS.len()] {
             assert_eq!(MutationKind::from_index(index), None);
         }
     }
@@ -984,7 +990,7 @@ mod tests {
     #[test]
     fn service_mutation_entry_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = 13;
+        app.selected = 14;
         app.handle_key_event(key(KeyCode::Enter));
         assert_eq!(app.view, View::Input);
         assert_eq!(app.input_kind, Some(MutationKind::ServiceAction("start")));
@@ -1001,7 +1007,7 @@ mod tests {
     #[test]
     fn account_create_entry_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = 18;
+        app.selected = 19;
         app.handle_key_event(key(KeyCode::Enter));
         assert_eq!(app.view, View::Input);
         assert_eq!(app.input_kind, Some(MutationKind::CreateUser));
@@ -1013,7 +1019,7 @@ mod tests {
     #[test]
     fn account_modify_walks_username_field_value_steps() {
         let mut app = App::new("0.1.0");
-        app.selected = 20;
+        app.selected = 21;
         app.handle_key_event(key(KeyCode::Enter));
         assert_eq!(app.view, View::Input);
         assert_eq!(app.input_kind, Some(MutationKind::ModifyUserStart));
@@ -1041,7 +1047,7 @@ mod tests {
     #[test]
     fn account_modify_rejects_unknown_field() {
         let mut app = App::new("0.1.0");
-        app.selected = 20;
+        app.selected = 21;
         app.handle_key_event(key(KeyCode::Enter));
         for c in "alice".chars() {
             app.handle_key_event(key(KeyCode::Char(c)));
@@ -1108,7 +1114,7 @@ mod tests {
     #[test]
     fn history_opens_detail_view() {
         let mut app = App::new("0.1.0");
-        app.selected = 4;
+        app.selected = 5;
         app.handle_key_event(key(KeyCode::Enter));
         assert_eq!(app.view, View::Detail);
         assert!(!app.detail_lines.is_empty());

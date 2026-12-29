@@ -150,6 +150,7 @@ fn every_read_operation_is_registered_with_matching_capability() {
     let read_operations = [
         ReadOperation::SystemInfo,
         ReadOperation::PackagesStatus,
+        ReadOperation::PackagesRepositories,
         ReadOperation::SystemServices,
         ReadOperation::Accounts,
         ReadOperation::NetworkInterfaces,

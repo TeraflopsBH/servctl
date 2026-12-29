@@ -26,8 +26,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
-    PackagesMutationBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend, StorageFstabBackend,
+    StorageMutationBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -88,6 +88,7 @@ pub fn read_operation_by_id(id: &str) -> Option<ReadOperation> {
     Some(match id {
         "system.info" => ReadOperation::SystemInfo,
         "packages.status" => ReadOperation::PackagesStatus,
+        "packages.repositories" => ReadOperation::PackagesRepositories,
         "system.services" => ReadOperation::SystemServices,
         "accounts.directory" => ReadOperation::Accounts,
         "network.interfaces" => ReadOperation::NetworkInterfaces,
@@ -107,15 +108,44 @@ pub fn read_operation_by_id(id: &str) -> Option<ReadOperation> {
 /// executor-side from these parameters only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MutationOperation {
-    HostnameSet { hostname: String },
-    ServiceAction { action: String, unit: String },
+    HostnameSet {
+        hostname: String,
+    },
+    ServiceAction {
+        action: String,
+        unit: String,
+    },
     PackagesRefresh,
-    PackagesInstall { package: String },
-    PackagesUpgrade { package: String },
-    StorageMount { source: String, target: String },
-    StorageUnmount { target: String },
-    StorageFstabAdd { source: String, target: String },
-    StorageFstabRemove { target: String },
+    PackagesInstall {
+        package: String,
+    },
+    PackagesUpgrade {
+        package: String,
+    },
+    StorageMount {
+        source: String,
+        target: String,
+    },
+    StorageUnmount {
+        target: String,
+    },
+    StorageFstabAdd {
+        source: String,
+        target: String,
+    },
+    StorageFstabRemove {
+        target: String,
+    },
+    PackagesRepositoryAdd {
+        name: String,
+        uri: String,
+        suite: String,
+        components: String,
+        keyring: String,
+    },
+    PackagesRepositoryRemove {
+        name: String,
+    },
 }
 
 #[derive(Debug)]
@@ -276,6 +306,25 @@ fn parse_mutation_operation(
                 target: string_parameter(parameters, "target")?,
             }
         }
+        "packages.repository.add" => {
+            expect_parameter_keys(
+                parameters,
+                &["name", "uri", "suite", "components", "keyring"],
+            )?;
+            MutationOperation::PackagesRepositoryAdd {
+                name: string_parameter(parameters, "name")?,
+                uri: string_parameter(parameters, "uri")?,
+                suite: string_parameter(parameters, "suite")?,
+                components: string_parameter(parameters, "components")?,
+                keyring: string_parameter(parameters, "keyring")?,
+            }
+        }
+        "packages.repository.remove" => {
+            expect_parameter_keys(parameters, &["name"])?;
+            MutationOperation::PackagesRepositoryRemove {
+                name: string_parameter(parameters, "name")?,
+            }
+        }
         _ => return Ok(None),
     };
     Ok(Some(mutation))
@@ -326,6 +375,7 @@ pub struct Executor {
     packages_engine: MutationEngine<FileOperationStore, PackagesMutationBackend>,
     storage_engine: MutationEngine<FileOperationStore, StorageMutationBackend>,
     fstab_engine: MutationEngine<FileOperationStore, StorageFstabBackend>,
+    repository_engine: MutationEngine<FileOperationStore, PackagesRepositoryBackend>,
 }
 
 impl Executor {
@@ -374,6 +424,10 @@ impl Executor {
             fstab_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
                 StorageFstabBackend::new(),
+            ),
+            repository_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                PackagesRepositoryBackend::new(),
             ),
         })
     }
@@ -436,6 +490,7 @@ impl Executor {
                 let value = match output {
                     ReadOutput::SystemInfo(info) => serde_json::to_value(info),
                     ReadOutput::PackagesStatus(status) => serde_json::to_value(status),
+                    ReadOutput::PackagesRepositories(entries) => serde_json::to_value(entries),
                     ReadOutput::Services(services) => serde_json::to_value(services),
                     ReadOutput::Accounts(accounts) => serde_json::to_value(accounts),
                     ReadOutput::NetworkInterfaces(interfaces) => serde_json::to_value(interfaces),
@@ -718,6 +773,66 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.fstab_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::PackagesRepositoryAdd {
+                name,
+                uri,
+                suite,
+                components,
+                keyring,
+            } => {
+                let plan = self.repository_engine.backend().plan_add(
+                    &name,
+                    &uri,
+                    &suite,
+                    &components,
+                    &keyring,
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.repository_engine,
+                    plan,
+                    confirmation,
+                    &principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::PackagesRepositoryRemove { name } => {
+                let plan = self.repository_engine.backend().plan_remove(&name)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.repository_engine,
                     plan,
                     confirmation,
                     &principal,

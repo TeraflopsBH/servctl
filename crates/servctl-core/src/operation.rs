@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::capability::Capability;
-use crate::model::{BlockDevice, DnsConfig, MountEntry, NetworkInterface, RouteEntry, SwapEntry};
+use crate::model::{
+    BlockDevice, DnsConfig, MountEntry, NetworkInterface, RepositoryEntry, RouteEntry, SwapEntry,
+};
 use crate::{AccountsDirectory, PackageStatus, ServiceUnitStatus, SystemInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,7 @@ pub struct OperationDescriptor {
 pub enum ReadOperation {
     SystemInfo,
     PackagesStatus,
+    PackagesRepositories,
     SystemServices,
     Accounts,
     NetworkInterfaces,
@@ -44,6 +47,7 @@ impl ReadOperation {
         match self {
             Self::SystemInfo => "system.info",
             Self::PackagesStatus => "packages.status",
+            Self::PackagesRepositories => "packages.repositories",
             Self::SystemServices => "system.services",
             Self::Accounts => "accounts.directory",
             Self::NetworkInterfaces => "network.interfaces",
@@ -59,6 +63,7 @@ impl ReadOperation {
         match self {
             Self::SystemInfo => Capability::SystemRead,
             Self::PackagesStatus => Capability::PackagesRead,
+            Self::PackagesRepositories => Capability::PackagesRead,
             Self::SystemServices => Capability::SystemRead,
             Self::Accounts => Capability::SystemRead,
             Self::NetworkInterfaces => Capability::SystemRead,
@@ -76,6 +81,7 @@ impl ReadOperation {
 pub enum ReadOutput {
     SystemInfo(SystemInfo),
     PackagesStatus(PackageStatus),
+    PackagesRepositories(Vec<RepositoryEntry>),
     Services(Vec<ServiceUnitStatus>),
     Accounts(AccountsDirectory),
     NetworkInterfaces(Vec<NetworkInterface>),

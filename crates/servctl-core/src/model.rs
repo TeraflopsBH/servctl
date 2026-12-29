@@ -19,6 +19,24 @@ pub struct PackageStatus {
     pub other: usize,
 }
 
+/// One configured APT repository entry from read-only source inspection.
+/// Both one-line `.list` entries and deb822 `.sources` stanzas map onto
+/// this shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepositoryEntry {
+    /// Absolute native path of the source file.
+    pub source_file: String,
+    /// Human-readable location: "line N" or "stanza N".
+    pub location: String,
+    /// Entry types (for example `deb`, `deb-src`).
+    pub types: Vec<String>,
+    pub uris: Vec<String>,
+    pub suites: Vec<String>,
+    pub components: Vec<String>,
+    /// `signed-by` option or deb822 `Signed-By` value, when present.
+    pub signed_by: Option<String>,
+}
+
 /// One local user account entry from read-only passwd inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UserEntry {

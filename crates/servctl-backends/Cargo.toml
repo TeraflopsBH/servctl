@@ -16,3 +16,6 @@ sha2.workspace = true
 # Test-only gate for storage mutation apply on the disposable M4-N5 VM.
 # Never enabled in normal builds or packages.
 storage-apply-test = []
+# Test-only gate for repository configuration apply on the disposable M4-N5 VM.
+# Never enabled in normal builds or packages.
+repository-apply-test = []

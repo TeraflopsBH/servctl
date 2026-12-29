@@ -69,6 +69,18 @@ impl PackagesModule {
                     risk: RiskClass::ReadOnly,
                     capabilities: vec![Capability::PackagesRead],
                 },
+                // M3-04 increment 3: read-only APT repository source
+                // inspection (one-line .list and deb822 .sources files).
+                OperationDescriptor {
+                    id: "packages.repositories",
+                    operation_type: "read",
+                    request_schema: "packages.repositories.request.v1",
+                    plan_schema: "packages.repositories.plan.v1",
+                    output_schema: "packages.repositories.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::PackagesRead],
+                },
                 // M3-04 increment 1 (ADR-0013 no-automatic-rollback policy).
                 OperationDescriptor {
                     id: "packages.refresh",
@@ -100,6 +112,29 @@ impl PackagesModule {
                     output_schema: "packages.upgrade.output.v1",
                     resources: vec!["packages"],
                     risk: RiskClass::Irreversible,
+                    capabilities: vec![Capability::PackagesSet],
+                },
+                // M3-04 increment 3: repository configuration with
+                // marker-owned files and exact file recovery (ADR note
+                // refining ADR-0013 for repository configuration).
+                OperationDescriptor {
+                    id: "packages.repository.add",
+                    operation_type: "mutation",
+                    request_schema: "packages.repository.add.request.v1",
+                    plan_schema: "packages.repository.add.plan.v1",
+                    output_schema: "packages.repository.add.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::PackagesSet],
+                },
+                OperationDescriptor {
+                    id: "packages.repository.remove",
+                    operation_type: "mutation",
+                    request_schema: "packages.repository.remove.request.v1",
+                    plan_schema: "packages.repository.remove.plan.v1",
+                    output_schema: "packages.repository.remove.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::Recoverable,
                     capabilities: vec![Capability::PackagesSet],
                 },
             ],
@@ -422,7 +457,7 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 3);
+        assert_eq!(mutations.len(), 5);
         assert_eq!(mutations[0].id, "packages.refresh");
         assert_eq!(mutations[0].risk, RiskClass::Reversible);
         assert_eq!(mutations[0].capabilities, vec![Capability::PackagesSet]);
@@ -430,6 +465,11 @@ mod tests {
         assert_eq!(mutations[1].risk, RiskClass::Irreversible);
         assert_eq!(mutations[2].id, "packages.upgrade");
         assert_eq!(mutations[2].risk, RiskClass::Irreversible);
+        assert_eq!(mutations[3].id, "packages.repository.add");
+        assert_eq!(mutations[3].risk, RiskClass::Recoverable);
+        assert_eq!(mutations[3].capabilities, vec![Capability::PackagesSet]);
+        assert_eq!(mutations[4].id, "packages.repository.remove");
+        assert_eq!(mutations[4].risk, RiskClass::Recoverable);
     }
 
     #[test]
