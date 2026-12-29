@@ -157,3 +157,16 @@ outcomes with CLI parity. Five unit tests (TestBackend rendering, key mapping,
 navigation, fallback predicate) pass, and a real-binary non-TTY run returned
 exit 2 with a plain stderr message and no escape sequences. The complete
 `make check` passes with the new workspace member.
+
+## 2026-12-29 — M3-02 TUI typed plan/error/outcome parity
+
+Extended `servctl-tui` with `render.rs` and detail/input views: typed
+`OperationPlan` rendering (changes, digests, risk/recovery/confirmation,
+privileges, verification), CLI-identical `ServctlError` envelopes, and durable
+`OperationRecord` phase/outcome/quarantine rendering. The hostname set entry
+opens a plan-preview input that builds plans through `HostnameBackend::plan_set`
+and renders either the typed plan or the exact CLI error; the operations
+history entry reads records through `FileOperationStore` without taking the
+mutation lock. Fourteen TUI tests cover rendering parity, key mapping,
+navigation, input handling, and detail views; the complete `make check` passes.
+The TUI still executes no mutations.

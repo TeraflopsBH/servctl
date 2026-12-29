@@ -10,5 +10,7 @@ name = "servctl-tui"
 path = "src/main.rs"
 
 [dependencies]
+servctl-core = { path = "../servctl-core" }
+servctl-backends = { path = "../servctl-backends" }
 crossterm.workspace = true
 ratatui.workspace = true

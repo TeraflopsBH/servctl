@@ -4,11 +4,12 @@
 //! and a plain-message non-TTY fallback that never emits escape sequences.
 
 mod app;
+mod render;
 
 use std::io::{IsTerminal, Stdout};
 use std::process::ExitCode;
 
-use app::{App, Key};
+use app::App;
 use crossterm::{
     event::{self, Event},
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -50,7 +51,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> std::io::Result
     while !app.quit {
         terminal.draw(|frame| app.render(frame, &mut list_state))?;
         if let Event::Key(key) = event::read()? {
-            app.handle_key(Key::from_crossterm(key));
+            app.handle_key_event(key);
         }
     }
     Ok(())

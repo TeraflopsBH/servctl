@@ -1,23 +1,30 @@
-//! Interactive TUI application state and rendering for servctl-tui (M3-01).
+//! Interactive TUI application state and rendering for servctl-tui (M3-01/02).
 //!
-//! The TUI is a read-only composition layer at this stage: it renders the same
-//! operation identifiers as the CLI and never executes mutations itself.
+//! The TUI is a composition layer over the schema-1 core types: it renders the
+//! same typed plans, errors, phases, and outcomes as the CLI and never executes
+//! mutations itself.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
+use servctl_backends::HostnameBackend;
+use servctl_core::{FileOperationStore, FileStatePaths, OperationStore};
 
-/// One read-only operation entry shown in the TUI list.
+use crate::render::{error_lines, plan_detail, record_lines};
+
+/// One operation entry shown in the TUI list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationItem {
     pub id: &'static str,
     pub summary: &'static str,
 }
 
-/// Read-only operations mirrored from the CLI contract (M3-01 composition).
+/// Operations mirrored from the CLI contract. Mutation entries only preview
+/// plans or read state; the TUI never executes mutations itself.
 pub const OPERATIONS: &[OperationItem] = &[
     OperationItem {
         id: "system info",
@@ -31,7 +38,47 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "doctor",
         summary: "read-only diagnostics",
     },
+    OperationItem {
+        id: "system hostname set",
+        summary: "typed plan preview with confirmation (no mutation)",
+    },
+    OperationItem {
+        id: "operations history",
+        summary: "read-only durable operation records",
+    },
 ];
+
+/// Which screen the application currently shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    List,
+    Detail,
+    Input,
+}
+
+/// Normalized key actions for the list view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Quit,
+    Next,
+    Previous,
+    Select,
+    Other,
+}
+
+impl Key {
+    /// Map a crossterm key event to a list-view action.
+    pub fn from_crossterm(key: KeyEvent) -> Self {
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => Self::Quit,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Self::Quit,
+            KeyCode::Down | KeyCode::Char('j') => Self::Next,
+            KeyCode::Up | KeyCode::Char('k') => Self::Previous,
+            KeyCode::Enter => Self::Select,
+            _ => Self::Other,
+        }
+    }
+}
 
 /// Interactive application state.
 #[derive(Debug)]
@@ -40,6 +87,10 @@ pub struct App {
     pub selected: usize,
     pub quit: bool,
     pub status: String,
+    pub view: View,
+    pub detail_title: String,
+    pub detail_lines: Vec<String>,
+    pub input: String,
 }
 
 impl App {
@@ -49,6 +100,10 @@ impl App {
             selected: 0,
             quit: false,
             status: String::new(),
+            view: View::List,
+            detail_title: String::new(),
+            detail_lines: Vec::new(),
+            input: String::new(),
         }
     }
 
@@ -62,25 +117,113 @@ impl App {
         self.selected = self.selected.saturating_sub(1);
     }
 
-    /// Handle one key; returns true when the application should exit.
-    pub fn handle_key(&mut self, key: Key) -> bool {
-        match key {
-            Key::Quit => self.quit = true,
-            Key::Next => self.next(),
-            Key::Previous => self.previous(),
-            Key::Select => {
-                let item = &OPERATIONS[self.selected];
-                self.status = format!(
-                    "run '{}' with the servctl CLI for JSON output; TUI execution comes in M3-02",
-                    item.id
-                );
-            }
-            Key::Other => {}
+    /// Handle one crossterm key event for the current view; returns true when
+    /// the application should exit.
+    pub fn handle_key_event(&mut self, key: KeyEvent) -> bool {
+        match self.view {
+            View::List => match Key::from_crossterm(key) {
+                Key::Quit => self.quit = true,
+                Key::Next => self.next(),
+                Key::Previous => self.previous(),
+                Key::Select => self.select(),
+                Key::Other => {}
+            },
+            View::Detail => match key.code {
+                KeyCode::Esc => self.view = View::List,
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true;
+                }
+                _ => {}
+            },
+            View::Input => match key.code {
+                KeyCode::Esc => {
+                    self.input.clear();
+                    self.view = View::List;
+                }
+                KeyCode::Enter => self.submit_plan(),
+                KeyCode::Backspace => {
+                    self.input.pop();
+                }
+                KeyCode::Char(c) if c.is_ascii_alphanumeric() || c == '-' || c == '.' => {
+                    self.input.push(c);
+                }
+                _ => {}
+            },
         }
         self.quit
     }
 
+    fn select(&mut self) {
+        match self.selected {
+            3 => {
+                self.input.clear();
+                self.view = View::Input;
+            }
+            4 => self.show_history(),
+            _ => {
+                let item = &OPERATIONS[self.selected];
+                self.status = format!("run '{}' with the servctl CLI for JSON output", item.id);
+            }
+        }
+    }
+
+    /// Render the read-only durable operation history through the same core
+    /// store the CLI uses, preserving its exact success/error split.
+    fn show_history(&mut self) {
+        let mut store = FileOperationStore::new(FileStatePaths::default());
+        self.detail_title = "operations history".to_string();
+        self.detail_lines = match store.list_operations() {
+            Ok(records) if records.is_empty() => vec!["no operation records".to_string()],
+            Ok(records) => records.iter().flat_map(record_lines).collect(),
+            Err(error) => error_lines(&error),
+        };
+        self.view = View::Detail;
+    }
+
+    /// Build and render a typed hostname plan through the same backend the
+    /// CLI uses; planning errors render exactly like CLI error envelopes.
+    fn submit_plan(&mut self) {
+        let desired = std::mem::take(&mut self.input);
+        self.detail_title = format!("plan preview: system hostname set {desired}");
+        let backend = HostnameBackend::new();
+        self.detail_lines = plan_detail(backend.plan_set(&desired));
+        self.view = View::Detail;
+    }
+
     pub fn render(&self, frame: &mut Frame, list_state: &mut ListState) {
+        match self.view {
+            View::List => self.render_list(frame, list_state),
+            View::Detail => {
+                let area = Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
+                    .split(frame.area());
+                let detail = Paragraph::new(self.detail_lines.join("\n")).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(self.detail_title.clone()),
+                );
+                frame.render_widget(detail, area[0]);
+                let footer = Paragraph::new("Esc back · q quit")
+                    .block(Block::default().borders(Borders::ALL).title("help"));
+                frame.render_widget(footer, area[1]);
+            }
+            View::Input => {
+                let area = Layout::vertical([Constraint::Length(3), Constraint::Length(3)])
+                    .split(frame.area());
+                let input = Paragraph::new(format!("hostname: {}_", self.input)).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title("system hostname set — plan preview (no mutation)"),
+                );
+                frame.render_widget(input, area[0]);
+                let footer = Paragraph::new("Enter preview · Esc cancel")
+                    .block(Block::default().borders(Borders::ALL).title("help"));
+                frame.render_widget(footer, area[1]);
+            }
+        }
+    }
+
+    fn render_list(&self, frame: &mut Frame, list_state: &mut ListState) {
         let area = Layout::vertical([
             Constraint::Length(3),
             Constraint::Min(3),
@@ -100,11 +243,7 @@ impl App {
             .map(|item| ListItem::new(format!("{} — {}", item.id, item.summary)))
             .collect();
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title("Read-only operations"),
-            )
+            .block(Block::default().borders(Borders::ALL).title("Operations"))
             .highlight_style(
                 Style::default()
                     .fg(Color::Black)
@@ -124,38 +263,17 @@ impl App {
     }
 }
 
-/// Normalized key actions understood by the application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    Quit,
-    Next,
-    Previous,
-    Select,
-    Other,
-}
-
-impl Key {
-    /// Map a crossterm key event to an application action.
-    pub fn from_crossterm(key: crossterm::event::KeyEvent) -> Self {
-        use crossterm::event::{KeyCode, KeyModifiers};
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => Self::Quit,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Self::Quit,
-            KeyCode::Down | KeyCode::Char('j') => Self::Next,
-            KeyCode::Up | KeyCode::Char('k') => Self::Previous,
-            KeyCode::Enter => Self::Select,
-            _ => Self::Other,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
     fn render_to_string(app: &App) -> String {
-        let backend = TestBackend::new(60, 16);
+        let backend = TestBackend::new(70, 20);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ListState::default();
         terminal
@@ -166,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_version_and_read_only_operations() {
+    fn renders_version_and_operations() {
         let app = App::new("0.1.0");
         let text = render_to_string(&app);
         assert!(
@@ -179,6 +297,14 @@ mod tests {
             "missing operation: {text}"
         );
         assert!(text.contains("doctor"), "missing operation: {text}");
+        assert!(
+            text.contains("system hostname set"),
+            "missing plan preview: {text}"
+        );
+        assert!(
+            text.contains("operations history"),
+            "missing history: {text}"
+        );
     }
 
     #[test]
@@ -186,27 +312,35 @@ mod tests {
         let mut app = App::new("0.1.0");
         app.previous();
         assert_eq!(app.selected, 0);
-        app.next();
-        app.next();
-        assert_eq!(app.selected, 2);
-        app.next();
-        assert_eq!(app.selected, 2, "selection must not exceed the list");
-        assert!(!app.handle_key(Key::Select));
+        for _ in 0..20 {
+            app.next();
+        }
+        assert_eq!(app.selected, OPERATIONS.len() - 1, "selection must clamp");
+        app.selected = 0;
+        app.handle_key_event(key(KeyCode::Enter));
         assert!(app.status.contains("servctl CLI"), "missing CLI hint");
-        assert!(app.status.contains("doctor"), "wrong operation selected");
+        assert!(
+            app.status.contains("system info"),
+            "wrong operation selected"
+        );
     }
 
     #[test]
     fn quit_keys_exit_the_application() {
         let mut app = App::new("0.1.0");
-        assert!(app.handle_key(Key::Quit));
+        assert!(app.handle_key_event(key(KeyCode::Char('q'))));
+        assert!(app.quit);
+        let mut app = App::new("0.1.0");
+        assert!(app.handle_key_event(key(KeyCode::Esc)));
+        assert!(app.quit);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut app = App::new("0.1.0");
+        assert!(app.handle_key_event(ctrl_c));
         assert!(app.quit);
     }
 
     #[test]
     fn crossterm_keys_map_to_actions() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert_eq!(Key::from_crossterm(key(KeyCode::Char('q'))), Key::Quit);
         assert_eq!(Key::from_crossterm(key(KeyCode::Esc)), Key::Quit);
         assert_eq!(Key::from_crossterm(key(KeyCode::Down)), Key::Next);
@@ -215,5 +349,69 @@ mod tests {
         assert_eq!(Key::from_crossterm(key(KeyCode::F(1))), Key::Other);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(Key::from_crossterm(ctrl_c), Key::Quit);
+    }
+
+    #[test]
+    fn hostname_set_opens_input_and_escape_cancels() {
+        let mut app = App::new("0.1.0");
+        app.selected = 3;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Input);
+        app.handle_key_event(key(KeyCode::Char('a')));
+        app.handle_key_event(key(KeyCode::Char('-')));
+        app.handle_key_event(key(KeyCode::Char('1')));
+        assert_eq!(app.input, "a-1");
+        app.handle_key_event(key(KeyCode::Backspace));
+        assert_eq!(app.input, "a-");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn plan_preview_renders_detail_and_escape_returns() {
+        let mut app = App::new("0.1.0");
+        app.selected = 3;
+        app.handle_key_event(key(KeyCode::Enter));
+        for c in "servctl-test".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        // Whether planning succeeds or returns the host's state error, the
+        // detail view must render typed content and return to the list.
+        assert_eq!(app.view, View::Detail);
+        assert!(!app.detail_lines.is_empty());
+        let text = render_to_string(&app);
+        assert!(
+            text.contains("plan preview"),
+            "missing detail title: {text}"
+        );
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+    }
+
+    #[test]
+    fn history_opens_detail_view() {
+        let mut app = App::new("0.1.0");
+        app.selected = 4;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Detail);
+        assert!(!app.detail_lines.is_empty());
+        let text = render_to_string(&app);
+        assert!(text.contains("operations history"), "missing title: {text}");
+    }
+
+    #[test]
+    fn detail_view_renders_typed_lines() {
+        let mut app = App::new("0.1.0");
+        app.view = View::Detail;
+        app.detail_title = "typed detail".to_string();
+        app.detail_lines = vec!["phase: recovery_required".to_string()];
+        let text = render_to_string(&app);
+        assert!(text.contains("typed detail"), "missing title: {text}");
+        assert!(
+            text.contains("phase: recovery_required"),
+            "missing line: {text}"
+        );
     }
 }

@@ -234,7 +234,7 @@ Use a fake backend with deterministic failpoints for every state transition, and
 **Goal:** expose useful local administration without multiplying safety implementations.
 
 - [x] M3-01 Add `servctl-tui` (Ratatui) and composition wiring; no-argument interactive entry point, terminal restoration and non-TTY fallback. Implemented in `crates/servctl-tui`: read-only operation list, q/Esc/Ctrl-C quit, terminal restored on every exit and panic path, plain-message non-TTY fallback with exit 2 and no escape sequences. M3-02 parity remains open.
-- [ ] M3-02 Render the same typed plans, authorization errors, progress and outcomes as CLI. Confirm parity with the hostname slice.
+- [x] M3-02 Render the same typed plans, authorization errors, progress and outcomes as CLI. Confirm parity with the hostname slice. Implemented in `crates/servctl-tui/src/render.rs` and the app detail/input views: typed plan preview through `HostnameBackend::plan_set`, CLI-identical error envelopes, and read-only operation history through `FileOperationStore` with phase/outcome/quarantine rendering. Fourteen TUI tests pass; TUI still executes no mutations.
 - [ ] M3-03 Implement systemd list/status first; then explicit start/stop/restart/enable/disable with per-operation risk, verification and downtime guidance.
 - [ ] M3-04 Extend APT status to explicit refresh, install, upgrade and repository operations in separate reviewed increments. Respect native locks, signature trust, interactive prompts and interrupted dpkg recovery. Never promise package rollback.
 - [ ] M3-05 Implement local users/groups read-only discovery, then create/modify; defer deletion with data loss until destructive policy is tested.
