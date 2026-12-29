@@ -71,9 +71,10 @@ pub struct ApiRequest {
     pub confirmation: Option<String>,
 }
 
-/// Map a peer UID to its executor-side principal. Root peers and unprivileged
-/// local users both receive read capabilities only; no API principal ever
-/// receives a mutation capability (T1/T4).
+/// Map a peer UID to its executor-side principal for the Unix-socket
+/// transport. The socket is owner-only (0600) by default; the owner is
+/// typically root. Socket peers receive read capabilities only — mutations
+/// require the authenticated HTTP operator transport (T1/T4).
 pub fn principal_for_peer(uid: u32) -> Principal {
     let attribution = if uid == 0 {
         IdentityAttribution::Attributed("root".to_string())
@@ -447,12 +448,16 @@ impl Executor {
         .with_config(self.config.clone())
     }
 
-    /// Re-authorize and execute one request for one peer (T1/T4). Mutation
-    /// operations execute only when `allow_mutations` is set (authenticated
-    /// HTTP operator transport); the Unix-socket transport passes `false`.
+    /// Re-authorize and execute one request for one principal (T1/T4). The
+    /// caller supplies the principal: Unix-socket peers map through
+    /// [`principal_for_peer`], authenticated HTTP peers through
+    /// [`operator_principal`], so reads and mutations are attributed
+    /// consistently per transport. Mutation operations execute only when
+    /// `allow_mutations` is set (authenticated HTTP operator transport); the
+    /// Unix-socket transport passes `false`.
     pub fn execute_request(
         &mut self,
-        peer_uid: u32,
+        principal: &Principal,
         request: &ApiRequest,
         allow_mutations: bool,
     ) -> Envelope<serde_json::Value> {
@@ -468,9 +473,9 @@ impl Executor {
                         "mutation operations are not exposed by this transport",
                     ));
                 }
-                self.execute_mutation(operation, request.confirmation.as_deref())
+                self.execute_mutation(principal, operation, request.confirmation.as_deref())
             }
-            other => match self.execute_validated(peer_uid, other) {
+            other => match self.execute_validated(principal, other) {
                 Ok(value) => Envelope::ok(value),
                 Err(error) => Envelope::err(error),
             },
@@ -479,13 +484,12 @@ impl Executor {
 
     fn execute_validated(
         &self,
-        peer_uid: u32,
+        principal: &Principal,
         validated: ValidatedRequest,
     ) -> Result<serde_json::Value, ServctlError> {
-        let principal = principal_for_peer(peer_uid);
         match validated {
             ValidatedRequest::Read(operation) => {
-                let context = self.read_context(&principal);
+                let context = self.read_context(principal);
                 let output = self.engine.execute(operation, &context)?;
                 let value = match output {
                     ReadOutput::SystemInfo(info) => serde_json::to_value(info),
@@ -544,10 +548,11 @@ impl Executor {
     /// constructed and bound here (T1/T2).
     fn execute_mutation(
         &mut self,
+        principal: &Principal,
         operation: MutationOperation,
         confirmation: Option<&str>,
     ) -> Envelope<serde_json::Value> {
-        match self.execute_mutation_inner(operation, confirmation) {
+        match self.execute_mutation_inner(principal, operation, confirmation) {
             Ok(envelope) => envelope,
             Err(error) => Envelope::err(error),
         }
@@ -555,11 +560,11 @@ impl Executor {
 
     fn execute_mutation_inner(
         &mut self,
+        principal: &Principal,
         operation: MutationOperation,
         confirmation: Option<&str>,
     ) -> Result<Envelope<serde_json::Value>, ServctlError> {
-        let now = now_unix();
-        let principal = operator_principal();
+        let now = now_unix()?;
         let correlation_id = CorrelationId::new();
         match operation {
             MutationOperation::HostnameSet { hostname } => {
@@ -580,7 +585,7 @@ impl Executor {
                     &mut self.hostname_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -607,7 +612,7 @@ impl Executor {
                     &mut self.services_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -631,7 +636,7 @@ impl Executor {
                     &mut self.packages_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -655,7 +660,7 @@ impl Executor {
                     &mut self.packages_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -679,7 +684,7 @@ impl Executor {
                     &mut self.packages_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -703,7 +708,7 @@ impl Executor {
                     &mut self.storage_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -727,7 +732,7 @@ impl Executor {
                     &mut self.storage_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -751,7 +756,7 @@ impl Executor {
                     &mut self.fstab_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -775,7 +780,7 @@ impl Executor {
                     &mut self.fstab_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -811,7 +816,7 @@ impl Executor {
                     &mut self.repository_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -835,7 +840,7 @@ impl Executor {
                     &mut self.repository_engine,
                     plan,
                     confirmation,
-                    &principal,
+                    principal,
                     correlation_id,
                     now,
                     &context,
@@ -846,8 +851,10 @@ impl Executor {
 }
 
 /// The authenticated API operator principal: root identity with the full
-/// capability set, re-authorized per operation by the engine.
-fn operator_principal() -> Principal {
+/// capability set, re-authorized per operation by the engine. All
+/// token-authenticated HTTP requests (reads and mutations) are attributed to
+/// this single identity so journal records are consistent and auditable.
+pub(crate) fn operator_principal() -> Principal {
     Principal::new(
         0,
         IdentityAttribution::Attributed("api-operator".to_string()),
@@ -864,11 +871,16 @@ fn operator_principal() -> Principal {
     )
 }
 
-fn now_unix() -> u64 {
+/// Current wall-clock time in Unix seconds. Fails closed: a clock error is
+/// an internal error rather than silently substituting 0, which would corrupt
+/// operation timestamps and confirmation-token TTL windows.
+fn now_unix() -> Result<u64, ServctlError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .map_err(|error| {
+            ServctlError::internal(format!("system clock is before the Unix epoch: {error}"))
+        })
 }
 
 fn report_error(report: &OperationReport) -> ServctlError {
@@ -1001,7 +1013,7 @@ pub fn handle_connection(
             return write_envelope(stream, &envelope);
         }
     };
-    let envelope = executor.execute_request(peer_uid, &request, false);
+    let envelope = executor.execute_request(&principal_for_peer(peer_uid), &request, false);
     write_envelope(stream, &envelope)
 }
 
@@ -1035,12 +1047,18 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
         ));
     }
     if let Some(parent) = socket_path.parent() {
+        let parent_existed = parent.exists();
         std::fs::create_dir_all(parent).map_err(|error| {
             ServctlError::execution(format!(
                 "unable to create API socket directory {}: {error}",
                 parent.display()
             ))
         })?;
+        if !parent_existed {
+            // Owner-only directory permissions instead of umask defaults, so
+            // other local users cannot even enumerate the socket (T9).
+            set_directory_permissions(parent)?;
+        }
     }
     if socket_path.exists() {
         let metadata = std::fs::symlink_metadata(socket_path).map_err(|error| {
@@ -1065,9 +1083,11 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
             socket_path.display()
         ))
     })?;
-    // Restrictive socket permissions: owner read/write only. Local
-    // unprivileged peers are supported through an explicit operator choice of
-    // a group-owned socket; peer credentials remain the identity authority.
+    // Owner-only socket permissions (0600). The socket exposes the
+    // operations journal including plan parameters, so group or other access
+    // is refused by default; an operator who deliberately wants group access
+    // must chmod the socket explicitly. Peer credentials, not file
+    // permissions, establish principal identity for the connecting owner.
     set_socket_permissions(socket_path)?;
     let mut executor = Executor::new(config)?;
     for stream in listener.incoming() {
@@ -1091,8 +1111,19 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
 #[cfg(unix)]
 fn set_socket_permissions(socket_path: &Path) -> Result<(), ServctlError> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660)).map_err(|error| {
+    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).map_err(|error| {
         ServctlError::execution(format!("unable to set API socket permissions: {error}"))
+    })
+}
+
+#[cfg(unix)]
+fn set_directory_permissions(path: &Path) -> Result<(), ServctlError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o750)).map_err(|error| {
+        ServctlError::execution(format!(
+            "unable to set API socket directory permissions on {}: {error}",
+            path.display()
+        ))
     })
 }
 

@@ -94,3 +94,24 @@ gated until both are done plus the adversarial test matrix.
 Every finding above was spot-checked against the cited source lines during
 this review. The proposed hardening increment and the remote/TLS ADR require
 owner approval before implementation.
+
+## Remediation (API hardening increment)
+
+All 13 findings were remediated in the API hardening increment; tests cover
+the new behavior:
+
+| # | Finding | Fix |
+|---|---------|-----|
+| F1 | No execution timeout | Native backend commands are deadline-bounded (30-600 s) — the primary bound. Added a defense-in-depth HTTP execution wait timeout (504) that bounds client waits and pending-permit holds; documented that it cannot fire while the single executor thread is blocked in a synchronous backend call. |
+| F2 | Inconsistent read/mutation attribution | `execute_request` now takes the principal from the caller: HTTP reads and mutations are both attributed to `api-operator`; socket peers keep `principal_for_peer` uid attribution. |
+| F3 | No security logging | Structured auth event log (`event=auth result=... reason=... peer=...`) plus token-rotation events; no tokens or request bodies. |
+| F4 | Rate limit post-auth, global bucket | Per-client fixed-window buckets keyed by peer IP, applied in a middleware before authentication. |
+| F5 | Body limit after full buffering | axum `DefaultBodyLimit::max(64 KiB)` plus the explicit check in `forward()`. |
+| F6 | No HTTP response size cap | `cap_response` mirrors the socket `MAX_RESPONSE_BYTES` (1 MiB) check in the executor loop. |
+| F7 | Token length leak in comparison | Both inputs are SHA-256 hashed before the constant-time comparison — fixed-length, no length dependence. |
+| F8 | Token file symlink/owner checks | `symlink_metadata`, symlinks refused, owner must be root or the serving user. |
+| F9 | Token read once at startup | Token file re-read and re-validated per request (rotation without restart, rotation logged); tokens zeroized after use (`zeroize`). |
+| F10 | Socket mode 0660 | Socket mode 0600 (owner-only); comment corrected. |
+| F11 | Socket dir umask defaults | Newly created socket directories get explicit 0750 permissions. |
+| F12 | Journal parameters visible to peers | Documentation only: journal access policy added to `docs/api/deployment.md` (journal reads are full-operator access; protect token file and socket). |
+| F13 | `now_unix()` returns 0 on clock error | Fail-closed `Result` in both the API crate and the CLI mutation module; callers propagate the error. |

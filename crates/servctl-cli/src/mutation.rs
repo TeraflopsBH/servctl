@@ -158,7 +158,7 @@ pub fn execute_packages_refresh(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_packages_engine().execute(
@@ -229,7 +229,7 @@ pub fn execute_packages_mutation(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, args.yes, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -316,7 +316,7 @@ pub fn execute_packages_repository_add(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -362,7 +362,7 @@ pub fn execute_packages_repository_remove(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::PackagesSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -435,7 +435,7 @@ pub fn execute_storage_unmount(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::StorageSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -482,7 +482,7 @@ pub fn execute_storage_mount(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::StorageSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -568,7 +568,7 @@ pub fn execute_storage_fstab_add(
         context, &system, &packages, &services, &accounts, &network, &storage,
     );
     let principal = current_principal_with_capabilities([Capability::StorageSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -605,7 +605,7 @@ pub fn execute_storage_fstab_remove(
         context, &system, &packages, &services, &accounts, &network, &storage,
     );
     let principal = current_principal_with_capabilities([Capability::StorageSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -663,7 +663,7 @@ pub fn execute_service_mutation(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::SystemServicesSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_services_engine().execute(
@@ -827,7 +827,7 @@ pub fn execute_network_mutation(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::NetworkSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token = confirmation_token(&plan, &principal, yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_network_engine().execute(
@@ -907,7 +907,7 @@ pub fn execute_network_recovery_run(
 
     if details.record.phase.is_unresolved() {
         let recovery_plan = engine.recovery_plan(&operation_id)?;
-        let now = now_unix();
+        let now = now_unix()?;
         let mut token =
             ConfirmationToken::issue(&recovery_plan, "systemd-network-recovery", now, 300)?;
         engine.recover(
@@ -1103,7 +1103,7 @@ fn execute_set(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::SystemHostnameSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_engine().execute(
@@ -1167,7 +1167,7 @@ fn execute_recover(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([capability])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token =
         mutation_confirmation_token(&plan, &principal, args.yes, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
@@ -1381,11 +1381,16 @@ fn parse_operation_id(value: &str) -> Result<OperationId, ServctlError> {
     })
 }
 
-fn now_unix() -> u64 {
+/// Current wall-clock time in Unix seconds. Fails closed: a clock error is
+/// an internal error rather than silently substituting 0, which would
+/// corrupt operation timestamps and confirmation-token TTL windows.
+fn now_unix() -> Result<u64, ServctlError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .map_err(|error| {
+            ServctlError::internal(format!("system clock is before the Unix epoch: {error}"))
+        })
 }
 
 fn current_principal() -> Result<Principal, ServctlError> {
@@ -1947,7 +1952,7 @@ fn execute_account_mutation(
     )
     .with_config(context.config().clone());
     let principal = current_principal_with_capabilities([Capability::SystemAccountsSet])?;
-    let now = now_unix();
+    let now = now_unix()?;
     let mut token = confirmation_token(&plan, &principal, yes, now)?;
     let correlation_id = CorrelationId::new();
     let mut engine = new_accounts_engine();

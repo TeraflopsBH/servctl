@@ -1,8 +1,11 @@
-//! M6 increment 2: authenticated loopback HTTP transport (ADR-0014).
+//! Authenticated loopback HTTP transport (ADR-0014, M6).
 //!
 //! Axum-based HTTP on a loopback address only (T9). Clients authenticate with
-//! a bearer token read from a root-only token file; every request is then
+//! a bearer token read from an owner-only token file; every request is then
 //! re-authorized executor-side exactly like the Unix-socket transport.
+//! Token-authenticated requests (reads and confirmed mutations) are
+//! attributed to the single `api-operator` principal so journal records are
+//! consistent and auditable.
 //!
 //! The server runs on a single-threaded tokio runtime: HTTP tasks and the
 //! synchronous executor share one thread through a channel, so the backend
@@ -10,34 +13,56 @@
 //! runners) never crosses threads. Execution stays sequential, which is the
 //! concurrency bound for this increment.
 //!
-//! Hardening: constant-time token comparison, token-file permission and
-//! length checks (T7), global fixed-window rate limiting and a
-//! pending-request bound (T6), a 64 KiB body limit (T5/T6), and no tokens or
-//! request bodies in logs (T7). The exposed operation set is unchanged from
-//! the socket increment: reads and journal status only; every mutation is
-//! refused (T10).
+//! Hardening (see docs/security/remote-api-review.md):
+//! - SHA-256-based constant-time token comparison with no length leak (T7);
+//! - the token file is re-read and re-validated on every request, so tokens
+//!   rotate without restart; symlinked, group/other-accessible, or
+//!   foreign-owned token files are refused, and tokens are zeroized after
+//!   use (T7);
+//! - structured auth event logging to stderr with the peer address and
+//!   never tokens or request bodies (T7);
+//! - per-client fixed-window rate limiting applied BEFORE authentication, so
+//!   unauthenticated peers are throttled too;
+//! - axum DefaultBodyLimit plus an explicit 64 KiB body check (T5/T6) and a
+//!   1 MiB response cap mirroring the socket transport;
+//! - a pending-request bound and an execution wait timeout as defense in
+//!   depth. Native backend commands are deadline-bounded (30-600 s); the
+//!   wait timeout cannot fire while the single executor thread is blocked
+//!   inside a synchronous backend call, so backend deadlines remain the
+//!   primary execution bound.
 
-use std::net::SocketAddr;
-use std::path::Path;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
 use servctl_core::{Config, Envelope, ErrorCode, ServctlError};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, oneshot};
+use zeroize::Zeroizing;
 
-use crate::{ApiRequest, Executor};
+use crate::{ApiRequest, Executor, MAX_RESPONSE_BYTES, operator_principal};
 
 pub const HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
 pub const HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 60;
 pub const HTTP_RATE_WINDOW: Duration = Duration::from_secs(60);
 pub const HTTP_MAX_PENDING_REQUESTS: usize = 8;
 pub const MIN_TOKEN_LENGTH: usize = 32;
+/// Upper bound for one forwarded execution wait. Defense in depth: native
+/// backend commands are already deadline-bounded (30-600 s), and this timeout
+/// cannot fire while the single executor thread is blocked inside a
+/// synchronous backend call.
+pub const HTTP_EXECUTION_TIMEOUT: Duration = Duration::from_secs(1800);
+/// Maximum tracked per-client rate-limit buckets before idle entries are
+/// pruned.
+const MAX_RATE_BUCKETS: usize = 4096;
 
 /// One request forwarded to the executor task.
 pub struct HttpRequestMessage {
@@ -59,10 +84,10 @@ pub async fn run_executor_loop(
     mut receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
 ) {
     while let Some(message) = receiver.recv().await {
-        // Token-authenticated HTTP peers map to the operator principal
-        // (uid 0) with read capabilities only; mutations stay refused.
+        // Token-authenticated HTTP peers (reads and confirmed mutations) are
+        // attributed to the single operator principal.
         let envelope = match serde_json::from_slice::<ApiRequest>(&message.payload) {
-            Ok(request) => executor.execute_request(0, &request, true),
+            Ok(request) => executor.execute_request(&operator_principal(), &request, true),
             Err(error) => Envelope::<serde_json::Value>::err(ServctlError::invalid_input(format!(
                 "malformed API request: {error}"
             ))),
@@ -76,57 +101,112 @@ pub async fn run_executor_loop(
                 serde_json::to_vec(&envelope).unwrap_or_default()
             }
         };
-        let _ = message.respond.send(payload);
+        let _ = message.respond.send(cap_response(payload));
     }
+}
+
+/// Mirror the socket transport's response cap (MAX_RESPONSE_BYTES): an
+/// oversized executor response is replaced by an error envelope so a single
+/// large journal or device list cannot produce an unbounded HTTP response.
+fn cap_response(payload: Vec<u8>) -> Vec<u8> {
+    if payload.len() <= MAX_RESPONSE_BYTES {
+        return payload;
+    }
+    let envelope = Envelope::<serde_json::Value>::err(ServctlError::new(
+        ErrorCode::PartialOrUncertain,
+        format!("API response exceeds the {MAX_RESPONSE_BYTES}-byte limit"),
+    ));
+    serde_json::to_vec(&envelope).unwrap_or_default()
+}
+
+/// One fixed-window rate-limit bucket per client address.
+struct RateBucket {
+    window_start: Instant,
+    count: u32,
 }
 
 #[derive(Clone)]
 pub struct HttpState {
     pub executor: tokio::sync::mpsc::Sender<HttpRequestMessage>,
-    pub token: Arc<String>,
+    /// Bearer token file, re-read and validated on every authentication so
+    /// operators can rotate the token without restarting the service.
+    pub token_file: PathBuf,
     pub rate_limit_per_minute: u32,
-    bucket: Arc<Mutex<(Instant, u32)>>,
+    buckets: Arc<Mutex<HashMap<IpAddr, RateBucket>>>,
+    /// Digest of the last seen token, used to log rotation events without
+    /// ever logging the token itself.
+    last_token_digest: Arc<Mutex<Option<[u8; 32]>>>,
     pending: Arc<Semaphore>,
 }
 
 impl HttpState {
-    pub fn new(executor: tokio::sync::mpsc::Sender<HttpRequestMessage>, token: String) -> Self {
-        Self::with_rate_limit(executor, token, HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE)
+    pub fn new(executor: tokio::sync::mpsc::Sender<HttpRequestMessage>, token_file: &Path) -> Self {
+        Self::with_rate_limit(executor, token_file, HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE)
     }
 
     pub fn with_rate_limit(
         executor: tokio::sync::mpsc::Sender<HttpRequestMessage>,
-        token: String,
+        token_file: &Path,
         rate_limit_per_minute: u32,
     ) -> Self {
         Self {
             executor,
-            token: Arc::new(token),
+            token_file: token_file.to_path_buf(),
             rate_limit_per_minute,
-            bucket: Arc::new(Mutex::new((Instant::now(), 0))),
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+            last_token_digest: Arc::new(Mutex::new(None)),
             pending: Arc::new(Semaphore::new(HTTP_MAX_PENDING_REQUESTS)),
         }
     }
 
-    fn check_rate_limit(&self) -> bool {
-        let mut bucket = self
-            .bucket
+    /// Fixed-window rate limit for one client address. Once the map grows
+    /// large, buckets idle for a full window are pruned.
+    fn check_rate_limit(&self, client: IpAddr) -> bool {
+        let mut buckets = self
+            .buckets
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if bucket.0.elapsed() >= HTTP_RATE_WINDOW {
-            *bucket = (Instant::now(), 0);
+        if buckets.len() >= MAX_RATE_BUCKETS {
+            let now = Instant::now();
+            buckets.retain(|_, bucket| now.duration_since(bucket.window_start) < HTTP_RATE_WINDOW);
         }
-        bucket.1 += 1;
-        bucket.1 <= self.rate_limit_per_minute
+        let bucket = buckets.entry(client).or_insert(RateBucket {
+            window_start: Instant::now(),
+            count: 0,
+        });
+        if bucket.window_start.elapsed() >= HTTP_RATE_WINDOW {
+            bucket.window_start = Instant::now();
+            bucket.count = 0;
+        }
+        bucket.count += 1;
+        bucket.count <= self.rate_limit_per_minute
+    }
+
+    /// Read and validate the current token, logging rotation events. The
+    /// token is zeroized on drop and never appears in logs.
+    fn current_token(&self) -> Result<Zeroizing<String>, ServctlError> {
+        let token = read_token_file(&self.token_file)?;
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        let mut last = self
+            .last_token_digest
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if last.is_some() && *last != Some(digest) {
+            eprintln!(
+                "servctl-api: event=auth-token-rotation result=success message=\"bearer token file content changed; reloaded\""
+            );
+        }
+        *last = Some(digest);
+        Ok(token)
     }
 }
 
-/// Constant-time string comparison for bearer tokens (T7).
+/// Constant-time token comparison (T7). Both inputs are hashed to
+/// fixed-length SHA-256 digests before comparison, so comparison time never
+/// depends on either input's length or content.
 pub fn constant_time_eq(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    if left.len() != right.len() {
-        return false;
-    }
+    let left = Sha256::digest(left.as_bytes());
+    let right = Sha256::digest(right.as_bytes());
     let mut difference = 0u8;
     for (a, b) in left.iter().zip(right.iter()) {
         difference |= a ^ b;
@@ -156,42 +236,84 @@ fn error_response(status: StatusCode, error: ServctlError) -> Response {
         .into_response()
 }
 
-async fn auth_middleware(
+/// Peer address for rate limiting and auth audit logging. Tests and local
+/// callers without connection info fall back to the unspecified address.
+fn peer_ip(request: &Request<axum::body::Body>) -> IpAddr {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+/// Structured auth event log: result, reason and peer address only — never
+/// tokens or request bodies (T7).
+fn auth_log(result: &str, reason: &str, peer: IpAddr) {
+    eprintln!("servctl-api: event=auth result={result} reason={reason} peer={peer}");
+}
+
+/// Per-client fixed-window rate limiting, applied BEFORE authentication so
+/// unauthenticated peers are throttled as well.
+async fn rate_limit_middleware(
     State(state): State<HttpState>,
     request: Request<axum::body::Body>,
     next: middleware::Next,
 ) -> Response {
-    let Some(token) = bearer_token(request.headers()) else {
+    if !state.check_rate_limit(peer_ip(&request)) {
         return error_response(
-            StatusCode::UNAUTHORIZED,
-            ServctlError::new(ErrorCode::AuthorizationDenied, "missing bearer token"),
-        );
-    };
-    if !constant_time_eq(token, state.token.as_str()) {
-        return error_response(
-            StatusCode::UNAUTHORIZED,
-            ServctlError::new(ErrorCode::AuthorizationDenied, "invalid bearer token"),
-        );
-    }
-    next.run(request).await
-}
-
-/// Forward one raw JSON request to the executor task and await the
-/// serialized envelope. Transport-level failures never reach the executor.
-async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Response> {
-    if payload.len() > HTTP_MAX_BODY_BYTES {
-        return Err(error_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            ServctlError::invalid_input("request body exceeds the size limit"),
-        ));
-    }
-    if !state.check_rate_limit() {
-        return Err(error_response(
             StatusCode::TOO_MANY_REQUESTS,
             ServctlError::new(
                 ErrorCode::PartialOrUncertain,
                 "API rate limit exceeded; retry after the rate window",
             ),
+        );
+    }
+    next.run(request).await
+}
+
+/// Bearer-token authentication. The token file is re-read and validated on
+/// every request (rotation without restart, zeroized after use); every
+/// outcome is logged as a structured auth event with the peer address.
+async fn auth_middleware(
+    State(state): State<HttpState>,
+    request: Request<axum::body::Body>,
+    next: middleware::Next,
+) -> Response {
+    let peer = peer_ip(&request);
+    let Some(token) = bearer_token(request.headers()) else {
+        auth_log("failure", "missing-token", peer);
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            ServctlError::new(ErrorCode::AuthorizationDenied, "missing bearer token"),
+        );
+    };
+    let expected = match state.current_token() {
+        Ok(expected) => expected,
+        Err(error) => {
+            auth_log("failure", "token-unavailable", peer);
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, error);
+        }
+    };
+    if !constant_time_eq(token, expected.as_str()) {
+        auth_log("failure", "invalid-token", peer);
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            ServctlError::new(ErrorCode::AuthorizationDenied, "invalid bearer token"),
+        );
+    }
+    auth_log("success", "authenticated", peer);
+    next.run(request).await
+}
+
+/// Forward one raw JSON request to the executor task and await the
+/// serialized envelope. Transport-level failures never reach the executor.
+/// Rate limiting already ran in the rate-limit middleware before
+/// authentication.
+async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Response> {
+    if payload.len() > HTTP_MAX_BODY_BYTES {
+        return Err(error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ServctlError::invalid_input("request body exceeds the size limit"),
         ));
     }
     let pending = state.pending.clone();
@@ -216,15 +338,27 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Respons
             ServctlError::new(ErrorCode::StateUnavailable, "API executor is unavailable"),
         ));
     }
-    receiver.await.map_err(|_| {
-        error_response(
+    // Defense-in-depth wait bound (see HTTP_EXECUTION_TIMEOUT): native
+    // backend commands are deadline-bounded, and this timeout cannot fire
+    // while the single executor thread is blocked inside a synchronous
+    // backend call. On timeout the operation may still be running.
+    match tokio::time::timeout(HTTP_EXECUTION_TIMEOUT, receiver).await {
+        Ok(Ok(payload)) => Ok(payload),
+        Ok(Err(_)) => Err(error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             ServctlError::new(
                 ErrorCode::StateUnavailable,
                 "API executor dropped the request",
             ),
-        )
-    })
+        )),
+        Err(_) => Err(error_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                "API execution wait timed out; the operation may still be running",
+            ),
+        )),
+    }
 }
 
 fn json_response(payload: Vec<u8>) -> Response {
@@ -294,9 +428,16 @@ pub fn router(state: HttpState) -> Router {
         .route("/v1/execute", post(execute_handler))
         .route("/v1/operations", get(operations_list_handler))
         .route("/v1/operations/{id}", get(operations_show_handler))
+        // axum-level body cap; forward() re-checks explicitly as well.
+        .layer(DefaultBodyLimit::max(HTTP_MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
+        ))
+        // Added last, therefore outermost: rate limiting runs before auth.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
         ))
         .with_state(state)
 }
@@ -315,29 +456,39 @@ pub fn validate_listen_addr(listen: &str) -> Result<SocketAddr, ServctlError> {
     Ok(address)
 }
 
-/// Read and validate the bearer token file. The file must be a regular file
-/// not accessible by group or others and hold a token of at least 32
-/// characters without control characters (T7).
-pub fn read_token_file(path: &Path) -> Result<String, ServctlError> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
+/// Read and validate the bearer token file. The file must be a regular file,
+/// not a symlink, not accessible by group or others, owned by root or the
+/// serving user, and hold a token of at least 32 characters without control
+/// characters (T7). The returned token is zeroized on drop.
+pub fn read_token_file(path: &Path) -> Result<Zeroizing<String>, ServctlError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
         ServctlError::new(
             ErrorCode::StateUnavailable,
             format!("unable to read API token file {}: {error}", path.display()),
         )
     })?;
-    if !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(ServctlError::new(
             ErrorCode::StateCorrupt,
-            "API token path must be a regular file",
+            "API token path must be a regular file, not a symlink",
         ));
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(ServctlError::new(
                 ErrorCode::AuthorizationDenied,
                 "API token file must not be accessible by group or others (mode 0600 required)",
+            ));
+        }
+        let owner = metadata.uid();
+        // Safe: geteuid takes no arguments and has no failure modes.
+        let current = unsafe { libc::geteuid() };
+        if owner != 0 && owner != current {
+            return Err(ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "API token file must be owned by root or the serving user",
             ));
         }
     }
@@ -362,7 +513,7 @@ pub fn read_token_file(path: &Path) -> Result<String, ServctlError> {
             "API token must not contain control characters",
         ));
     }
-    Ok(token)
+    Ok(Zeroizing::new(token))
 }
 
 /// Serve authenticated loopback HTTP on a single-threaded runtime. The
@@ -370,10 +521,12 @@ pub fn read_token_file(path: &Path) -> Result<String, ServctlError> {
 /// backend state crosses threads. Blocks until the server stops.
 pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(), ServctlError> {
     let address = validate_listen_addr(listen)?;
-    let token = read_token_file(token_file)?;
+    // Fail fast on a missing or invalid token file at startup; the file is
+    // re-read and re-validated per request afterwards (rotation support).
+    let _ = read_token_file(token_file)?;
     let executor = Executor::new(config)?;
     let (sender, receiver) = executor_channel();
-    let state = HttpState::new(sender, token);
+    let state = HttpState::new(sender, token_file);
     let app = router(state);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -393,7 +546,12 @@ pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(),
                             "unable to bind HTTP API listener on {address}: {error}"
                         ))
                     })?;
-                axum::serve(listener, app).await.map_err(|error| {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .map_err(|error| {
                     ServctlError::execution(format!("HTTP API server failed: {error}"))
                 })
             })
@@ -410,6 +568,7 @@ mod tests {
     use tower::ServiceExt;
 
     const TEST_TOKEN: &str = "test-token-0123456789abcdef0123456789";
+    const ROTATED_TOKEN: &str = "rotated-token-0123456789abcdef0123456789ab";
 
     fn execute_request(token: Option<&str>, payload: &str) -> HttpRequest<Body> {
         let mut builder = HttpRequest::builder()
@@ -420,6 +579,42 @@ mod tests {
             builder = builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"));
         }
         builder.body(Body::from(payload.to_string())).unwrap()
+    }
+
+    /// Build a request carrying a specific peer address, for per-client rate
+    /// limit tests.
+    fn execute_request_from(
+        token: Option<&str>,
+        payload: &str,
+        peer: SocketAddr,
+    ) -> HttpRequest<Body> {
+        let mut request = execute_request(token, payload);
+        request.extensions_mut().insert(ConnectInfo(peer));
+        request
+    }
+
+    /// Write the test token to an owner-only file and build HTTP state for
+    /// it. Returns the state and the token directory for cleanup.
+    fn test_state(
+        sender: tokio::sync::mpsc::Sender<HttpRequestMessage>,
+        limit: u32,
+    ) -> (HttpState, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!(
+            "servctl-api-http-test-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let token_path = directory.join("api.token");
+        std::fs::write(&token_path, TEST_TOKEN).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        (
+            HttpState::with_rate_limit(sender, &token_path, limit),
+            directory,
+        )
     }
 
     async fn body_json(response: Response) -> serde_json::Value {
@@ -440,11 +635,8 @@ mod tests {
     async fn http_requires_a_valid_bearer_token() {
         let executor = Executor::new(Config::default()).unwrap();
         let (sender, receiver) = executor_channel();
-        let app = router(HttpState::with_rate_limit(
-            sender,
-            TEST_TOKEN.to_string(),
-            100,
-        ));
+        let (state, directory) = test_state(sender, 100);
+        let app = router(state);
         let local = tokio::task::LocalSet::new();
         local.spawn_local(run_executor_loop(executor, receiver));
         local
@@ -464,17 +656,15 @@ mod tests {
                 assert_eq!(envelope["error"]["code"], "authorization_denied");
             })
             .await;
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[tokio::test]
     async fn http_executes_reads_and_refuses_mutations_and_forgeries() {
         let executor = Executor::new(Config::default()).unwrap();
         let (sender, receiver) = executor_channel();
-        let app = router(HttpState::with_rate_limit(
-            sender,
-            TEST_TOKEN.to_string(),
-            100,
-        ));
+        let (state, directory) = test_state(sender, 100);
+        let app = router(state);
         let local = tokio::task::LocalSet::new();
         local.spawn_local(run_executor_loop(executor, receiver));
         local
@@ -556,17 +746,15 @@ mod tests {
                 assert_eq!(envelope["error"]["code"], "invalid_input");
             })
             .await;
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[tokio::test]
     async fn http_enforces_rate_limits_and_body_limits() {
         let executor = Executor::new(Config::default()).unwrap();
         let (sender, receiver) = executor_channel();
-        let app = router(HttpState::with_rate_limit(
-            sender,
-            TEST_TOKEN.to_string(),
-            2,
-        ));
+        let (state, directory) = test_state(sender, 2);
+        let app = router(state);
         let local = tokio::task::LocalSet::new();
         local.spawn_local(run_executor_loop(executor, receiver));
         local
@@ -591,11 +779,8 @@ mod tests {
         // Oversized bodies are refused with 413 (T5/T6).
         let executor = Executor::new(Config::default()).unwrap();
         let (sender, receiver) = executor_channel();
-        let app = router(HttpState::with_rate_limit(
-            sender,
-            TEST_TOKEN.to_string(),
-            100,
-        ));
+        let (state, directory_b) = test_state(sender, 100);
+        let app = router(state);
         let local = tokio::task::LocalSet::new();
         local.spawn_local(run_executor_loop(executor, receiver));
         local
@@ -608,6 +793,8 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
             })
             .await;
+        let _ = std::fs::remove_dir_all(&directory);
+        let _ = std::fs::remove_dir_all(&directory_b);
     }
 
     #[test]
@@ -632,13 +819,21 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(read_token_file(&token_path).unwrap(), TEST_TOKEN);
+            assert_eq!(read_token_file(&token_path).unwrap().as_str(), TEST_TOKEN);
             std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(
                 read_token_file(&token_path).is_err(),
                 "group/other-readable token files must be refused"
             );
             std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            // Symlinked token files are refused even with safe permissions.
+            let link_path = directory.join("api-link.token");
+            std::os::unix::fs::symlink(&token_path, &link_path).unwrap();
+            assert!(
+                read_token_file(&link_path).is_err(),
+                "symlinked token files must be refused"
+            );
         }
         std::fs::write(&token_path, "short").unwrap();
         assert!(read_token_file(&token_path).is_err());
@@ -650,5 +845,130 @@ mod tests {
         assert!(constant_time_eq(TEST_TOKEN, TEST_TOKEN));
         assert!(!constant_time_eq(TEST_TOKEN, "other-token"));
         assert!(!constant_time_eq(TEST_TOKEN, "short"));
+    }
+
+    #[tokio::test]
+    async fn http_rate_limit_applies_before_authentication() {
+        let executor = Executor::new(Config::default()).unwrap();
+        let (sender, receiver) = executor_channel();
+        let (state, directory) = test_state(sender, 2);
+        let app = router(state);
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        local
+            .run_until(async move {
+                // Unauthenticated requests count against the same per-client
+                // bucket: the first two get 401, the third is throttled.
+                for _ in 0..2 {
+                    let response = app
+                        .clone()
+                        .oneshot(execute_request(None, &read_request()))
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                }
+                let response = app
+                    .oneshot(execute_request(None, &read_request()))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn http_rate_limits_are_per_client() {
+        let executor = Executor::new(Config::default()).unwrap();
+        let (sender, receiver) = executor_channel();
+        let (state, directory) = test_state(sender, 1);
+        let app = router(state);
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        let client_a: SocketAddr = "10.0.0.1:40001".parse().unwrap();
+        let client_b: SocketAddr = "10.0.0.2:40002".parse().unwrap();
+        local
+            .run_until(async move {
+                // Client A exhausts its bucket.
+                let response = app
+                    .clone()
+                    .oneshot(execute_request_from(
+                        Some(TEST_TOKEN),
+                        &read_request(),
+                        client_a,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let response = app
+                    .clone()
+                    .oneshot(execute_request_from(
+                        Some(TEST_TOKEN),
+                        &read_request(),
+                        client_a,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+                // Client B has an independent bucket.
+                let response = app
+                    .oneshot(execute_request_from(
+                        Some(TEST_TOKEN),
+                        &read_request(),
+                        client_b,
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn http_token_rotation_applies_without_restart() {
+        let executor = Executor::new(Config::default()).unwrap();
+        let (sender, receiver) = executor_channel();
+        let (state, directory) = test_state(sender, 100);
+        let token_path = directory.join("api.token");
+        let app = router(state);
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        local
+            .run_until(async move {
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &read_request()))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+
+                // Rotate the token file: the old token stops working and the
+                // new one works immediately, with no restart. Writing to the
+                // existing file preserves its owner-only permissions.
+                std::fs::write(&token_path, ROTATED_TOKEN).unwrap();
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &read_request()))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                let response = app
+                    .oneshot(execute_request(Some(ROTATED_TOKEN), &read_request()))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn oversized_responses_are_replaced_by_error_envelopes() {
+        let payload = cap_response(vec![b'x'; MAX_RESPONSE_BYTES + 1]);
+        let envelope: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(envelope["success"], false);
+        let small = cap_response(b"{}".to_vec());
+        assert_eq!(small, b"{}".to_vec());
     }
 }
