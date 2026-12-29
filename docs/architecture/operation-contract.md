@@ -123,6 +123,8 @@ At execution the engine reauthorizes the exact confirmed plan, acquires the requ
 
 For a pre-intent `lock_busy` result, do not start another concurrent writer or kill the lock holder. Inspect read-only operation history, wait for the active writer to finish, and retry only with a newly reviewed plan. A lock or interruption after durable intent instead requires reconciliation and possible linked recovery; it must not be treated as a clean pre-intent refusal.
 
+If audit persistence fails after durable intent, do not blindly retry the mutation. Preserve the intent and native-state evidence, repair the audit path under operator control, then reconcile before any conflicting write. If native state is unresolved, use the documented linked recovery procedure rather than assuming that the failed audit means the apply did or did not happen.
+
 Risk determines confirmation policy:
 
 - **Reversible:** verified prior state and a tested restoration procedure are required.
