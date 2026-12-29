@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum Capability {
     SystemRead,
     PackagesRead,
+    PackagesSet,
     SystemHostnameSet,
     SystemAccountsSet,
     SystemServicesSet,
@@ -16,6 +17,7 @@ impl Capability {
         match self {
             Self::SystemRead => "system.read",
             Self::PackagesRead => "packages.read",
+            Self::PackagesSet => "packages.set",
             Self::SystemHostnameSet => "system.hostname.set",
             Self::SystemAccountsSet => "system.accounts.set",
             Self::SystemServicesSet => "system.services.set",

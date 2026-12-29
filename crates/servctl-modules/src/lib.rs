@@ -55,19 +55,32 @@ impl PackagesModule {
         ModuleDescriptor {
             id: "packages",
             name: "Packages",
-            description: "Read-only APT and dpkg status inspection",
+            description: "APT and dpkg status inspection with gated package mutations",
             version: "0.1.0",
-            capabilities: vec![Capability::PackagesRead],
-            operations: vec![OperationDescriptor {
-                id: "packages.status",
-                operation_type: "read",
-                request_schema: "packages.status.request.v1",
-                plan_schema: "packages.status.plan.v1",
-                output_schema: "packages.status.output.v1",
-                resources: vec!["packages"],
-                risk: RiskClass::ReadOnly,
-                capabilities: vec![Capability::PackagesRead],
-            }],
+            capabilities: vec![Capability::PackagesRead, Capability::PackagesSet],
+            operations: vec![
+                OperationDescriptor {
+                    id: "packages.status",
+                    operation_type: "read",
+                    request_schema: "packages.status.request.v1",
+                    plan_schema: "packages.status.plan.v1",
+                    output_schema: "packages.status.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::PackagesRead],
+                },
+                // M3-04 increment 1 (ADR-0013 no-automatic-rollback policy).
+                OperationDescriptor {
+                    id: "packages.refresh",
+                    operation_type: "mutation",
+                    request_schema: "packages.refresh.request.v1",
+                    plan_schema: "packages.refresh.plan.v1",
+                    output_schema: "packages.refresh.output.v1",
+                    resources: vec!["packages"],
+                    risk: RiskClass::Reversible,
+                    capabilities: vec![Capability::PackagesSet],
+                },
+            ],
         }
     }
 }
@@ -338,6 +351,15 @@ mod tests {
         assert_eq!(packages.id, "packages");
         assert_eq!(packages.operations[0].id, "packages.status");
         assert_eq!(packages.operations[0].risk, RiskClass::ReadOnly);
+        let mutations: Vec<_> = packages
+            .operations
+            .iter()
+            .filter(|operation| operation.operation_type == "mutation")
+            .collect();
+        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations[0].id, "packages.refresh");
+        assert_eq!(mutations[0].risk, RiskClass::Reversible);
+        assert_eq!(mutations[0].capabilities, vec![Capability::PackagesSet]);
     }
 
     #[test]

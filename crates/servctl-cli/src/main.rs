@@ -7,8 +7,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
-    NetworkMutationBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
-    SystemdBackend, SystemdMutationBackend,
+    NetworkMutationBackend, PackageStatusBackend, PackagesMutationBackend, StorageBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
@@ -155,6 +155,8 @@ enum StorageCommands {
 enum PackagesCommands {
     /// Summarize the local dpkg status database.
     Status,
+    /// Refresh APT package lists from the configured sources (M3-04).
+    Refresh(mutation::PackagesRefreshArgs),
 }
 
 fn main() {
@@ -247,6 +249,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 print_package_status(&status);
             }
         }
+        Some(Commands::Packages(PackagesCommands::Refresh(args))) => {
+            mutation::execute_packages_refresh(args, cli.json, &context)?;
+        }
         Some(Commands::Operations(command)) => {
             mutation::execute_operations(command, cli.json, &context)?;
         }
@@ -287,6 +292,7 @@ fn built_in_backend_registry() -> Result<BackendRegistry, ServctlError> {
     registry.register(SystemdMutationBackend::descriptor())?;
     registry.register(HostnameBackend::descriptor())?;
     registry.register(PackageStatusBackend::descriptor())?;
+    registry.register(PackagesMutationBackend::descriptor())?;
     registry.register(AccountsBackend::descriptor())?;
     registry.register(AccountsMutationBackend::descriptor())?;
     registry.register(NetworkBackend::descriptor())?;

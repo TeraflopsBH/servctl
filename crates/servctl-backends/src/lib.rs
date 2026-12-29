@@ -7,6 +7,7 @@ mod network;
 mod network_mutation;
 mod network_recovery;
 mod packages;
+mod packages_mutation;
 mod storage;
 mod system;
 mod systemd;
@@ -23,6 +24,7 @@ pub use network_mutation::{
     NetworkAddressParams, NetworkDnsParams, NetworkMutationBackend, NetworkRouteParams,
 };
 pub use packages::PackageStatusBackend;
+pub use packages_mutation::{PACKAGES_REFRESH_OPERATION, PackagesMutationBackend};
 pub use storage::StorageBackend;
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;
