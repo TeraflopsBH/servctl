@@ -139,3 +139,15 @@ no_change, service start/stop, socket refusal, hostname round-trip, and
 journal/intent survival across a server restart (T8). `make check` passed
 **287 Rust tests**, **37 Python VM tests**, and **12 packaging tests**.
 Remote/TLS mutation remains gated on independent security review.
+
+M6 finish (2026-12-29): `docs/api/openapi.yaml` and `docs/api/deployment.md`
+document both transports, every endpoint/schema/error, the mutation
+confirmation contract, and secure deployment. The Debian package ships
+optional `servctl-api-http.service` and `servctl-api-unix.service` without
+install sections and with no maintainer scripts — packaged but never enabled
+by default — with packaging contract tests asserting that property. Deepened
+adversarial VM run `0af3a9cc-1f6d-494d-b528-6f9ef93a9522` passed first
+attempt: replay after external drift yields a fresh durable operation (T3),
+disconnect during an in-flight mutation completes with a durable `succeeded`
+record (T8), and no bearer token appears in server output (T7). Remote/TLS
+transports and remote mutation remain gated on independent security review.

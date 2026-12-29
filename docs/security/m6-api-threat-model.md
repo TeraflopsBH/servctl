@@ -65,3 +65,7 @@ survival across server restart (T8). Still gated: remote/TLS transports and
 any remote mutation require the independent security review and the remaining
 adversarial integration tests (stale-request replay against drifted state,
 disconnect during in-flight mutation, secret-leakage log review).
+
+M6 finish addendum (2026-12-29): OpenAPI and secure deployment documentation
+are complete (`docs/api/`), and optional API units are packaged without
+enablement. Additional adversarial VM evidence (`0af3a9cc-1f6d-494d-b528-6f9ef93a9522`): stale-request replay against externally drifted state produces a fresh durable operation rather than blind re-execution (T3), disconnect during an in-flight mutation completes under the journal contract (T8), and captured server output contains no bearer token (T7). Remote/TLS and remote mutation remain gated on independent security review.

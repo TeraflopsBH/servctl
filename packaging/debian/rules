@@ -15,3 +15,8 @@ override_dh_auto_install:
 	install -D -m 0644 debian/servctl.toml debian/servctl/etc/servctl/servctl.toml
 	install -D -m 0644 "debian/servctl-network-recovery@.service" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.service"
 	install -D -m 0644 "debian/servctl-network-recovery@.timer" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.timer"
+	# Optional API units are packaged without [Install] sections so they can
+	# only be started explicitly by an operator and are never enabled by
+	# default. No maintainer script enables or starts them.
+	install -D -m 0644 "debian/servctl-api-http.service" "debian/servctl/usr/lib/systemd/system/servctl-api-http.service"
+	install -D -m 0644 "debian/servctl-api-unix.service" "debian/servctl/usr/lib/systemd/system/servctl-api-unix.service"

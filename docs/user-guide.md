@@ -144,7 +144,11 @@ token itself — clients never send plans, digests, or tokens. Mutation
 responses include durable operation IDs and outcomes; re-running an
 identical request is a truthful `no_change`, and operation status survives
 server restarts. The Unix-socket transport remains read-only.
-Remote/TLS transports are not implemented and remain gated.
+Remote/TLS transports are not implemented and remain gated. See
+[the API deployment guide](../api/deployment.md) and
+[OpenAPI description](../api/openapi.yaml) for endpoints, schemas, token
+handling, and the optional systemd units (packaged but never enabled by
+default).
 
 ### Recovery-gated networkd plans
 

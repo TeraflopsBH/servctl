@@ -1,0 +1,178 @@
+openapi: 3.0.3
+info:
+  title: servctl local API
+  version: 0.1.0
+  description: |
+    Optional servctl management API (ADR-0014, M6). Two transports exist:
+
+    - Unix socket (`servctl api serve --socket PATH`): length-prefixed JSON
+      frames (4-byte little-endian length + payload), peer-credential
+      principals, read-only operation set and journal status. Mutations are
+      always refused on this transport.
+    - Authenticated loopback HTTP (`servctl api serve-http --listen ADDR
+      --token-file PATH`): the endpoints below. Loopback addresses only.
+      Bearer-token authentication; rate limit 60 requests/minute, 64 KiB
+      request body limit, sequential executor.
+
+    Every request is re-authorized executor-side. Clients never submit plans,
+    digests, or confirmation tokens. Mutation requests carry an explicit
+    `confirmation` word: `yes` for standard plans, `destructive-yes` for
+    destructive plans. All responses use the schema-1 envelope with
+    `operation_id`, `outcome`, and `plan_digest` context fields for durable
+    status and reconnect.
+  license:
+    name: MIT
+servers:
+  - url: http://127.0.0.1:8089
+    description: Authenticated loopback HTTP transport (example address)
+security:
+  - bearerAuth: []
+paths:
+  /v1/execute:
+    post:
+      summary: Execute one advertised operation
+      operationId: executeOperation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiRequest'
+      responses:
+        '200':
+          description: Schema-1 envelope; inspect `success` and `outcome`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          description: Missing or invalid bearer token
+        '413':
+          description: Request body exceeds the 64 KiB limit
+        '429':
+          description: Rate limit exceeded (60 requests/minute)
+        '503':
+          description: Executor unavailable or too many pending requests
+  /v1/operations:
+    get:
+      summary: List durable operation records (read-only)
+      operationId: listOperations
+      responses:
+        '200':
+          description: Schema-1 envelope with the operation record list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          description: Missing or invalid bearer token
+  /v1/operations/{operationId}:
+    get:
+      summary: Show one operation record and its immutable intent (read-only)
+      operationId: showOperation
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Schema-1 envelope with record and plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '401':
+          description: Missing or invalid bearer token
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token from a root-only file (mode 0600, at least 32 characters)
+  schemas:
+    ApiRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - schema_version
+        - operation
+      properties:
+        schema_version:
+          type: integer
+          enum: [1]
+        operation:
+          type: string
+          description: Advertised operation ID (reads, journal status, or the mutation set)
+        parameters:
+          type: object
+          additionalProperties: false
+          description: Strict per-operation string parameters; empty for reads
+        confirmation:
+          type: string
+          enum: [yes, destructive-yes]
+          description: Required for mutations; never accepted for reads
+    Envelope:
+      type: object
+      required:
+        - schema_version
+        - success
+      properties:
+        schema_version:
+          type: integer
+          enum: [1]
+        success:
+          type: boolean
+        data:
+          description: Present when success is true
+        error:
+          description: Present when success is false
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            retryable:
+              type: boolean
+            recovery_required:
+              type: boolean
+        operation_id:
+          type: string
+          format: uuid
+        correlation_id:
+          type: string
+          format: uuid
+        plan_digest:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - succeeded
+            - no_change
+            - failed
+            - rejected
+            - cancelled
+            - rolled_back
+            - partially_applied
+            - rollback_failed
+            - recovery_required
+            - interrupted
+            - unknown
+        recovery_of:
+          type: string
+          format: uuid
+    OperationRecord:
+      type: object
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        phase:
+          type: string
+        outcome:
+          type: string
+        quarantined:
+          type: boolean

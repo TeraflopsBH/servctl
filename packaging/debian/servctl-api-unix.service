@@ -1,0 +1,19 @@
+[Unit]
+Description=servctl local Unix-socket API (optional, not enabled by default)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/servctl api serve --socket /run/servctl/api.sock
+RuntimeDirectory=servctl
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# The operation journal must remain writable for mutations and status.
+ReadWritePaths=/var/lib/servctl
+ProtectHome=true
+
+# Intentionally no install section: the unit is packaged but can only be
+# started explicitly by an operator; it is never enabled by default.

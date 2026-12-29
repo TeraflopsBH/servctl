@@ -1,0 +1,18 @@
+[Unit]
+Description=servctl authenticated loopback HTTP API (optional, not enabled by default)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/servctl api serve-http --listen 127.0.0.1:8089 --token-file /etc/servctl/api.token
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# The operation journal must remain writable for mutations and status.
+ReadWritePaths=/var/lib/servctl
+ProtectHome=true
+
+# Intentionally no install section: the unit is packaged but can only be
+# started explicitly by an operator; it is never enabled by default.

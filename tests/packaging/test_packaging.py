@@ -36,6 +36,8 @@ class PackagingContractTests(unittest.TestCase):
         self.assertIn("debian/servctl/etc/servctl/servctl.toml", rules)
         self.assertIn("servctl-network-recovery@.service", rules)
         self.assertIn("servctl-network-recovery@.timer", rules)
+        self.assertIn("servctl-api-http.service", rules)
+        self.assertIn("servctl-api-unix.service", rules)
         self.assertIn("dh $@", rules)
         for forbidden in ("systemctl", "apt-get", "hostname", "postinst", "prerm", "postrm"):
             self.assertNotIn(forbidden, rules)
@@ -54,13 +56,30 @@ class PackagingContractTests(unittest.TestCase):
             "README.md\nLICENSE\n",
         )
 
+    def test_api_units_are_packaged_but_never_enabled_by_default(self):
+        debian = ROOT / "packaging/debian"
+        for name in ("servctl-api-http.service", "servctl-api-unix.service"):
+            unit = (debian / name).read_text(encoding="utf-8")
+            self.assertIn("[Service]", unit)
+            self.assertIn("/usr/bin/servctl api", unit)
+            # No [Install] section means systemctl enable cannot activate the
+            # unit; packaging supplies no maintainer script that could start
+            # or enable it either.
+            self.assertNotIn("[Install]", unit, name)
+        for name in ("preinst", "postinst", "prerm", "postrm"):
+            self.assertFalse((debian / name).exists(), name)
+
     def test_only_inactive_recovery_templates_are_supplied(self):
         debian = ROOT / "packaging/debian"
         for name in ("preinst", "postinst", "prerm", "postrm", "servctl.service", "servctl.init"):
             self.assertFalse((debian / name).exists(), name)
         self.assertEqual(
             {path.name for path in debian.glob("*.service")},
-            {"servctl-network-recovery@.service"},
+            {
+                "servctl-network-recovery@.service",
+                "servctl-api-http.service",
+                "servctl-api-unix.service",
+            },
         )
         self.assertEqual(
             {path.name for path in debian.glob("*.timer")},
