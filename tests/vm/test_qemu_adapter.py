@@ -94,6 +94,21 @@ class QemuAdapterTests(unittest.TestCase):
         with self.assertRaises(QemuAdapterError):
             self.adapter().verify_target(self.manifest)
 
+    def test_guest_files_are_restricted_to_tmp(self):
+        self.config["guest_files"] = [
+            {"source": str(self.script), "destination": "/etc/hostname"}
+        ]
+        with self.assertRaises(QemuAdapterError):
+            self.adapter().verify_target(self.manifest)
+
+    def test_tmp_guest_file_upload_is_accepted(self):
+        self.config["guest_files"] = [
+            {"source": str(self.script), "destination": "/tmp/servctl-test"}
+        ]
+        with patch("qemu_adapter._run", side_effect=self.fake_run):
+            identity = self.adapter().verify_target(self.manifest)
+        self.assertTrue(identity["target_verified"])
+
     def test_monitor_waits_for_command_prompt_before_closing(self):
         class FakeConnection:
             def __init__(self):

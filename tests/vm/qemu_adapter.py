@@ -17,10 +17,11 @@ import signal
 import socket
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 MAX_SCRIPT_BYTES = 1024 * 1024
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 MAX_EVIDENCE_BYTES = 1024 * 1024
 MAX_ERROR_CHARS = 900
 
@@ -142,6 +143,37 @@ class QemuAdapter:
             raise QemuAdapterError("SSH private key must not be group/other accessible")
         if script.stat().st_size > MAX_SCRIPT_BYTES:
             raise QemuAdapterError("test script exceeds the safe size limit")
+        uploads = []
+        raw_uploads = self.config.get("guest_files", [])
+        if not isinstance(raw_uploads, list):
+            raise QemuAdapterError("guest_files must be a list")
+        for index, item in enumerate(raw_uploads):
+            if not isinstance(item, dict):
+                raise QemuAdapterError(f"guest_files[{index}] must be an object")
+            source_value = item.get("source")
+            destination_value = item.get("destination")
+            if not isinstance(source_value, str) or not isinstance(destination_value, str):
+                raise QemuAdapterError(f"guest_files[{index}] requires source and destination")
+            source = Path(source_value)
+            if not source.is_absolute():
+                raise QemuAdapterError("guest file sources must be absolute")
+            _regular_file(source)
+            if source.stat().st_size > MAX_UPLOAD_BYTES:
+                raise QemuAdapterError("guest file exceeds the safe upload size limit")
+            destination = PurePosixPath(destination_value)
+            if (
+                not destination.is_absolute()
+                or str(destination) != destination_value
+                or ".." in destination.parts
+            ):
+                raise QemuAdapterError("guest file destinations must be canonical absolute paths")
+            try:
+                relative = destination.relative_to("/tmp")
+            except ValueError as error:
+                raise QemuAdapterError("guest files may only be uploaded below /tmp") from error
+            if str(relative) in {"", "."}:
+                raise QemuAdapterError("guest file destination must name a file below /tmp")
+            uploads.append((source, str(destination)))
         if _fingerprint(known_hosts) != expected_fingerprint:
             raise QemuAdapterError("configured SSH host key does not match known_hosts")
         qemu_img = self._executable("qemu-img")
@@ -159,6 +191,7 @@ class QemuAdapter:
             "private_key": private_key,
             "known_hosts": known_hosts,
             "script": script,
+            "uploads": uploads,
             "work_dir": work_dir,
             "port": port,
             "shutdown": shutdown,
@@ -166,6 +199,7 @@ class QemuAdapter:
             "qemu_img": qemu_img,
             "qemu": self._executable(self.config.get("qemu_binary", "qemu-system-x86_64")),
             "ssh": self._executable("ssh"),
+            "scp": self._executable("scp"),
             "ssh_keyscan": self._executable("ssh-keyscan"),
             "timeout": self._executable("timeout"),
         }
@@ -404,6 +438,35 @@ class QemuAdapter:
                 return 124
             return process.returncode
 
+    def _upload_files(self, paths: dict[str, Any], deadline: float) -> None:
+        for source, destination in paths["uploads"]:
+            remaining = max(1, int(deadline - time.monotonic()))
+            command = [
+                paths["scp"],
+                "-P",
+                str(paths["port"]),
+                "-i",
+                str(paths["private_key"]),
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                f"UserKnownHostsFile={paths['known_hosts']}",
+                str(source),
+                f"root@127.0.0.1:{destination}",
+            ]
+            try:
+                result = _run(command, timeout=remaining)
+            except subprocess.TimeoutExpired as error:
+                raise QemuAdapterError(f"timed out uploading {destination}") from error
+            if result.returncode != 0:
+                raise QemuAdapterError(f"unable to upload trusted file to {destination}")
+
     def _cleanup(self, monitor: str | None, shutdown: str) -> str | None:
         process = self._qemu
         if process is None:
@@ -493,6 +556,13 @@ printf 'SERVCTL_CLOUD_INIT=%s\\n' \"$(cloud-init status)\"
                 (json.dumps({"identity": values, "ssh_host_key": paths["expected_fingerprint"]}, sort_keys=True) + "\n").encode(),
             )
             locations.append("preflight.json")
+            self._upload_files(paths, deadline)
+            if paths["uploads"]:
+                _write_private(
+                    evidence_dir / "guest-files.json",
+                    (json.dumps({"destinations": [destination for _, destination in paths["uploads"]]}, sort_keys=True) + "\n").encode(),
+                )
+                locations.append("guest-files.json")
             remaining = max(1, int(deadline - time.monotonic()))
             guest_out = run_dir / "guest.stdout"
             guest_err = run_dir / "guest.stderr"

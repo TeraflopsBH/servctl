@@ -86,7 +86,10 @@ The configuration is a JSON object containing absolute paths to a golden QCOW2
 overlay, read-only NoCloud seed, SSH private key, known-hosts file, and trusted
 guest test script; a writable work directory; SSH port and expected OpenSSH
 SHA256 host-key fingerprint; and matching `vm_name`, `vm_uuid`, `snapshot_id`, and
-`source_revision` fields. It may optionally set `qemu_binary` and `shutdown`
+`source_revision` fields. An optional `guest_files` list maps trusted host files
+to canonical destinations below `/tmp` (for example, the tested CLI binary); each
+source is size-bounded and uploaded with the verified SSH control channel before
+the test script runs. It may optionally set `qemu_binary` and `shutdown`
 (`acpi` or `quit`). It contains no private-key material, passwords, tokens, or
 production endpoints. The test script is trusted caller input, never a command
 selected by the manifest, and must exit 0 only when all its assertions pass.
