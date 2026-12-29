@@ -18,8 +18,9 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
 use servctl_backends::{
-    AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
+    NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -115,6 +116,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "system services disable",
         summary: "apply with ADR-0013 inverse recovery (root required)",
     },
+    OperationItem {
+        id: "accounts user create",
+        summary: "apply with exact file recovery (root required)",
+    },
+    OperationItem {
+        id: "accounts group create",
+        summary: "apply with exact file recovery (root required)",
+    },
 ];
 
 /// Map a read-only operation list index to its shared read-engine operation.
@@ -197,6 +206,8 @@ pub enum View {
 pub enum MutationKind {
     HostnameSet,
     ServiceAction(&'static str),
+    CreateUser,
+    CreateGroup,
 }
 
 impl MutationKind {
@@ -204,6 +215,8 @@ impl MutationKind {
         match self {
             Self::HostnameSet => "system hostname set".to_string(),
             Self::ServiceAction(action) => format!("system services {action}"),
+            Self::CreateUser => "accounts user create".to_string(),
+            Self::CreateGroup => "accounts group create".to_string(),
         }
     }
 
@@ -211,6 +224,7 @@ impl MutationKind {
         match self {
             Self::HostnameSet => Capability::SystemHostnameSet,
             Self::ServiceAction(_) => Capability::SystemServicesSet,
+            Self::CreateUser | Self::CreateGroup => Capability::SystemAccountsSet,
         }
     }
 
@@ -223,6 +237,8 @@ impl MutationKind {
             15 => Some(Self::ServiceAction("restart")),
             16 => Some(Self::ServiceAction("enable")),
             17 => Some(Self::ServiceAction("disable")),
+            18 => Some(Self::CreateUser),
+            19 => Some(Self::CreateGroup),
             _ => None,
         }
     }
@@ -412,6 +428,18 @@ impl App {
             MutationKind::ServiceAction(action) => {
                 SystemdMutationBackend::new().plan_unit_action(action, &value)
             }
+            MutationKind::CreateUser => {
+                AccountsMutationBackend::new().plan_create_user(CreateUserParams {
+                    name: value,
+                    ..Default::default()
+                })
+            }
+            MutationKind::CreateGroup => {
+                AccountsMutationBackend::new().plan_create_group(CreateGroupParams {
+                    name: value,
+                    ..Default::default()
+                })
+            }
         };
         match result {
             Ok(plan) => {
@@ -517,6 +545,20 @@ impl App {
                     correlation_id,
                 )
             }
+            MutationKind::CreateUser | MutationKind::CreateGroup => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    AccountsMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
         }
     }
 
@@ -552,6 +594,14 @@ impl App {
                     Some(MutationKind::ServiceAction(action)) => (
                         "unit",
                         format!("system services {action} — Enter for plan · Esc cancel"),
+                    ),
+                    Some(MutationKind::CreateUser) => (
+                        "username",
+                        "accounts user create — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::CreateGroup) => (
+                        "group",
+                        "accounts group create — Enter for plan · Esc cancel".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
@@ -728,7 +778,7 @@ mod tests {
         ] {
             assert_eq!(read_operation_for_index(index), Some(expected));
         }
-        for index in [2, 3, 4, 13, 14, 15, 16, 17, OPERATIONS.len()] {
+        for index in [2, 3, 4, 13, 14, 15, 16, 17, 18, 19, OPERATIONS.len()] {
             assert_eq!(read_operation_for_index(index), None);
         }
     }
@@ -825,7 +875,12 @@ mod tests {
                 Some(MutationKind::ServiceAction(action))
             );
         }
-        for index in [0, 2, 4, 12, 18] {
+        assert_eq!(MutationKind::from_index(18), Some(MutationKind::CreateUser));
+        assert_eq!(
+            MutationKind::from_index(19),
+            Some(MutationKind::CreateGroup)
+        );
+        for index in [0, 2, 4, 12, 20] {
             assert_eq!(MutationKind::from_index(index), None);
         }
     }
@@ -844,6 +899,18 @@ mod tests {
         app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.view, View::List);
         assert!(app.input.is_empty());
+        assert!(app.input_kind.is_none());
+    }
+
+    #[test]
+    fn account_create_entry_opens_input_and_escape_cancels() {
+        let mut app = App::new("0.1.0");
+        app.selected = 18;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::Input);
+        assert_eq!(app.input_kind, Some(MutationKind::CreateUser));
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
         assert!(app.input_kind.is_none());
     }
 
