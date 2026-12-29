@@ -254,7 +254,7 @@ fn current_principal() -> Result<Principal, ServctlError> {
     Ok(Principal::new(
         effective_uid,
         invoking,
-        [Capability::SystemHostnameSet],
+        [Capability::SystemHostnameSet, Capability::SystemAccountsSet],
     ))
 }
 
@@ -848,5 +848,72 @@ mod tests {
         assert_eq!(encoded["success"], false);
         assert_eq!(encoded["recovery_of"], original.as_str());
         assert_eq!(encoded["outcome"], "recovery_required");
+    }
+    #[test]
+    fn parses_accounts_list_create_and_modify_commands() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "accounts",
+            "users",
+            "create",
+            "vmtest",
+            "--uid",
+            "1005",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Accounts(crate::AccountsCommands::Users(
+                crate::UserCommands::Create(args),
+            ))) => {
+                assert_eq!(args.name, "vmtest");
+                assert_eq!(args.uid, Some(1005));
+                assert!(args.dry_run);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let cli = crate::Cli::try_parse_from([
+            "servctl", "accounts", "users", "modify", "vmtest", "--gecos", "VM Test", "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Accounts(crate::AccountsCommands::Users(
+                crate::UserCommands::Modify(_)
+            )))
+        ));
+        let cli = crate::Cli::try_parse_from(["servctl", "accounts", "groups", "create", "staff"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Accounts(crate::AccountsCommands::Groups(
+                crate::GroupCommands::Create(_)
+            )))
+        ));
+        let cli =
+            crate::Cli::try_parse_from(["servctl", "accounts", "users", "list", "--json"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Accounts(crate::AccountsCommands::Users(
+                crate::UserCommands::List
+            )))
+        ));
+    }
+
+    #[test]
+    fn current_principal_grants_every_builtin_mutation_capability() {
+        let principal = current_principal().unwrap();
+        assert!(
+            principal
+                .capabilities
+                .contains(&Capability::SystemHostnameSet)
+        );
+        assert!(
+            principal
+                .capabilities
+                .contains(&Capability::SystemAccountsSet)
+        );
     }
 }
