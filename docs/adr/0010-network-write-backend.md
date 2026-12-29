@@ -1,6 +1,6 @@
 # ADR-0010: Network write backend selection
 
-- Status: **Proposed — pending owner review and disposable-VM evidence**
+- Status: **Proposed — revised after safety review; pending owner approval and disposable-VM evidence**
 - Date: 2026-12-29
 - Review: M4-N2; implements the M4 high-risk gate and ADR-0009 test-isolation policy
 - Owner approval: **pending** — no network mutation is authorized or implemented by this ADR
@@ -13,14 +13,14 @@ The schema-1 mutation engine's recovery model is file-centric: `RecoveryMaterial
 
 ## Decision (proposed)
 
-**Proposed first supported network write backend: systemd-networkd, through file-centric native configuration only.**
+**Proposed first supported network write backend: systemd-networkd, through persistent file-centric native configuration only, and only after every safety condition below is satisfied.**
 
 Rationale:
 
-1. **Recovery-model fit.** networkd configuration lives in native files (`/etc/systemd/network/*.network`, `*.netdev`). Servctl can snapshot exact previous bytes as recovery material, verify digests, and restore them — the same proven pattern as the hostname and accounts backends. Applying a change ends with `networkctl reload`, a bounded runtime step whose outcome is verifiable by read-back.
-2. **No D-Bus dependency.** networkd configuration is declarative files; servctl never needs the NetworkManager D-Bus API for writes.
-3. **Manager safety.** Writes are refused unless read-only detection reports the interface as `systemd_networkd`. `conflict` and `unknown` manager states are refused, and no manager is ever migrated or disabled.
-4. **Narrow scope.** The first increment covers narrow IP/address/route/DNS changes on networkd-managed interfaces only (M4-N3), with independent rollback (M4-N4) and the M4-N5 fault matrix before any support claim.
+1. **Recovery-model fit.** Persistent networkd configuration can live in administrator-owned files under `/etc/systemd/network` (`*.network`, `*.netdev`). Servctl can snapshot exact previous bytes as recovery material, verify digests, and restore them — the same proven pattern as the hostname and accounts backends. Runtime files under `/run`, distribution files under `/lib` or `/usr/lib`, and netplan-generated configuration are not eligible write targets.
+2. **No D-Bus dependency.** Persistent networkd configuration is declarative; servctl never needs the NetworkManager D-Bus API for writes.
+3. **Manager safety.** Writes require positive proof that networkd is active and that the exact target interface is bound to an eligible persistent networkd configuration. `conflict`, `unknown`, wildcard-only, generated, or otherwise ambiguous ownership is refused. No manager is migrated or disabled.
+4. **Narrow scope.** The first increment covers narrow IP/address/route/DNS changes on explicitly owned, networkd-managed interfaces only (M4-N3). The native apply and verification sequence must be scoped to the named target; a global networkd reload or restart is not a narrow per-interface operation.
 
 ### Considered alternatives
 
@@ -28,21 +28,28 @@ Rationale:
 - **NetworkManager writes — deferred.** The D-Bus API and keyfile semantics add substantial complexity, and NetworkManager is a desktop-oriented manager; a separate ADR would be required if it ever becomes a target.
 - **ifupdown writes — rejected for the first slice.** `ifup`/`ifdown` are disruptive runtime operations with weaker Debian 13 tooling support and no independent rollback story.
 
-### Conditions before any support claim
+### Required safety conditions before implementation or any support claim
 
-- Owner approval of this ADR.
-- Disposable-VM evidence per ADR-0009 for the declared backend/release: native read/write, failure, recovery, disconnect, and reboot matrices (M4-N5), using the independent VM control channel.
-- M4-N4 independent rollback: durable snapshot plus an armed watchdog that survives the original terminal, with confirmation/rollback race handling and reboot reconciliation.
-- Refusal paths tested: `conflict`/`unknown` manager, external drift, stale plan, lock contention, and unsupported manager.
+- **Owner approval.** This ADR must be explicitly approved by the owner. Implementation of M4-N3 narrow writes may start only after that approval; no network write operation is authorized by this proposal itself.
+- **Eligible ownership and targets.** Only persistent, administrator-owned configuration below `/etc/systemd/network` with an exact, unambiguous interface match is eligible. Refuse `/run`, `/lib`, `/usr/lib`, netplan-generated files, wildcard matches, symlink/unsafe paths, unsupported file types, and any conflicting or unknown manager state. Recheck ownership and native preconditions immediately before mutation.
+- **Active-manager and binding proof.** Verify that systemd-networkd is active and that the target interface is actually configured by the selected persistent file. File presence alone is not ownership proof. Detection must conservatively account for wildcard and generated configuration rather than treating an ignored match as proof of unmanaged state.
+- **Fixed native apply and verification.** Use closed, absolute-path, bounded, noninteractive native commands with the backend contract's environment, output, timeout, and process-lifecycle controls. Define and test the exact Debian 13 reload/reconfigure sequence; do not assume that `networkctl reload` applies only the target or that a global reload/restart is safe. Verify addresses, routes, DNS, and unrelated-interface state after every apply and recovery attempt. Sensitive network operations must never be generically killed on timeout or cancellation; uncertain outcomes require reconciliation.
+- **Independent recovery before apply.** File snapshots alone do not capture runtime addresses, routes, resolver state, or tmpfs loss. Before any disruptive write, M4-N4 must provide an armed rollback/watchdog mechanism independent of the initiating terminal, with durable state, confirmation/rollback race handling, connectivity verification through an independent administrator action, and reboot recovery or an explicit refusal. No apply may run without that mechanism armed.
+- **Eligible disposable VM target.** Provision an isolated virtual interface with persistent exact-match networkd configuration under `/etc/systemd/network` and an independent control channel. The current netplan-generated `/run` wildcard configuration is not an eligible target. Do not migrate the VM's existing manager or disable its control connectivity to create a test target.
+- **ADR-0009 matrices.** Record native read/write, failure, recovery, disconnect, and reboot matrices (M4-N5) in the declared disposable VM configuration, using the independent control channel. Test refusal paths for `conflict`/`unknown` manager, wildcard/generated configuration, external drift, stale plan, lock contention, unsupported manager, and recovery failure. Fixture tests alone are not support evidence.
+
+## Safety review — 2026-12-29
+
+Read-only disposable Debian 13.8 QEMU runs `01d4005d-f3b8-4a18-95e0-d4f24f79f47a` and `e4070d09-7de4-4c71-b848-d0c6779a46ca` at source revision `a7f671a13bad48c70acb54c08dfc0ddefb42f273` established that systemd-networkd is active and enabled, but `ens3` is configured from `/run/systemd/network/10-netplan-all.network` with `[Match] Name=en*`. That file is netplan-generated runtime configuration, not an eligible persistent `/etc` target. servctl reports the interface as `unknown` because the current read-only detector intentionally ignores wildcard matches. This is a safe refusal for the observed configuration, but it also demonstrates that the current detector is not a complete ownership proof for mixed or generated configurations. The ADR is therefore revised with the mandatory conditions above; it remains proposed.
 
 ## Consequences
 
-No network mutation code is written by this ADR. Read-only discovery and manager detection remain available and unchanged. Implementation of M4-N3 narrow writes may start only after owner approval; until then every network write operation remains absent or explicitly refused. If VM evidence shows the declared VM does not run systemd-networkd, this proposal must be revised rather than silently switching backends.
+No network mutation code is written by this ADR. Read-only discovery and manager detection remain available and unchanged. Implementation of M4-N3 narrow writes may start only after owner approval, and no apply may be executed until the independent M4-N4 recovery mechanism is implemented and armed. Until then every network write operation remains absent or explicitly refused. If VM evidence shows that the declared VM does not provide an eligible persistent networkd target, this proposal must be revised rather than silently switching backends or editing generated configuration.
 
 ## Verification
 
-Owner review of this ADR; then M4-N3 implementation with fixture tests and the M4-N4/M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`.
+Owner review of this revised ADR; then fixture/contract tests for ownership and refusal paths, M4-N4 independent recovery design and tests, and the M4-N5 disposable-VM matrices recorded as run manifests with observed results under `target/vm-evidence/`. The read-only manager-review runs above are evidence about the current VM only, not network write or recovery evidence.
 
 ## Owner approval
 
-**Pending.** This document is a proposal for owner review, not an accepted decision.
+**Pending.** This document is a revised proposal for owner review, not an accepted decision and not authorization for network mutation.
