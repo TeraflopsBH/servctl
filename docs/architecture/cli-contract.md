@@ -1,0 +1,80 @@
+# CLI JSON and exit-code contract
+
+This document is the user-facing contract for `servctl` command output. The
+contract is covered by tests in `crates/servctl-cli` and
+`crates/servctl-core`; change it only through a reviewed schema change.
+
+## JSON envelopes (schema version 1)
+
+Every `--json` command prints exactly one JSON object on stdout.
+
+Success:
+
+```json
+{
+  "schema_version": 1,
+  "success": true,
+  "data": { "...": "command-specific payload" }
+}
+```
+
+Error:
+
+```json
+{
+  "schema_version": 1,
+  "success": false,
+  "error": {
+    "code": "invalid_input",
+    "message": "human-readable detail",
+    "retryable": false,
+    "recovery_required": false
+  }
+}
+```
+
+Mutation and recovery commands additionally carry context fields when
+available: `operation_id`, `correlation_id`, `plan_digest`, `outcome`, and
+`recovery_of` (the original operation ID for linked recovery). An apply that
+ended in `rolled_back` is reported as an **error envelope** whose `error.code`
+is the original apply failure and whose top-level `outcome` is
+`rolled_back`; a successful linked recovery or reconciliation of the same
+operation reports `success: true` with `outcome: rolled_back`.
+
+Without `--json`, human-readable text goes to stdout and diagnostics/errors go
+to stderr. Sensitive values are redacted from all output.
+
+## Error codes and exit codes
+
+| Exit | Code | Meaning |
+| --- | --- | --- |
+| 0 | — | Success, including `no_change` and verified `rolled_back` from recover/reconcile |
+| 2 | `invalid_input` | Invalid arguments, unknown names, or refused plans |
+| 3 | `authorization_denied` | Missing capability, non-root mutation, or missing `--yes` on non-interactive stdin |
+| 4 | `unsupported_backend` | Native state is ambiguous or the operation is not supported |
+| 5 | `stale_plan`, `lock_busy` | Preconditions changed or another servctl mutation holds the lock |
+| 6 | `state_unavailable`, `internal_error` | State storage or internal failure before/around mutation |
+| 7 | `state_corrupt`, `partial_or_uncertain`, `recovery_failed` | Corrupt state, unknown native outcome, or failed recovery; operator attention required |
+| 8 | `cancelled` | Confirmation was declined |
+
+Operation outcomes map to exit codes as follows: `succeeded` and `no_change`
+return 0; `cancelled` returns 8; `failed` and `rejected` return the original
+error's exit code (defaulting to 6 and 3); `rolled_back`, `partially_applied`,
+`rollback_failed`, `recovery_required`, `interrupted`, and `unknown` return 7
+for apply commands, while recover/reconcile commands return 0 only for a
+verified `rolled_back`.
+
+## Recovery workflow
+
+1. `servctl operations list --json` — list durable records without changes.
+2. `servctl operations show ID` — inspect the record and immutable intent;
+   plain output prints next-step guidance for unresolved operations.
+3. `servctl operations reconcile ID --json` — read-only native inspection that
+   finalizes crashed intents without replaying writes.
+4. `servctl operations recover ID --dry-run` — preview the linked recovery
+   plan without writes or locks.
+5. `servctl operations recover ID --yes` — perform linked recovery.
+
+`servctl doctor --json` includes a read-only `operations` check that warns
+when unresolved records exist. The full operator procedure is in
+[operation-contract.md](operation-contract.md).

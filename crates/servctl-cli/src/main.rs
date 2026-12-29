@@ -11,9 +11,9 @@ use servctl_backends::{
 };
 use servctl_core::{
     AccountsDirectory, BackendRegistry, Capability, Config, DiagnosticLogger, DoctorCheck,
-    DoctorReport, DoctorStatus, Envelope, ErrorCode, LocalReadContext, LogLevel, ModuleRegistry,
-    PackageStatus, ReadBackends, ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError,
-    SystemInfo,
+    DoctorReport, DoctorStatus, Envelope, ErrorCode, FileOperationStore, FileStatePaths,
+    LocalReadContext, LogLevel, ModuleRegistry, OperationStore, PackageStatus, ReadBackends,
+    ReadContext, ReadEngine, ReadOperation, ReadOutput, ServctlError, SystemInfo,
 };
 use servctl_modules::{
     AccountsModule, HostnameModule, PackagesModule, ServicesModule, SystemModule,
@@ -415,8 +415,82 @@ fn doctor(engine: &ReadEngine, context: &dyn ReadContext) -> DoctorReport {
         }),
     }
 
+    match read_services(engine, context) {
+        Ok(units) => checks.push(DoctorCheck {
+            name: "services".to_string(),
+            status: DoctorStatus::Ok,
+            message: format!("{} systemd service units are readable", units.len()),
+        }),
+        Err(error) => checks.push(DoctorCheck {
+            name: "services".to_string(),
+            status: DoctorStatus::Error,
+            message: error.message,
+        }),
+    }
+
+    match read_accounts(engine, context) {
+        Ok(directory) => checks.push(DoctorCheck {
+            name: "accounts".to_string(),
+            status: DoctorStatus::Ok,
+            message: format!(
+                "{} users and {} groups are readable",
+                directory.users.len(),
+                directory.groups.len()
+            ),
+        }),
+        Err(error) => checks.push(DoctorCheck {
+            name: "accounts".to_string(),
+            status: DoctorStatus::Error,
+            message: error.message,
+        }),
+    }
+
+    checks.push(operations_health_check());
     checks.push(state_directory_check());
     DoctorReport { checks }
+}
+
+/// Read-only operation-history health: unresolved records need operator
+/// reconciliation or linked recovery; nothing is reconciled or written here.
+fn operations_health_check() -> DoctorCheck {
+    if !Path::new("/var/lib/servctl/operations").exists() {
+        return DoctorCheck {
+            name: "operations".to_string(),
+            status: DoctorStatus::Ok,
+            message: "operation history is not initialized; no writes performed".to_string(),
+        };
+    }
+    let mut store = FileOperationStore::new(FileStatePaths::default());
+    match store.list_operations() {
+        Ok(records) => {
+            let unresolved = records
+                .iter()
+                .filter(|record| record.phase.is_unresolved())
+                .count();
+            if unresolved == 0 {
+                DoctorCheck {
+                    name: "operations".to_string(),
+                    status: DoctorStatus::Ok,
+                    message: format!("{} operation records; none unresolved", records.len()),
+                }
+            } else {
+                DoctorCheck {
+                    name: "operations".to_string(),
+                    status: DoctorStatus::Warning,
+                    message: format!(
+                        "{} of {} operation records are unresolved; run `servctl operations list` and reconcile or recover them",
+                        unresolved,
+                        records.len()
+                    ),
+                }
+            }
+        }
+        Err(error) => DoctorCheck {
+            name: "operations".to_string(),
+            status: DoctorStatus::Warning,
+            message: format!("operation history is not readable: {error}"),
+        },
+    }
 }
 
 fn state_directory_check() -> DoctorCheck {

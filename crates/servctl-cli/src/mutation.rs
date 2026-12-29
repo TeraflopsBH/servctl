@@ -562,6 +562,15 @@ fn print_details(details: &servctl_core::OperationDetails) {
     if let Some(plan) = &details.plan {
         print_plan(plan);
     }
+    if record.phase.is_unresolved() {
+        let id = record.operation_id.as_str();
+        println!(
+            "Guidance: this operation is unresolved; inspect native state read-only, then run `servctl operations reconcile {id}` (it never replays native writes)."
+        );
+        println!(
+            "If reconciliation still requires recovery, preview `servctl operations recover {id} --dry-run` and then `servctl operations recover {id} --yes`."
+        );
+    }
 }
 
 fn write_json<T: Serialize>(value: &T) -> Result<(), ServctlError> {
@@ -915,5 +924,115 @@ mod tests {
                 .capabilities
                 .contains(&Capability::SystemAccountsSet)
         );
+    }
+
+    fn report_with_outcome(outcome: OperationOutcome) -> OperationReport {
+        OperationReport {
+            operation_id: OperationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap(),
+            outcome,
+            original_error: None,
+            recovery_error: None,
+        }
+    }
+
+    #[test]
+    fn outcome_exit_codes_match_the_documented_contract() {
+        assert_eq!(
+            report_exit_code(&report_with_outcome(OperationOutcome::Succeeded)),
+            0
+        );
+        assert_eq!(
+            report_exit_code(&report_with_outcome(OperationOutcome::NoChange)),
+            0
+        );
+        assert_eq!(
+            report_exit_code(&report_with_outcome(OperationOutcome::Cancelled)),
+            8
+        );
+        for outcome in [
+            OperationOutcome::RolledBack,
+            OperationOutcome::PartiallyApplied,
+            OperationOutcome::RollbackFailed,
+            OperationOutcome::RecoveryRequired,
+            OperationOutcome::Interrupted,
+            OperationOutcome::Unknown,
+        ] {
+            assert_eq!(
+                report_exit_code(&report_with_outcome(outcome)),
+                7,
+                "{outcome:?}"
+            );
+        }
+        // Failed and Rejected use the original error code, defaulting to 6/3.
+        let mut failed = report_with_outcome(OperationOutcome::Failed);
+        assert_eq!(report_exit_code(&failed), 6);
+        failed.original_error = Some(servctl_core::ErrorRecord {
+            code: ErrorCode::InvalidInput,
+            message: "bad input".to_string(),
+            retryable: false,
+            recovery_required: false,
+        });
+        assert_eq!(report_exit_code(&failed), 2);
+        // Linked recovery and reconciliation report success for a verified rollback.
+        assert_eq!(
+            recovery_exit_code(&report_with_outcome(OperationOutcome::RolledBack)),
+            0
+        );
+        assert_eq!(
+            reconcile_exit_code(&report_with_outcome(OperationOutcome::RolledBack)),
+            0
+        );
+        assert_eq!(
+            recovery_exit_code(&report_with_outcome(OperationOutcome::RecoveryRequired)),
+            7
+        );
+    }
+
+    #[test]
+    fn error_codes_have_documented_exit_codes() {
+        let cases = [
+            (ErrorCode::InvalidInput, 2),
+            (ErrorCode::AuthorizationDenied, 3),
+            (ErrorCode::UnsupportedBackend, 4),
+            (ErrorCode::StalePlan, 5),
+            (ErrorCode::LockBusy, 5),
+            (ErrorCode::StateUnavailable, 6),
+            (ErrorCode::InternalError, 6),
+            (ErrorCode::StateCorrupt, 7),
+            (ErrorCode::PartialOrUncertain, 7),
+            (ErrorCode::RecoveryFailed, 7),
+            (ErrorCode::Cancelled, 8),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(code.exit_code(), expected, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn envelopes_follow_the_schema1_success_error_split() {
+        let context = EnvelopeContext {
+            operation_id: Some(OperationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap()),
+            correlation_id: Some(
+                CorrelationId::parse("223e4567-e89b-12d3-a456-426614174001").unwrap(),
+            ),
+            plan_digest: Some("a".repeat(64)),
+            outcome: Some(OperationOutcome::Succeeded),
+            recovery_of: None,
+        };
+        let ok = serde_json::to_value(Envelope::ok_with_context(1, context.clone())).unwrap();
+        assert_eq!(ok["schema_version"], 1);
+        assert_eq!(ok["success"], true);
+        assert_eq!(ok["data"], 1);
+        assert_eq!(ok["operation_id"], "223e4567-e89b-12d3-a456-426614174000");
+        assert_eq!(ok["outcome"], "succeeded");
+        let err = serde_json::to_value(Envelope::<()>::err_with_context(
+            ServctlError::invalid_input("bad input"),
+            context,
+        ))
+        .unwrap();
+        assert_eq!(err["schema_version"], 1);
+        assert_eq!(err["success"], false);
+        assert_eq!(err["error"]["code"], "invalid_input");
+        assert!(err.get("data").is_none());
     }
 }
