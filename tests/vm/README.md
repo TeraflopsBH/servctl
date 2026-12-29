@@ -90,8 +90,16 @@ SHA256 host-key fingerprint; and matching `vm_name`, `vm_uuid`, `snapshot_id`, a
 to canonical destinations below `/tmp` (for example, the tested CLI binary); each
 source is size-bounded and uploaded with the verified SSH control channel before
 the test script runs. It may optionally set `qemu_binary` and `shutdown`
-(`acpi` or `quit`). It contains no private-key material, passwords, tokens, or
-production endpoints. The test script is trusted caller input, never a command
+(`acpi` or `quit`). An optional `reboot` object supports a host-controlled
+interruption case with a canonical `/tmp` `marker`, an absolute trusted
+`post_script`, and a bounded `stable_seconds` stability window. After the first
+script exits 0, the adapter waits for that marker, reads the old boot ID and
+uptime over a separate SSH connection, requests `reboot`, and waits for a stable
+new boot ID. It re-uploads `guest_files` because `/tmp` is cleared, then runs the
+post-reboot script and records `reboot.json` plus post-reboot output. A dropped
+SSH connection during `reboot` is not itself success: a new stable boot must be
+observed. The configuration contains no private-key material, passwords, tokens,
+or production endpoints. The test script is trusted caller input, never a command
 selected by the manifest, and must exit 0 only when all its assertions pass.
 
 The adapter refuses relative/unsafe paths, insecure key permissions, missing

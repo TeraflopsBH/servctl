@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
 import time
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -133,6 +135,46 @@ class QemuAdapter:
         shutdown = self.config.get("shutdown", "acpi")
         if shutdown not in {"acpi", "quit"}:
             raise QemuAdapterError("shutdown must be acpi or quit")
+        reboot = self.config.get("reboot")
+        if reboot is not None:
+            if not isinstance(reboot, dict) or not set(reboot).issubset(
+                {"marker", "post_script", "stable_seconds"}
+            ):
+                raise QemuAdapterError(
+                    "reboot must contain only marker, post_script, and stable_seconds"
+                )
+            marker = reboot.get("marker")
+            if not isinstance(marker, str) or "\\" in marker or "\x00" in marker:
+                raise QemuAdapterError("reboot marker must be a canonical /tmp path")
+            marker_path = PurePosixPath(marker)
+            try:
+                marker_relative = marker_path.relative_to("/tmp")
+            except ValueError as error:
+                raise QemuAdapterError("reboot marker must be below /tmp") from error
+            if (
+                not marker_path.is_absolute()
+                or str(marker_path) != marker
+                or ".." in marker_path.parts
+                or str(marker_relative) in {"", "."}
+            ):
+                raise QemuAdapterError("reboot marker must be a canonical /tmp path")
+            post_script_value = reboot.get("post_script")
+            if not isinstance(post_script_value, str) or not post_script_value:
+                raise QemuAdapterError("reboot post_script must be an absolute path")
+            post_script = Path(post_script_value)
+            if not post_script.is_absolute():
+                raise QemuAdapterError("reboot post_script must be an absolute path")
+            _regular_file(post_script)
+            if post_script.stat().st_size > MAX_SCRIPT_BYTES:
+                raise QemuAdapterError("reboot post-script exceeds the safe size limit")
+            stable_seconds = reboot.get("stable_seconds", 2)
+            if type(stable_seconds) is not int or not 1 <= stable_seconds <= 30:
+                raise QemuAdapterError("reboot stable_seconds must be an integer from 1 to 30")
+            reboot = {
+                "marker": marker,
+                "post_script": post_script,
+                "stable_seconds": stable_seconds,
+            }
         golden = self._path("golden_image")
         seed = self._path("seed_iso")
         private_key = self._path("ssh_private_key")
@@ -195,6 +237,7 @@ class QemuAdapter:
             "work_dir": work_dir,
             "port": port,
             "shutdown": shutdown,
+            "reboot": reboot,
             "expected_fingerprint": expected_fingerprint,
             "qemu_img": qemu_img,
             "qemu": self._executable(self.config.get("qemu_binary", "qemu-system-x86_64")),
@@ -438,6 +481,132 @@ class QemuAdapter:
                 return 124
             return process.returncode
 
+    def _ssh_command(
+        self, paths: dict[str, Any], command: str, timeout: int
+    ) -> subprocess.CompletedProcess[bytes]:
+        """Run a fixed host-controlled command over the independent SSH channel."""
+        args = [
+            paths["ssh"],
+            "-p",
+            str(paths["port"]),
+            "-i",
+            str(paths["private_key"]),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            f"UserKnownHostsFile={paths['known_hosts']}",
+            "root@127.0.0.1",
+            f"timeout --signal=TERM --kill-after=5s {max(1, int(timeout))} {command}",
+        ]
+        return _run(args, timeout=max(1, int(timeout)))
+
+    def _read_boot_state(
+        self, paths: dict[str, Any], timeout: int
+    ) -> dict[str, Any] | None:
+        try:
+            result = self._ssh_command(
+                paths,
+                "cat /proc/sys/kernel/random/boot_id; awk '{print $1}' /proc/uptime",
+                timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if result.returncode != 0:
+            return None
+        lines = result.stdout.decode(errors="replace").splitlines()
+        if len(lines) != 2:
+            raise QemuAdapterError("guest returned an invalid boot-state response")
+        try:
+            boot_id = str(uuid.UUID(lines[0]))
+            uptime = float(lines[1])
+        except ValueError as error:
+            raise QemuAdapterError("guest returned an invalid boot ID or uptime") from error
+        if boot_id != lines[0].lower() or uptime < 0:
+            raise QemuAdapterError("guest returned a non-canonical boot state")
+        return {"boot_id": boot_id, "uptime_seconds": uptime}
+
+    def _wait_for_marker(
+        self, paths: dict[str, Any], marker: str, deadline: float
+    ) -> None:
+        command = f"test -f {shlex.quote(marker)}"
+        while time.monotonic() < deadline:
+            if self._qemu is not None and self._qemu.poll() is not None:
+                raise QemuAdapterError("QEMU exited before the reboot marker appeared")
+            remaining = max(1, int(deadline - time.monotonic()))
+            try:
+                result = self._ssh_command(paths, command, min(5, remaining))
+            except subprocess.TimeoutExpired:
+                result = None
+            if result is not None and result.returncode == 0:
+                return
+            time.sleep(1)
+        raise QemuAdapterError("timed out waiting for the guest reboot marker")
+
+    def _wait_for_new_boot(
+        self,
+        paths: dict[str, Any],
+        before: dict[str, Any],
+        deadline: float,
+        stable_seconds: int,
+    ) -> dict[str, Any]:
+        candidate = None
+        candidate_since = 0.0
+        while time.monotonic() < deadline:
+            if self._qemu is not None and self._qemu.poll() is not None:
+                raise QemuAdapterError("QEMU exited during the requested reboot")
+            remaining = max(1, int(deadline - time.monotonic()))
+            current = self._read_boot_state(paths, min(5, remaining))
+            if current is not None and current["boot_id"] != before["boot_id"]:
+                if (
+                    candidate is None
+                    or candidate["boot_id"] != current["boot_id"]
+                    or current["uptime_seconds"] < candidate["uptime_seconds"]
+                ):
+                    candidate = current
+                    candidate_since = time.monotonic()
+                elif time.monotonic() - candidate_since >= stable_seconds:
+                    return current
+            else:
+                candidate = None
+            time.sleep(1)
+        raise QemuAdapterError("timed out waiting for a stable new guest boot ID")
+
+    def _reboot(
+        self, paths: dict[str, Any], deadline: float
+    ) -> dict[str, Any]:
+        reboot = paths["reboot"]
+        self._wait_for_marker(paths, reboot["marker"], deadline)
+        remaining = max(1, int(deadline - time.monotonic()))
+        before = self._read_boot_state(paths, min(5, remaining))
+        if before is None:
+            raise QemuAdapterError("unable to read the pre-reboot guest boot state")
+        try:
+            reboot_result = self._ssh_command(
+                paths, "reboot", min(10, max(1, int(deadline - time.monotonic())))
+            )
+            reboot_returncode: int | None = reboot_result.returncode
+        except subprocess.TimeoutExpired:
+            reboot_returncode = None
+        after = self._wait_for_new_boot(
+            paths, before, deadline, reboot["stable_seconds"]
+        )
+        self._upload_files(paths, deadline)
+        return {
+            "marker_observed": True,
+            "before": before,
+            "after": after,
+            "reboot_command_returncode": reboot_returncode,
+            "guest_files_reuploaded": [
+                destination for _, destination in paths["uploads"]
+            ],
+        }
+
     def _upload_files(self, paths: dict[str, Any], deadline: float) -> None:
         for source, destination in paths["uploads"]:
             remaining = max(1, int(deadline - time.monotonic()))
@@ -575,7 +744,40 @@ printf 'SERVCTL_CLOUD_INIT=%s\\n' \"$(cloud-init status)\"
             locations.extend(["guest.stdout", "guest.stderr", "guest.exit-code"])
             if guest_rc != 0:
                 raise QemuAdapterError(f"guest test script failed with status {guest_rc}")
-            observed = "guest identity verified; trusted test script completed with exit 0"
+            if paths["reboot"] is not None:
+                reboot_record = self._reboot(paths, deadline)
+                _write_private(
+                    evidence_dir / "reboot.json",
+                    (json.dumps(reboot_record, sort_keys=True) + "\n").encode(),
+                )
+                locations.append("reboot.json")
+                remaining = max(1, int(deadline - time.monotonic()))
+                post_out = run_dir / "post-guest.stdout"
+                post_err = run_dir / "post-guest.stderr"
+                post_rc = self._ssh_script(
+                    manifest,
+                    paths,
+                    paths["reboot"]["post_script"].read_bytes(),
+                    remaining,
+                    post_out,
+                    post_err,
+                )
+                _copy_bounded(post_out, evidence_dir / "post-guest.stdout")
+                _copy_bounded(post_err, evidence_dir / "post-guest.stderr")
+                _write_private(evidence_dir / "post-guest.exit-code", f"{post_rc}\n".encode())
+                locations.extend(
+                    ["post-guest.stdout", "post-guest.stderr", "post-guest.exit-code"]
+                )
+                if post_rc != 0:
+                    raise QemuAdapterError(
+                        f"post-reboot guest script failed with status {post_rc}"
+                    )
+                observed = (
+                    "guest identity verified; host-controlled reboot, stable new boot, "
+                    "and post-reboot script completed with exit 0"
+                )
+            else:
+                observed = "guest identity verified; trusted test script completed with exit 0"
             exit_code = 0
         except Exception as exc:  # The runner records a failed/uncertain result.
             error = _bounded(f"{type(exc).__name__}: {exc}")
