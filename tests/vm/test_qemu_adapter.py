@@ -2,7 +2,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from qemu_adapter import QemuAdapter, QemuAdapterError
 from test_vm_manifest import valid_manifest
@@ -93,6 +93,18 @@ class QemuAdapterTests(unittest.TestCase):
         self.private_key.chmod(0o644)
         with self.assertRaises(QemuAdapterError):
             self.adapter().verify_target(self.manifest)
+
+    def test_cleanup_allows_bounded_guest_shutdown_grace_period(self):
+        adapter = self.adapter()
+        process = Mock()
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        process.returncode = 0
+        adapter._qemu = process
+        adapter._monitor = Mock()
+        with patch("qemu_adapter.os.unlink"):
+            self.assertIsNone(adapter._cleanup("/tmp/test-monitor", "acpi"))
+        process.wait.assert_called_once_with(timeout=90)
 
     def test_relative_configuration_paths_are_refused(self):
         self.config["golden_image"] = "relative.qcow2"

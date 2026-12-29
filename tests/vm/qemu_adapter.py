@@ -409,7 +409,7 @@ class QemuAdapter:
                 except (OSError, socket.timeout) as exc:
                     error = f"unable to request QEMU shutdown: {exc}"
             try:
-                process.wait(timeout=30)
+                process.wait(timeout=90)
             except subprocess.TimeoutExpired:
                 self._kill_qemu_group()
                 error = "QEMU did not power off cleanly; forced termination was required"
