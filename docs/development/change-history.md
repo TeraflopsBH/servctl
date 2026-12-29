@@ -2,6 +2,19 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI mutation apply matrix in the disposable VM at `763f415`
+
+Extended the pty-driven TUI validation to a three-scenario matrix in the
+disposable Debian 13.8 QEMU VM: `system services start`, `accounts user
+create` (new user `m3tuiuser`), and `system hostname set` (with restoration of
+the original hostname through the CLI). Run `ce29669d-f558-4518-b0ba-380b968edb56`
+passed: each scenario was driven through the rendered plan confirmation and
+Enter-to-apply, the operation journal records every mutation succeeded, and
+native state matches (unit active, user present, hostname changed then
+restored). The driver verifies outcomes through the durable operation journal
+and native state rather than scraping ratatui's cursor-addressed screen
+output. No TUI apply was executed on the development host.
+
 ## 2026-12-29 — TUI apply validated in the disposable VM at `f995ec5`
 
 Drove `servctl-tui` through a guest-side pty in the disposable Debian 13.8
