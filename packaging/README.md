@@ -44,6 +44,46 @@ The package payload is limited to:
 There are no service units, init scripts, daemon setup, APT repository changes,
 or native hostname/network/storage operations. No maintainer script is supplied.
 
+## Thin installer (M1-10)
+
+`install.sh` is a POSIX-shell thin installer for Debian-family systems. It never
+changes hostname, network, storage, or service state and starts no services.
+
+```sh
+sh install.sh                          # print existing-system APT instructions (no changes)
+sudo sh install.sh --install-local /path/to/servctl_0.1.0_amd64.deb
+sudo sh install.sh --install-repo REPOSITORY_URL KEY_URL
+```
+
+Behavior:
+
+- Unsupported platforms (anything without `debian` or `ubuntu` in
+  `/etc/os-release` `ID`/`ID_LIKE`) are rejected with exit 2 before any write.
+- Install modes require root (exit 3 otherwise).
+- Repository mode installs the signing key to
+  `/usr/share/keyrings/servctl-archive-keyring.gpg` and the source entry to
+  `/etc/apt/sources.list.d/servctl.list` only when their content changes, runs
+  `apt-get update`, and installs `servctl`.
+- Repeating any mode is idempotent: an already-installed matching version is
+  reported and skipped, and unchanged key/source files are not rewritten.
+- A wrong repository signing key fails closed during `apt-get update` and does
+  not install the package.
+
+Container-only tests cover instruction output, unsupported-platform refusal,
+local and repository installation idempotency, and wrong-key rejection:
+
+```sh
+make installer-test
+```
+
+The target reuses `packaging/Dockerfile.lifecycle` (now with `curl`), runs with
+`--network none`, and writes results to `target/installer-evidence/`. A Debian
+13 container run passed all seven steps
+(`results-c7e66a9b-5c54-40f6-9dc7-177d0ae977a6.json`). These are
+**container-only development results**, not ADR-0009 VM evidence or release
+acceptance. Production signing, repository addresses, and key provenance remain
+owner-controlled decisions under ADR-0007.
+
 ## Container lifecycle tests
 
 After building the package in a Debian environment, run the optional Docker-based

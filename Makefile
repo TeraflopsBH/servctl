@@ -1,8 +1,10 @@
 CARGO ?= $(HOME)/.cargo/bin/cargo
 LIFECYCLE_IMAGE ?= servctl-lifecycle-test:local
 LIFECYCLE_EVIDENCE ?= $(CURDIR)/target/lifecycle-evidence
+INSTALLER_IMAGE ?= servctl-installer-test:local
+INSTALLER_EVIDENCE ?= $(CURDIR)/target/installer-evidence
 
-.PHONY: check package package-test lifecycle-test vm-test vm-validate
+.PHONY: check package package-test lifecycle-test installer-test vm-test vm-validate
 
 check:
 	$(CARGO) fmt --all -- --check
@@ -30,6 +32,19 @@ lifecycle-test:
 		"$(LIFECYCLE_IMAGE)" python3 /lifecycle_test.py --artifacts /artifacts --output /out
 	docker run --rm --network none -v "$(LIFECYCLE_EVIDENCE):/evidence" \
 		"$(LIFECYCLE_IMAGE)" chown -R "$$(id -u):$$(id -g)" /evidence
+
+installer-test:
+	@test -f target/packaging/artifacts/servctl_0.1.0_amd64.deb || { echo "build the Debian package first; see packaging/README.md" >&2; exit 2; }
+	docker build --tag "$(INSTALLER_IMAGE)" --file packaging/Dockerfile.lifecycle packaging
+	mkdir -p "$(INSTALLER_EVIDENCE)"
+	docker run --rm --network none \
+		-v "$(CURDIR)/packaging/installer_test.py:/installer_test.py:ro" \
+		-v "$(CURDIR)/packaging/install.sh:/install.sh:ro" \
+		-v "$(CURDIR)/target/packaging/artifacts:/artifacts:ro" \
+		-v "$(INSTALLER_EVIDENCE):/out" \
+		"$(INSTALLER_IMAGE)" python3 /installer_test.py --artifacts /artifacts --installer /install.sh --output /out
+	docker run --rm --network none -v "$(INSTALLER_EVIDENCE):/evidence" \
+		"$(INSTALLER_IMAGE)" chown -R "$$(id -u):$$(id -g)" /evidence
 
 vm-test:
 	python3 -m unittest discover -s tests/vm -p 'test_*.py'

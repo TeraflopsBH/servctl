@@ -112,3 +112,22 @@ Source changes are recorded in Git commits `94f365b`, `8fb7069`, `13017d6`, `040
 - Updated the operation, state, backend, and test-isolation contracts and ADR verification sections to distinguish implemented core evidence from pending native/VM gates.
 
 The latest `make check` passed **90 Rust tests** and **6 Python VM-manifest safety tests**, formatting, Clippy with warnings denied, and the locked release build. No native hostname adapter, mutation CLI command, privileged mutation, Debian VM, package lifecycle, or destructive test was implemented or run by this documentation update.
+
+## 2026-12-29 — M1-10 thin installer (container-only development evidence)
+
+Added `packaging/install.sh`, a POSIX-shell thin installer for Debian-family
+systems, and `packaging/installer_test.py` with a `make installer-test` Docker
+target. The installer prints existing-system APT instructions without changes,
+rejects unsupported platforms with exit 2 before any write, requires root for
+install modes, installs local development packages and signed repositories
+idempotently (unchanged key/source files are not rewritten and matching
+installed versions are skipped), and fails closed on a wrong repository signing
+key. It never changes hostname, network, storage, or service state.
+
+A disposable Debian 13 container passed all seven steps: instruction output,
+unsupported-platform refusal, local install, local idempotent repeat, repository
+install, repository idempotent repeat with unchanged key/source files, and
+wrong-key rejection. Results: `target/installer-evidence/results-c7e66a9b-5c54-40f6-9dc7-177d0ae977a6.json`.
+These are container-only development results, not ADR-0009 VM evidence or
+release acceptance. Production signing, repository addresses, and key provenance
+remain deferred owner decisions under ADR-0007.
