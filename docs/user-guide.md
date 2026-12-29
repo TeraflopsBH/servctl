@@ -104,6 +104,21 @@ Every plan binds the device path, filesystem UUID, size, and mount table
 entry and revalidates them immediately before mounting; drift is refused with
 `stale_plan`. Recovery restores the previous mount state by inverse unmount.
 
+### Local API socket (M6, optional)
+
+An optional local Unix-socket API is available with ADR-0014 limits:
+
+```sh
+servctl api serve --socket /run/servctl/api.sock
+```
+
+The socket is a local file only (no network listener). Clients exchange
+length-prefixed JSON requests; principal identity comes from Unix peer
+credentials and every request is re-authorized by the engine. This increment
+exposes read-only operations and operation-journal status only — every
+mutation is refused. Authenticated loopback HTTP and remote transports are
+not yet implemented.
+
 ### Recovery-gated networkd plans
 
 Networkd address, route, and DNS operations support dry-run plans for persistent,

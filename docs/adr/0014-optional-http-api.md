@@ -90,3 +90,21 @@ mutation additionally requires independent security review and the adversarial
 integration test matrix from the threat model, and no root network listener
 or unrestricted privileged proxy is permitted. Local installation remains
 independent of the API.
+
+## Implementation evidence (2026-12-29)
+
+M6 increment 1 (local Unix-socket transport) is implemented at `a2c6c1c` in
+the new `servctl-api` crate: `SO_PEERCRED` peer credentials establish the
+principal, every request is re-authorized executor-side with read
+capabilities only, strict versioned schemas reject unknown fields (forged
+plans/digests never decode), frames are bounded (64 KiB request / 1 MiB
+response) with sequential handling and socket timeouts, and the socket is a
+local file with restrictive 0660 permissions — no network listener exists.
+Every mutation operation is refused for every peer in this increment; the
+advertised set is the read-only operations plus journal `list`/`show`.
+Disposable VM run `453157f9-b2a8-4ac7-8978-66e4de269f0a` passed the socket
+matrix including cross-user connect refusal and read-only unprivileged
+peers. `make check` passed **280 Rust tests**, **37 Python VM tests**, and
+**12 packaging tests**. Authenticated loopback HTTP (Axum) and any
+remote/TLS transport remain gated on the adversarial integration matrix and
+independent security review.
