@@ -126,3 +126,16 @@ destructive plan. Storage apply is additionally default-closed: normal builds
 refuse every storage mutation, and the test-only apply gate requires the
 `storage-apply-test` feature, the disposable VM identity, and virtio/loop
 virtual media.
+
+### API mutation confirmation contract (M6)
+
+The authenticated loopback HTTP transport (`servctl api serve-http`) executes
+the advertised mutation set. Mutation requests carry an optional
+`confirmation` field: `"yes"` for standard plans and `"destructive-yes"` for
+destructive plans. Missing or mismatched confirmation words are refused with
+`authorization_denied` before any native action. The executor always builds
+the plan and issues the confirmation token itself; clients never supply
+plans, digests, or tokens. Mutation responses use the schema-1 envelope with
+`operation_id`, `outcome`, and `plan_digest` context fields so clients can
+reconnect and inspect durable status. The Unix-socket transport
+(`servctl api serve`) never exposes mutations.

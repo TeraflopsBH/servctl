@@ -121,3 +121,21 @@ forged-plan refusal, 413, 429 burst, liveness). `make check` passed **287
 Rust tests**, **37 Python VM tests**, and **12 packaging tests**.
 Authenticated mutation exposure and any remote/TLS transport remain gated on
 the full adversarial matrix and independent security review.
+
+M6 increment 3 (authenticated API mutations) is implemented at `36fd822`:
+the loopback HTTP transport executes an advertised mutation set with strict
+per-operation parameters (`system.hostname.set`, `system.services
+start|stop|restart|enable|disable`, `packages refresh|install|upgrade`,
+`storage.mount.set`). Clients supply only the operation, parameters, and an
+explicit confirmation word (`yes` for standard plans, `destructive-yes` for
+destructive plans); plans and confirmation tokens are always constructed and
+bound executor-side for the token-authenticated operator principal (T1/T2).
+The Unix-socket transport keeps every mutation refused (T10). Mutation
+responses carry durable operation IDs, outcomes, and plan digests; identical
+replays reconcile as `no_change` under new operation IDs (T3). Disposable VM
+run `67044aad-c721-4c95-a277-538a69cb253f` passed on the first attempt:
+confirmation refusals with no records, destructive install succeeded, replay
+no_change, service start/stop, socket refusal, hostname round-trip, and
+journal/intent survival across a server restart (T8). `make check` passed
+**287 Rust tests**, **37 Python VM tests**, and **12 packaging tests**.
+Remote/TLS mutation remains gated on independent security review.

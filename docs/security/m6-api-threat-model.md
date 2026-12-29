@@ -50,3 +50,18 @@ Authorization bypass, forged plans, stale requests, cross-user access,
 malformed inputs, rate limits, secret leakage, disconnects, and restart
 recovery must each have adversarial integration tests before M6 exits its
 gate. Remote mutation additionally requires independent security review.
+
+## Implementation status (2026-12-29)
+
+ADR-0014 increments 1–3 are implemented with VM evidence: the Unix-socket
+transport (peer credentials, read-only) and the authenticated loopback HTTP
+transport (bearer tokens, loopback only, rate/size/pending bounds) with the
+advertised mutation set under executor-issued confirmation. Adversarial
+coverage includes forged plans/digests (T1/T2), confirmation refusal (T1),
+cross-user connect refusal (T4), malformed and oversized inputs (T5/T6),
+rate limiting (T6), mutation separation between transports (T10), replay as
+truthful `no_change` under new durable operation IDs (T3), and journal/intent
+survival across server restart (T8). Still gated: remote/TLS transports and
+any remote mutation require the independent security review and the remaining
+adversarial integration tests (stale-request replay against drifted state,
+disconnect during in-flight mutation, secret-leakage log review).

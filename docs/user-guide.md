@@ -133,9 +133,18 @@ servctl api serve-http --listen 127.0.0.1:8089 --token-file /run/servctl/api.tok
 Only loopback listen addresses are accepted. Clients send
 `Authorization: Bearer <token>` with JSON requests to `POST /v1/execute`,
 `GET /v1/operations`, and `GET /v1/operations/{id}`. Rate limiting (60
-requests/minute), a 64 KiB body limit, and strict schemas apply. Every
-mutation is still refused; authenticated mutation exposure and remote/TLS
-transports remain gated.
+requests/minute), a 64 KiB body limit, and strict schemas apply.
+
+The HTTP transport also executes the advertised mutation set (hostname set,
+service start/stop/restart/enable/disable, package refresh/install/upgrade,
+and storage mount). Every mutation request must include an explicit
+confirmation word: `"yes"` for standard plans or `"destructive-yes"` for
+destructive plans. The engine builds and binds the plan and confirmation
+token itself — clients never send plans, digests, or tokens. Mutation
+responses include durable operation IDs and outcomes; re-running an
+identical request is a truthful `no_change`, and operation status survives
+server restarts. The Unix-socket transport remains read-only.
+Remote/TLS transports are not implemented and remain gated.
 
 ### Recovery-gated networkd plans
 
