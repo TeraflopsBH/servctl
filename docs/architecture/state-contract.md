@@ -109,7 +109,7 @@ At mutation-engine startup, before a conflicting mutation, and during explicit r
 
 Reconciliation uses read-only native inspection and the durable intent/step records. It may establish verified `succeeded`, `no_change`, `failed`, `partially_applied`, or `rolled_back` only when the corresponding native evidence exists. It must not automatically replay an uncertain write. If state is partial, uncertain, externally changed, or recovery is incomplete, it records `recovery_required`, `interrupted`, or `unknown` and quarantines affected resources.
 
-An unknown journal version or corrupt state fails closed for mutation. If a quarantine record cannot be written, the engine must still refuse conflicting mutation and retain the unresolved journal/recovery material. External edits are never overwritten during recovery; the operator receives an explicit reconciliation requirement.
+An unknown journal version or corrupt state fails closed for mutation. If a quarantine record cannot be written, the engine must still refuse conflicting mutation and retain the unresolved journal/recovery material. External edits are never overwritten during recovery; the operator receives an explicit reconciliation requirement. Final audit or journal finalization failure must leave the operation unresolved and quarantined whenever the state store can record that transition; a completed native write alone must never produce a clean terminal success.
 
 ## 6. Audit contract
 

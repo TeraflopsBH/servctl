@@ -125,6 +125,8 @@ For a pre-intent `lock_busy` result, do not start another concurrent writer or k
 
 If audit persistence fails after durable intent, do not blindly retry the mutation. Preserve the intent and native-state evidence, repair the audit path under operator control, then reconcile before any conflicting write. If native state is unresolved, use the documented linked recovery procedure rather than assuming that the failed audit means the apply did or did not happen.
 
+Final audit and journal finalization are ordered to avoid a false clean terminal record. The engine attempts the final audit before the terminal transition; if either step fails, it best-effort transitions the operation to unresolved `unknown` with quarantine and returns `partial_or_uncertain`. The original and recovery errors are retained for reconciliation. A later verified reconciliation or linked recovery must establish the actual native outcome before quarantine is cleared.
+
 Risk determines confirmation policy:
 
 - **Reversible:** verified prior state and a tested restoration procedure are required.
