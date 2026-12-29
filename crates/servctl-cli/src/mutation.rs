@@ -65,6 +65,33 @@ pub struct RecoveryArgs {
 
 type Engine = MutationEngine<FileOperationStore, HostnameBackend>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MutationFlavor {
+    Hostname,
+    Accounts,
+}
+
+impl MutationFlavor {
+    fn from_operation_type(operation_type: &str) -> Result<Self, ServctlError> {
+        match operation_type {
+            "system.hostname.set" => Ok(Self::Hostname),
+            "accounts.user.create" | "accounts.user.modify" | "accounts.group.create" => {
+                Ok(Self::Accounts)
+            }
+            _ => Err(ServctlError::unsupported(format!(
+                "no mutation backend for operation type {operation_type}"
+            ))),
+        }
+    }
+
+    fn capability(self) -> Capability {
+        match self {
+            Self::Hostname => Capability::SystemHostnameSet,
+            Self::Accounts => Capability::SystemAccountsSet,
+        }
+    }
+}
+
 pub fn execute_hostname(
     command: HostnameCommands,
     json: bool,
@@ -154,8 +181,18 @@ fn execute_recover(
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
     let operation_id = parse_operation_id(&args.operation_id)?;
-    let mut engine = new_engine();
-    let plan = engine.recovery_plan(&operation_id)?;
+    let details = new_engine().show_operation(&operation_id)?;
+    let original_plan = details.plan.as_ref().ok_or_else(|| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "cannot recover an operation without durable intent",
+        )
+    })?;
+    let flavor = MutationFlavor::from_operation_type(&original_plan.operation_type)?;
+    let plan = match flavor {
+        MutationFlavor::Hostname => new_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::Accounts => new_accounts_engine().recovery_plan(&operation_id)?,
+    };
     if args.dry_run {
         return emit_plan(&plan, json);
     }
@@ -166,6 +203,7 @@ fn execute_recover(
     let accounts = AccountsBackend::new();
     let network = NetworkBackend::new();
     let storage = StorageBackend::new();
+    let capability = flavor.capability();
     let mutation_context = LocalReadContext::new(
         ReadBackends {
             system: &system,
@@ -175,21 +213,31 @@ fn execute_recover(
             network: &network,
             storage: &storage,
         },
-        [Capability::SystemHostnameSet],
+        [capability],
     )
     .with_config(context.config().clone());
-    let principal = current_principal_with_capabilities([Capability::SystemHostnameSet])?;
+    let principal = current_principal_with_capabilities([capability])?;
     let now = now_unix();
     let mut token = confirmation_token(&plan, &principal, args.yes, now)?;
     let correlation_id = CorrelationId::new();
-    let report = engine.recover(
-        plan.clone(),
-        &mutation_context,
-        &principal,
-        &mut token,
-        now.saturating_add(1),
-        correlation_id.clone(),
-    )?;
+    let report = match flavor {
+        MutationFlavor::Hostname => new_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Accounts => new_accounts_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+    }?;
     emit_recovery_report(report, &plan, correlation_id, json)
 }
 
@@ -200,6 +248,20 @@ fn execute_reconcile(
 ) -> Result<(), ServctlError> {
     let operation_id = parse_operation_id(&args.operation_id)?;
     let _principal = require_root_principal()?;
+    let initial = new_engine().show_operation(&operation_id)?;
+    let flavor = if initial.record.phase.is_terminal() {
+        // Terminal records need no backend verification and historically did
+        // not require an intent or a known operation type.
+        MutationFlavor::Hostname
+    } else {
+        let plan = initial.plan.as_ref().ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot reconcile an operation without durable intent",
+            )
+        })?;
+        MutationFlavor::from_operation_type(&plan.operation_type)?
+    };
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
@@ -215,17 +277,23 @@ fn execute_reconcile(
             network: &network,
             storage: &storage,
         },
-        [Capability::SystemHostnameSet],
+        [flavor.capability()],
     )
     .with_config(context.config().clone());
     let correlation_id = CorrelationId::new();
-    let mut engine = new_engine();
-    let report = engine.reconcile_with_correlation(
-        &operation_id,
-        &mutation_context,
-        correlation_id.clone(),
-    )?;
-    let details = engine.show_operation(&operation_id)?;
+    let report = match flavor {
+        MutationFlavor::Hostname => new_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Accounts => new_accounts_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
+    }?;
+    let details = new_engine().show_operation(&operation_id)?;
     emit_reconcile_report(report, details.plan.as_ref(), correlation_id, json)
 }
 
@@ -947,6 +1015,28 @@ mod tests {
                 crate::UserCommands::List
             )))
         ));
+    }
+
+    #[test]
+    fn operation_history_dispatches_to_the_matching_mutation_backend() {
+        assert_eq!(
+            MutationFlavor::from_operation_type("system.hostname.set").unwrap(),
+            MutationFlavor::Hostname
+        );
+        for operation in [
+            "accounts.user.create",
+            "accounts.user.modify",
+            "accounts.group.create",
+        ] {
+            let flavor = MutationFlavor::from_operation_type(operation).unwrap();
+            assert_eq!(flavor, MutationFlavor::Accounts);
+            assert_eq!(flavor.capability(), Capability::SystemAccountsSet);
+        }
+        assert_eq!(
+            MutationFlavor::Hostname.capability(),
+            Capability::SystemHostnameSet
+        );
+        assert!(MutationFlavor::from_operation_type("unknown.operation").is_err());
     }
 
     #[test]
