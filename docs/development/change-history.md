@@ -2,6 +2,16 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-29 — TUI account create mutations at `2d276ea`
+
+Extended the TUI plan → confirm → apply flow with `accounts user create` and
+`accounts group create` entries, using `AccountsMutationBackend` planning with
+default parameters and the `system.accounts.set` capability through the same
+engine and confirmation path as the CLI. Account modify remains CLI-only.
+`make check` passed **241 Rust tests** (including **20 TUI tests**), **37
+Python VM tests**, and **12 packaging tests**. No TUI apply was executed on
+the development host during testing.
+
 ## 2026-12-29 — TUI mutation planning, confirmation, and apply at `a5c485f`
 
 Completed the TUI mutation slice of M3-02: `servctl-tui` now offers a plan →
