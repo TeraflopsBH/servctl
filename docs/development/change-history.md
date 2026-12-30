@@ -2,6 +2,22 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 scope expanded to all three deferred items; plan and ADR-0018 proposed
+
+The owner selected quota read operations, group quotas, **and** Btrfs/ZFS
+subvolume operations for M4-S5. The expanded
+[m4-s5-plan.md](m4-s5-plan.md) defines increments 2 (quota read
+operations, read-only), 3 (group quotas, ADR-0017 pattern extended to
+groups), and 4 (Btrfs/ZFS subvolumes: read-only list, create/snapshot
+with inverse recovery, delete only with staged send-stream recovery
+material). New [ADR-0018](../adr/0018-subvolume-recovery.md) proposes the
+subvolume recovery policy — create recovers by inverse; delete is refused
+unless the native `btrfs send`/`zfs send` stream is staged as
+digest-verified recovery material (the ADR-0016 engine invariant), with
+recovery receiving the stream back. Both documents are **proposed and
+pending owner approval** before implementation; increment 1
+(`storage.quota.set`) remains implemented and VM-verified.
+
 ## 2026-12-30 — Remote/TLS scope confirmed: read + mutation; reviewer owner-arranged
 
 Owner decisions recorded: the remote exposure scope is **read + mutation**

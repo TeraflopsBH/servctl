@@ -1,71 +1,121 @@
-# M4-S5 execution plan — quota operations (owner-decided scope: quota only)
+# M4-S5 execution plan — quota and subvolume operations
 
-Status: **approved by the owner 2026-12-30** together with
-[ADR-0017](../adr/0017-quota-recovery.md). Increment 1 `storage.quota.set`
-is implemented at `49c5e82` and VM-verified (run `ac8546fb`); see the
-implementation evidence section of [ADR-0017](../adr/0017-quota-recovery.md).
+Status: increment 1 `storage.quota.set` implemented at `49c5e82` and
+VM-verified (run `ac8546fb`); increments 2-4 **proposed 2026-12-30** after
+the owner expanded the scope to all three deferred items. Increments 2-4
+require owner approval of this plan and of
+[ADR-0018](../adr/0018-subvolume-recovery.md) before implementation.
 
 ## 1. Owner-decided scope
 
-On 2026-12-30 the owner decided the M4-S5 scope: **quota only**. Btrfs/ZFS
-subvolume operations remain deferred and absent/read-only pending a separate
-owner decision. This plan covers quota operations only.
+- 2026-12-30 (first decision): **quota only** — Btrfs/ZFS deferred.
+- 2026-12-30 (scope expansion): the owner selected **all three** deferred
+  items — quota read operations, group quotas, and Btrfs/ZFS subvolume
+  operations. This plan now covers all of them; ADR-0017 remains the
+  recovery policy for quota mutations, ADR-0018 (proposed) for subvolume
+  mutations.
 
 ## 2. Goals
 
-Add narrowly scoped quota mutation support under the established safety
-pattern (ADR-0011 protected targets, typed destructive confirmation,
+Add narrowly scoped operations under the established safety pattern
+(ADR-0011 protected targets, typed destructive confirmation,
 default-closed apply gate, disposable-VM evidence per ADR-0009):
 
-- `storage.quota.set`: set user quota limits (block and inode, soft and
-  hard) on a mounted ext4/xfs filesystem through the native `setquota`
-  tool with strict typed parameters — no free-form input.
-- Previous limits are captured as digest-verified recovery material before
-  the mutation; automatic restore on failure with readback verification
-  (ADR-0017).
+- `storage.quota.set` (done): set user quota limits through `setquota`
+  with strict typed parameters; previous limits staged as digest-verified
+  recovery material (ADR-0017).
+- Quota **read operations**: inspect current quota limits and usage per
+  user on a mounted filesystem through `repquota` — read-only, no
+  mutation gate.
+- **Group quotas**: `storage.quota.set --group NAME` — the same safety
+  pattern as user quotas, through `setquota -g`.
+- **Btrfs/ZFS subvolume operations**: list (read-only), create subvolume
+  and snapshot (inverse recovery), and delete only with staged
+  send-stream recovery material (ADR-0018).
 
 ## 3. Safety policy
 
 - Target must be a mount target present in the native storage snapshot;
   unknown targets, read-only mounts, and the root filesystem are refused
   (fail-closed when the target cannot be bound stably).
-- Strict parameter validation: principal kind (user), existing local user
-  name, non-negative integer limits with hard >= soft, explicit units.
-- Risk class Recoverable with `ConfirmationPolicy::Destructive` (hard
-  limits can lock a user out); recovery is automatic table—previous-limits
-  restore on failure, operator-driven linked recovery otherwise.
-- Default-closed apply gate: `quota-apply-test` Cargo feature + disposable
-  VM DMI identity + loop/virtio media only; the gate hard-refuses anything
-  else, exactly like the storage mutation gate.
+- Strict parameter validation: principal kind (user/group), existing
+  local principal name, non-negative integer limits with hard >= soft,
+  explicit units; subvolume operations take strict typed parameters (no
+  free-form paths beyond the validated mount target and subvolume name).
+- Risk classes: quota mutations Recoverable with
+  `ConfirmationPolicy::Destructive`; subvolume create Recoverable
+  (inverse); subvolume delete Recoverable only with staged send material
+  (ADR-0018) and `ConfirmationPolicy::Destructive`.
+- Default-closed apply gate: `quota-apply-test` / storage apply-test Cargo
+  features + disposable VM DMI identity + loop/virtio media only; the gate
+  hard-refuses anything else, exactly like the storage mutation gate.
 
 ## 4. Increment breakdown
 
-### Increment 1 — `storage.quota.set` (user quotas)
+### Increment 1 — `storage.quota.set` (user quotas) — DONE
 
-- Strict parameters: mount target, user name, block soft/hard, inode
-  soft/hard (units bound explicitly to the native tool's units).
-- Previous limits read natively (`repquota`/`quota`) and staged as
-  digest-verified recovery material before the first native mutation.
-- CLI: `servctl storage quota set TARGET --user NAME --block-soft N
-  --block-hard N --inode-soft N --inode-hard N [--dry-run]
-  [--destructive-yes]`.
-- VM matrix: confirmed limit set with exact readback, refusal paths
-  (unknown target, read-only mount, root filesystem, invalid limits,
-  unknown user), injected post-write `setquota` failure ending
-  `recovery_required` with linked recovery restoring the previous limits
-  to `rolled_back`, authenticated HTTP API mutation, reboot persistence of
-  quota settings and the operation journal.
+Implemented at `49c5e82`, VM-verified (run `ac8546fb`): strict parameters,
+previous-limits capture via `repquota` staged as digest-verified recovery
+material, `setquota` apply with strict readback, automatic restore on
+failure, linked recovery, authenticated HTTP API mutation, reboot
+persistence. See [ADR-0017](../adr/0017-quota-recovery.md) implementation
+evidence.
+
+### Increment 2 — quota read operations
+
+- Read-only inspection of quota limits and usage per user on a mounted
+  ext4/xfs filesystem through `repquota` (parseable, rc=0).
+- CLI: `servctl storage quota get TARGET --user NAME [--json]` and/or
+  `servctl storage quota list TARGET [--json]`; typed output model.
+- Read-engine pattern: capabilities, bounded reads, no mutation lock.
+- Refusal paths: unknown target, root filesystem, unsupported filesystem
+  type, unknown user, user without a quota record.
+- VM matrix: exact readback against known limits set by increment 1, all
+  refusal paths, authenticated HTTP API read.
+
+### Increment 3 — group quotas
+
+- `storage.quota.set TARGET --group NAME --block-soft N --block-hard N
+  --inode-soft N --inode-hard N [--dry-run] [--destructive-yes]` through
+  `setquota -g`; previous group limits staged as recovery material
+  (ADR-0017 pattern extended to groups).
+- Refusal paths mirror increment 1 (unknown group, group without a quota
+  record, etc.).
+- VM matrix: confirmed group limit set with exact readback, refusal
+  paths, injected failure ending `recovery_required` with linked recovery
+  restoring previous group limits, reboot persistence.
+
+### Increment 4 — Btrfs/ZFS subvolume operations (ADR-0018)
+
+- **4a (read-only):** list subvolumes/snapshots on a mounted btrfs/zfs
+  filesystem (`btrfs subvolume list`, `zfs list`); typed output.
+- **4b:** create subvolume and create snapshot — inverse recovery
+  (destroy exactly the created object, verified by identity).
+- **4c:** delete subvolume/snapshot — only with the native send stream
+  staged as digest-verified recovery material; recovery receives the
+  stream back and verifies the recreated object. Delete without material
+  is refused at plan time.
+- VM matrix per increment: all refusal paths, confirmed mutations with
+  identity-verified readback, injected post-write failure ending
+  `recovery_required` with linked recovery, reboot persistence; for 4c
+  additionally a multi-gigabyte sparse test subvolume to bound send
+  staging.
+- Setup task (never a reason to weaken the gate): the disposable VM
+  golden image needs `btrfs-progs` and `zfs-utils`, plus loop devices
+  formatted btrfs/zfs for the test matrix.
 
 ### Deferred
 
-- Group quotas, quota read operations, and Btrfs/ZFS operations remain
-  absent/read-only pending separate owner decisions.
+- ZFS rollback/clone/promote, Btrfs snapshot delete without send
+  material, quota operations on Btrfs/ZFS filesystems, and cross-
+  subvolume operations remain deferred pending separate owner decisions.
 
 ## 5. Evidence requirements
 
 Each increment follows the M4-S2/M4-S4 evidence pattern: `make check`
 green (fmt, clippy -D warnings, workspace tests, release build, Python VM
-and packaging tests), fixture tests for every refusal path, and disposable
-VM evidence per ADR-0009 before any support claim. The native `quota`
-package (`setquota`/`repquota`) must be present in the disposable VM image;
-its absence is a setup task, never a reason to weaken the gate.
+and packaging tests), fixture tests for every refusal path, and
+disposable VM evidence per ADR-0009 before any support claim. The native
+tools (`quota`, `btrfs-progs`, `zfs-utils`) must be present in the
+disposable VM image; their absence is a setup task, never a reason to
+weaken the gate.
