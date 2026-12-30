@@ -2,6 +2,24 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 4c: ZFS send-stream staging fixed and VM-verified
+
+Fixed the ZFS send-stream staging in `stage_send_stream`
+(`crates/servctl-backends/src/storage_subvolume.rs`). `zfs send` does not
+support a `-f` flag (that is Btrfs syntax); it writes the stream to
+stdout. Both ZFS arms (dataset temp-snapshot send and direct snapshot
+send) now use `/bin/sh -c "zfs send SNAPSHOT > FILE"` for stdout
+redirection. The command runner requires absolute program paths, so
+`/bin/sh` is used instead of bare `sh`.
+
+VM-verified (run `98bca610-7d96-4228-932b-fe7f02276e3e`) on
+`servctl-m2-08` with a dedicated ZFS virtio test disk: native ZFS
+commands (snapshot, send via stdout redirect, destroy) all passed, and
+`servctl storage subvolume delete` successfully staged the send stream,
+deleted the dataset, and produced a succeeded operation envelope. This
+completes the ZFS delete-staging verification that was pending in the
+increment 4c entry below.
+
 ## 2026-12-30 — Remote/TLS API foundation (ADR-0015) implemented
 
 The remote/TLS API listener foundation is implemented at `d275eb5`,
