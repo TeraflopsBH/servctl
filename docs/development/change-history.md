@@ -2,6 +2,38 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 1 complete: storage.quota.set with disposable VM evidence
+
+Implemented user quota mutation under the owner-approved M4-S5 plan and
+ADR-0017 (`49c5e82`): the new `StorageQuotaBackend` reads previous limits
+through `repquota`, stages the canonical limits record as digest-verified
+recovery material whose digest equals the plan precondition digest (the
+ADR-0016 engine invariant), applies changes through `setquota` with
+strict readback verification, and restores previous limits through the
+linked recovery operation. The core `assess_quota_target` refuses the
+root filesystem, read-only mounts (via the new `read_only` mountinfo
+flag), unknown targets, and non-ext4/xfs filesystems; users without an
+existing quota record are refused because quota 4.09 `setquota` silently
+no-ops for them — a native behavior verified in a Debian 13 container and
+handled truthfully. Block limits use the native 1K-block units. Wired
+through the module descriptor, the authenticated HTTP API mutation, and
+CLI `servctl storage quota set TARGET --user NAME --block-soft N
+--block-hard N --inode-soft N --inode-hard N [--dry-run]
+[--destructive-yes]` with recovery and reconcile dispatch. `make check`
+passed **353 Rust tests** (11 new), **39 Python VM tests**, and **13
+packaging tests**; CI green. Disposable VM run `ac8546fb-0a81-428f-8664-9e5f7261bbce`
+passed the complete matrix on a dedicated per-run virtio test disk:
+typed dry-run, all refusal paths including a read-only remount, confirmed
+mutation with exact readback, truthful `no_change` replay, injected
+post-write failure ending `recovery_required`, linked recovery restoring
+the previous limits to `rolled_back` with `recovery_of` linkage,
+authenticated API mutation, and quota-limit plus journal persistence
+across a reboot; two earlier attempts are preserved as failed runs (their
+main matrices passed; only post-reboot script issues occurred). The
+`quota` package was installed into the disposable VM golden image as a
+setup task. Btrfs/ZFS remains deferred per the owner's quota-only scope
+decision.
+
 ## 2026-12-30 — M4-S5 plan and ADR-0017 approved by the owner
 
 The owner approved the [M4-S5 quota execution plan](m4-s5-plan.md) and

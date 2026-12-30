@@ -49,3 +49,29 @@ ADR-0016, refined by its implementation evidence:
 Owner approval of this ADR and the M4-S5 plan was recorded on
 2026-12-30; fixture tests for every refusal path plus disposable-VM
 evidence per ADR-0009 are required before any support claim.
+
+## Implementation evidence (2026-12-30)
+
+M4-S5 increment 1 `storage.quota.set` is implemented at `49c5e82`: the
+`StorageQuotaBackend` reads previous limits through `repquota` and stages
+the canonical limits record as recovery material whose digest equals the
+plan precondition digest (the engine invariant); apply runs `setquota`
+with strict readback verification; recovery restores the previous limits
+through the linked recovery operation. The core `assess_quota_target`
+refuses the root filesystem, read-only mounts (via the new `read_only`
+mountinfo flag), unknown targets, and non-ext4/xfs filesystems; users
+without an existing quota record are refused because quota 4.09
+`setquota` silently no-ops for them. Block limits use the native 1K-block
+units. Disposable VM run `ac8546fb-0a81-428f-8664-9e5f7261bbce` passed
+the full matrix on a dedicated per-run virtio test disk: typed dry-run
+with no records, confirmation refusal, protected-target refusals (root
+filesystem, unknown target, unsupported tmpfs type, unknown user, user
+without a quota record, read-only remount), confirmed mutation with
+exact readback, durable record, truthful `no_change` replay, injected
+post-write `setquota` failure ending `recovery_required`, the linked
+recovery restoring the previous limits to `rolled_back` with the
+`recovery_of` linkage, an authenticated HTTP API mutation, and quota
+limits plus journal persistence across a reboot. Two earlier attempts
+are preserved as failed runs (post-reboot script issues only; the main
+matrix passed in both). `make check` passed **353 Rust tests**, **39
+Python VM tests**, and **13 packaging tests**.

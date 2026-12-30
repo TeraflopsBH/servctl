@@ -1,8 +1,9 @@
 # M4-S5 execution plan — quota operations (owner-decided scope: quota only)
 
 Status: **approved by the owner 2026-12-30** together with
-[ADR-0017](../adr/0017-quota-recovery.md); implementation of increment 1
-proceeds with fixture tests and disposable-VM evidence.
+[ADR-0017](../adr/0017-quota-recovery.md). Increment 1 `storage.quota.set`
+is implemented at `49c5e82` and VM-verified (run `ac8546fb`); see the
+implementation evidence section of [ADR-0017](../adr/0017-quota-recovery.md).
 
 ## 1. Owner-decided scope
 
