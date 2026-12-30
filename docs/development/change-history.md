@@ -2,6 +2,30 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — Signed APT repository tooling; v0.1.0 release verified
+
+Added `packaging/release/build_repo.sh` (apt-ftparchive pool/dists layout +
+Release hash manifest), `sign_repo.sh` (Release.gpg detached + InRelease
+clearsigned, same `SERCTL_RELEASE_*` key custody as artifact signing), and
+`verify_repo.sh` (both signatures against the committed public key), with
+`RepoSigningTests` in `tests/packaging/test_packaging.py` and usage
+documented in [../release/publishing.md](../release/publishing.md). A
+build bug found during bring-up is fixed: redirecting apt-ftparchive output
+into `dists/SUITE/Release` made it hash its own partially-written file; the
+Release is now written outside the scanned tree and stale signature files
+are removed on rebuild (regression test added). A Debian 13 container
+end-to-end proof shows a real apt client installing from the signed
+repository and rejecting a tampered `Packages.gz` (hash mismatch) and a
+broken `InRelease` signature.
+
+Release verification: the published `v0.1.0` GitHub Release assets
+(`servctl_0.1.0_amd64.deb`, `servctl_0.1.0_arm64.deb` and their `.sig`
+files, `public-key.asc`) were downloaded and both packages verify with
+"Good signature" against the committed release public key
+`8A897760E98C12A94FBB214C96D84E421DAEE531`; the published public key is
+byte-identical to the committed one. Note: tag `v0.1.0` points at an
+earlier commit than current `main`; moving the tag is an owner decision.
+
 ## 2026-12-30 — Remote/TLS enablement plan proposed (ADR-0015 gates)
 
 Proposed [remote-tls-plan.md](remote-tls-plan.md) for the ADR-0015 remote
