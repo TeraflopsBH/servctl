@@ -21,10 +21,10 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams,
     FirewallMutationBackend, FirewallRuleAddParams, FirewallRuleRemoveParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
-    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, StorageBackend,
-    StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend, VirtualDeviceCreateParams, VirtualDeviceDeleteParams,
-    VirtualDeviceMutationBackend,
+    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
+    PackagesRepositoryBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend, VirtualDeviceCreateParams,
+    VirtualDeviceDeleteParams, VirtualDeviceMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -248,6 +248,26 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "storage quota set",
         summary: "set quota limits (root required, use CLI for full control)",
     },
+    OperationItem {
+        id: "packages refresh",
+        summary: "refresh APT package lists (root required)",
+    },
+    OperationItem {
+        id: "packages install",
+        summary: "install a package (root required)",
+    },
+    OperationItem {
+        id: "packages upgrade",
+        summary: "upgrade a package (root required)",
+    },
+    OperationItem {
+        id: "packages repository remove",
+        summary: "remove APT repository (root required)",
+    },
+    OperationItem {
+        id: "packages repository add",
+        summary: "add APT repository (root required, use CLI for full control)",
+    },
 ];
 
 /// Map a read-only operation ID to its shared read-engine operation.
@@ -366,6 +386,13 @@ pub enum MutationKind {
     StoragePartitionCreate,
     StoragePartitionDelete,
     StorageQuotaSet,
+    // Package mutations
+    PackagesRefresh,
+    PackagesInstall,
+    PackagesUpgrade,
+    PackagesRepositoryRemove,
+    // CLI-only: repository add (5 parameters)
+    PackagesRepositoryAdd,
 }
 
 impl MutationKind {
@@ -398,6 +425,11 @@ impl MutationKind {
             Self::StoragePartitionCreate => "storage partition create".to_string(),
             Self::StoragePartitionDelete => "storage partition delete".to_string(),
             Self::StorageQuotaSet => "storage quota set".to_string(),
+            Self::PackagesRefresh => "packages refresh".to_string(),
+            Self::PackagesInstall => "packages install".to_string(),
+            Self::PackagesUpgrade => "packages upgrade".to_string(),
+            Self::PackagesRepositoryRemove => "packages repository remove".to_string(),
+            Self::PackagesRepositoryAdd => "packages repository add".to_string(),
         }
     }
 
@@ -430,6 +462,11 @@ impl MutationKind {
             | Self::StoragePartitionCreate
             | Self::StoragePartitionDelete
             | Self::StorageQuotaSet => Capability::StorageSet,
+            Self::PackagesRefresh
+            | Self::PackagesInstall
+            | Self::PackagesUpgrade
+            | Self::PackagesRepositoryRemove
+            | Self::PackagesRepositoryAdd => Capability::PackagesSet,
         }
     }
 
@@ -465,6 +502,11 @@ impl MutationKind {
             "storage partition create" => Some(Self::StoragePartitionCreate),
             "storage partition delete" => Some(Self::StoragePartitionDelete),
             "storage quota set" => Some(Self::StorageQuotaSet),
+            "packages refresh" => Some(Self::PackagesRefresh),
+            "packages install" => Some(Self::PackagesInstall),
+            "packages upgrade" => Some(Self::PackagesUpgrade),
+            "packages repository remove" => Some(Self::PackagesRepositoryRemove),
+            "packages repository add" => Some(Self::PackagesRepositoryAdd),
             _ => None,
         }
     }
@@ -899,6 +941,21 @@ impl App {
                 self.view = View::Detail;
                 return;
             }
+            // Package mutations
+            MutationKind::PackagesRefresh => PackagesMutationBackend::new().plan_refresh(),
+            MutationKind::PackagesInstall => PackagesMutationBackend::new().plan_install(&value),
+            MutationKind::PackagesUpgrade => PackagesMutationBackend::new().plan_upgrade(&value),
+            MutationKind::PackagesRepositoryRemove => {
+                PackagesRepositoryBackend::new().plan_remove(&value)
+            }
+            MutationKind::PackagesRepositoryAdd => {
+                self.detail_title = kind.title();
+                self.detail_lines = error_lines(&ServctlError::invalid_input(
+                    "repository add requires 5 parameters — use the servctl CLI",
+                ));
+                self.view = View::Detail;
+                return;
+            }
         };
         match result {
             Ok(plan) => {
@@ -1114,6 +1171,42 @@ impl App {
                     "this operation requires the CLI for full parameter control",
                 ))
             }
+            MutationKind::PackagesRefresh
+            | MutationKind::PackagesInstall
+            | MutationKind::PackagesUpgrade => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    PackagesMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::PackagesRepositoryRemove => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    PackagesRepositoryBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::PackagesRepositoryAdd => {
+                // Should not reach apply — handled in submit_plan with CLI hint
+                Err(ServctlError::internal(
+                    "repository add requires the CLI for full parameter control",
+                ))
+            }
         }
     }
 
@@ -1252,6 +1345,26 @@ impl App {
                     | Some(MutationKind::StorageQuotaSet) => (
                         "value",
                         "use the servctl CLI for this operation".to_string(),
+                    ),
+                    Some(MutationKind::PackagesRefresh) => (
+                        "value",
+                        "packages refresh — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::PackagesInstall) => (
+                        "package",
+                        "packages install — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::PackagesUpgrade) => (
+                        "package",
+                        "packages upgrade — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::PackagesRepositoryRemove) => (
+                        "name",
+                        "packages repository remove — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::PackagesRepositoryAdd) => (
+                        "value",
+                        "use the servctl CLI for repository add".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
