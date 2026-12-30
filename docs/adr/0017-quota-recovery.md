@@ -75,3 +75,27 @@ limits plus journal persistence across a reboot. Two earlier attempts
 are preserved as failed runs (post-reboot script issues only; the main
 matrix passed in both). `make check` passed **353 Rust tests**, **39
 Python VM tests**, and **13 packaging tests**.
+
+M4-S5 increment 2 (read-only quota inspection, `storage.quotas`) is
+implemented at `3a94a93`: the shared read engine gains the `QuotaEntry`
+model and the `storage.quotas` read operation; the `StorageBackend`
+reads records with two bounded native commands (`repquota -a` for user
+records, `repquota -a -g` for group records; both exit 0 with empty
+output when no filesystem has quotas enabled) and maps each report
+device to its current mount target through the procfs mount table. The
+CLI gains `servctl storage quota list [--target TARGET]` and
+`servctl storage quota get TARGET (--user NAME | --group NAME)`,
+filtering the same read result with `invalid_input` for unknown
+records, exactly like the services list/status pattern; the HTTP API
+executes the operation through `/v1/execute` and the TUI lists it as a
+read-only entry. Disposable VM run
+`50a02095-f9af-4390-a043-3cd4282748d6` passed the full matrix on a
+dedicated per-run virtio test disk: exact user and group records with
+native values (user 1000/2000/100/200, group 3000/4000/300/400),
+`--target` filtering, empty list for a mount without quotas, `get`
+refusals for unknown user and unknown target (exit 2,
+`invalid_input`), text output, an authenticated HTTP API read, and
+quota record persistence across a reboot (remount with
+`usrquota,grpquota` + `quotaon`, no `quotacheck`). `make check` passed
+with the new parser unit tests (grace fields, device-to-target
+mapping, empty output, malformed records).

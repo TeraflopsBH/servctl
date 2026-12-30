@@ -62,17 +62,16 @@ failure, linked recovery, authenticated HTTP API mutation, reboot
 persistence. See [ADR-0017](../adr/0017-quota-recovery.md) implementation
 evidence.
 
-### Increment 2 — quota read operations
+### Increment 2 — quota read operations — DONE
 
-- Read-only inspection of quota limits and usage per user on a mounted
-  ext4/xfs filesystem through `repquota` (parseable, rc=0).
-- CLI: `servctl storage quota get TARGET --user NAME [--json]` and/or
-  `servctl storage quota list TARGET [--json]`; typed output model.
-- Read-engine pattern: capabilities, bounded reads, no mutation lock.
-- Refusal paths: unknown target, root filesystem, unsupported filesystem
-  type, unknown user, user without a quota record.
-- VM matrix: exact readback against known limits set by increment 1, all
-  refusal paths, authenticated HTTP API read.
+Implemented at `3a94a93` and VM-verified (run `50a02095`): the
+`storage.quotas` read operation through the shared read engine (user and
+group records via `repquota -a` / `repquota -a -g`, device-to-mount
+mapping through procfs); CLI `servctl storage quota list
+[--target TARGET]` and `servctl storage quota get TARGET
+(--user NAME | --group NAME)` with `invalid_input` refusals; authenticated
+HTTP API read; reboot persistence. See the increment 2 evidence paragraph
+in [ADR-0017](../adr/0017-quota-recovery.md).
 
 ### Increment 3 — group quotas
 

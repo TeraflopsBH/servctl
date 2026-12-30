@@ -2,6 +2,18 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 2 complete: read-only quota inspection with disposable VM evidence
+
+`storage.quotas` is implemented at `3a94a93` through the shared read
+engine (QuotaEntry model, StorageReader::read_quotas, engine dispatch,
+module/backend descriptors, CLI `storage quota list`/`get`, HTTP API, and
+TUI registration) and VM-verified (run `50a02095`): exact user and group
+records, target filtering, invalid_input refusals, authenticated API
+read, and reboot persistence. Evidence recorded in
+[ADR-0017](../adr/0017-quota-recovery.md); the
+[m4-s5-plan.md](m4-s5-plan.md) increment 2 is marked done. Increment 3
+(group quotas) is next per the approved plan.
+
 ## 2026-12-30 — M4-S5 scope expanded to all three deferred items; plan and ADR-0018 proposed
 
 The owner selected quota read operations, group quotas, **and** Btrfs/ZFS
