@@ -158,6 +158,18 @@ class QemuAdapterTests(unittest.TestCase):
             self.assertIsNone(adapter._cleanup("/tmp/test-monitor", "acpi"))
         process.wait.assert_called_once_with(timeout=120)
 
+    def test_extra_virtio_disks_must_be_bounded_sizes(self):
+        for invalid in ("256", [0], [8192], [256.5], [256] * 5):
+            self.config["extra_virtio_disks"] = invalid
+            with self.assertRaises(QemuAdapterError):
+                self.adapter().verify_target(self.manifest)
+
+    def test_extra_virtio_disks_are_accepted_when_valid(self):
+        self.config["extra_virtio_disks"] = [256, 512]
+        with patch("qemu_adapter._run", side_effect=self.fake_run):
+            identity = self.adapter().verify_target(self.manifest)
+        self.assertTrue(identity["target_verified"])
+
     def test_reboot_marker_must_be_below_tmp(self):
         self.config["reboot"] = {
             "marker": "/etc/servctl-reboot-marker",

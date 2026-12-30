@@ -181,6 +181,19 @@ class QemuAdapter:
         known_hosts = self._path("known_hosts")
         script = self._path("test_script")
         work_dir = self._path("work_dir", directory=True)
+        # Optional dedicated disposable virtio test disks (M4-S4): blank
+        # qcow2 files created per run and attached as virtio drives so the
+        # guest sees real vd* block devices, never the VM root disk.
+        extra_disks = self.config.get("extra_virtio_disks", [])
+        if not isinstance(extra_disks, list) or len(extra_disks) > 4:
+            raise QemuAdapterError(
+                "extra_virtio_disks must be a list of at most 4 disk sizes"
+            )
+        for size in extra_disks:
+            if type(size) is not int or not 16 <= size <= 4096:
+                raise QemuAdapterError(
+                    "extra_virtio_disks entries must be integers from 16 to 4096 MiB"
+                )
         if private_key.stat().st_mode & 0o077:
             raise QemuAdapterError("SSH private key must not be group/other accessible")
         if script.stat().st_size > MAX_SCRIPT_BYTES:
@@ -241,6 +254,7 @@ class QemuAdapter:
             "expected_fingerprint": expected_fingerprint,
             "qemu_img": qemu_img,
             "qemu": self._executable(self.config.get("qemu_binary", "qemu-system-x86_64")),
+            "extra_disks": extra_disks,
             "ssh": self._executable("ssh"),
             "scp": self._executable("scp"),
             "ssh_keyscan": self._executable("ssh-keyscan"),
@@ -345,6 +359,28 @@ class QemuAdapter:
         )
         if created.returncode != 0:
             raise QemuAdapterError("unable to create disposable QCOW2 overlay")
+        # Dedicated disposable virtio test disks (M4-S4 test-disk policy):
+        # blank per-run qcow2 files attached as virtio drives; the guest
+        # sees them as /dev/vd* and the VM root disk is never a test disk.
+        extra_drive_args = []
+        for index, size_mib in enumerate(paths.get("extra_disks", [])):
+            disk_path = run_dir / f"test-disk-{index}.qcow2"
+            created_disk = _run(
+                [
+                    paths["qemu_img"],
+                    "create",
+                    "-f",
+                    "qcow2",
+                    str(disk_path),
+                    f"{size_mib}M",
+                ],
+                timeout=60,
+            )
+            if created_disk.returncode != 0:
+                raise QemuAdapterError("unable to create disposable virtio test disk")
+            extra_drive_args.extend(
+                ["-drive", f"file={disk_path},format=qcow2,if=virtio"]
+            )
         monitor = f"/tmp/servctl-vm-{manifest['run_id'][:8]}.sock"
         try:
             os.unlink(monitor)
@@ -376,6 +412,7 @@ class QemuAdapter:
                     f"file={overlay},format=qcow2,if=ide,index=0",
                     "-drive",
                     f"file={paths['seed']},format=raw,if=ide,index=1,media=cdrom,readonly=on",
+                    *extra_drive_args,
                     "-netdev",
                     f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{paths['port']}-:22",
                     "-device",
