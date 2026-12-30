@@ -1003,9 +1003,26 @@ impl MutationBackend for StorageMutationBackend {
                     fingerprints: vec![current.fingerprint()],
                 })
             }
-            ValidatedStoragePlan::Format { source, .. } => {
+            ValidatedStoragePlan::Format { source, filesystem } => {
                 let current = self.read_format_state(&source)?;
-                let status = if current.type_digest() == plan.changes[0].after_digest {
+                // Strict format verification (ADR-0016 truthfulness): the
+                // filesystem type must match the request AND the UUID must
+                // have changed since plan time — every successful mkfs run
+                // assigns a fresh UUID. A failed mkfs on a device that
+                // already has the requested type therefore verifies as
+                // Mismatch instead of a misleading Matches.
+                let bound_uuid = plan
+                    .parameters
+                    .get("device_uuid")
+                    .map(String::as_str)
+                    .unwrap_or("none");
+                let type_matches = current.filesystem.as_deref() == Some(filesystem.as_str());
+                let uuid_changed = if bound_uuid == "none" {
+                    current.fs_uuid.is_some()
+                } else {
+                    current.fs_uuid.as_deref() != Some(bound_uuid)
+                };
+                let status = if type_matches && uuid_changed {
                     VerificationStatus::Matches
                 } else {
                     VerificationStatus::Mismatch
@@ -1286,6 +1303,26 @@ mod tests {
     impl CommandRunner for StateFakeRunner {
         fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
             let program = request.program.display().to_string();
+            if program.starts_with("/usr/sbin/mkfs.") && !self.inner.fail_mkfs.get() {
+                // A successful mkfs assigns a fresh filesystem UUID.
+                self.inner.calls.borrow_mut().push(format!(
+                    "{} {}",
+                    request.program.display(),
+                    request.args.join(" ")
+                ));
+                let updated = self
+                    .inner
+                    .lsblk
+                    .borrow()
+                    .replace("test-uuid", "new-uuid-5678");
+                *self.inner.lsblk.borrow_mut() = updated;
+                return Ok(CommandOutput {
+                    code: Some(0),
+                    signal: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
             if program == MOUNT_COMMAND && !self.inner.fail_mount.get() {
                 self.inner.calls.borrow_mut().push(format!(
                     "{} {}",
@@ -1623,10 +1660,17 @@ mod tests {
     }
 
     #[test]
-    fn apply_format_runs_mkfs_and_verifies_by_type() {
+    fn apply_format_runs_mkfs_and_verifies_by_type_and_uuid_change() {
         let (_fixture, mut backend) = test_backend();
         let mut context = execution_context();
         let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        // Previous filesystem identity is journaled as ADR-0016 evidence
+        // before the mutation.
+        let evidence = backend.capture_previous_state(&plan, &NullContext).unwrap();
+        assert_eq!(evidence.get("source").unwrap(), "/dev/vdb1");
+        assert_eq!(evidence.get("filesystem").unwrap(), "ext4");
+        assert_eq!(evidence.get("fs_uuid").unwrap(), "test-uuid");
+        assert!(evidence.values().all(|value| !value.is_empty()));
         assert_eq!(
             backend.apply(&plan, &mut context).unwrap(),
             ApplyOutcome::Changed
@@ -1635,18 +1679,33 @@ mod tests {
             backend.verify(&plan, &NullContext).unwrap().status,
             VerificationStatus::Matches
         );
-        // Previous filesystem identity is journaled as ADR-0016 evidence.
-        let evidence = backend.capture_previous_state(&plan, &NullContext).unwrap();
-        assert_eq!(evidence.get("source").unwrap(), "/dev/vdb1");
-        assert_eq!(evidence.get("filesystem").unwrap(), "ext4");
-        assert_eq!(evidence.get("fs_uuid").unwrap(), "test-uuid");
-        assert!(evidence.values().all(|value| !value.is_empty()));
         // Formatting is irreversible: runtime recovery is refused and the
         // operator-driven path is a new linked operation.
         let error = backend
             .recover_runtime(&plan, &evidence, &mut context)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::UnsupportedBackend);
+    }
+
+    #[test]
+    fn failed_format_on_same_filesystem_type_verifies_as_mismatch() {
+        // Truthfulness guard (ADR-0016): a failed mkfs on a device that
+        // already has the requested filesystem type must NOT verify as
+        // Matches — the UUID did not change, so no format happened.
+        let (fixture, _backend) = test_backend();
+        let failing = FakeStorageRunner::new();
+        failing.fail_mkfs.set(true);
+        let mut backend = make_backend(&fixture, failing);
+        let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        let mut context = execution_context();
+        let error = backend.apply(&plan, &mut context).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ExecutionFailed);
+        let verification = backend.verify(&plan, &NullContext).unwrap();
+        assert_eq!(verification.status, VerificationStatus::Mismatch);
+        assert_eq!(
+            verification.fingerprints[0].digest, plan.preconditions[0].digest,
+            "a failed format leaves the bound identity unchanged"
+        );
     }
 
     #[test]
