@@ -150,8 +150,7 @@ jobs:
           tag="${GITHUB_REF_NAME:-v0.1.0}"
           gh release create "$tag" release-artifacts/*.deb release-artifacts/*.sig \
             release-artifacts/servctl-amd64 release-artifacts/servctl-arm64 \
-            release-artifacts/servctl-amd64.sig release-artifacts/servctl-arm64.sig \
-            release-artifacts/MANIFEST.sha256 release-artifacts/MANIFEST.sha256.sig \
+            release-artifacts/MANIFEST.sha256 \
             "servctl-repo-$tag.tar.gz" \
             packaging/release/public-key.asc \
             --title "servctl $tag" \
