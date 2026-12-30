@@ -600,7 +600,7 @@ impl StorageSubvolumeBackend {
                     temp_snap,
                     stream_path.display()
                 );
-                let send = self.run_bounded("sh", &["-c".to_string(), send_cmd], true)?;
+                let send = self.run_bounded("/bin/sh", &["-c".to_string(), send_cmd], true)?;
                 let _ = self.run_bounded(ZFS_COMMAND, &["destroy".to_string(), temp_snap], true);
                 if !send.success() {
                     return Err(ServctlError::new(
@@ -619,7 +619,7 @@ impl StorageSubvolumeBackend {
                     snap_name,
                     stream_path.display()
                 );
-                let send = self.run_bounded("sh", &["-c".to_string(), send_cmd], true)?;
+                let send = self.run_bounded("/bin/sh", &["-c".to_string(), send_cmd], true)?;
                 if !send.success() {
                     return Err(ServctlError::new(
                         ErrorCode::ExecutionFailed,
