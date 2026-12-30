@@ -446,9 +446,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                     mutation::execute_hostname(command, cli.json, &context)?;
                 }
                 None => {
-                    // No subcommand: show current hostname
+                    // No subcommand: show current hostname (lenient read)
                     let backend = HostnameBackend::new();
-                    let state = backend.read_hostname()?;
+                    let state = backend.read_hostname_display()?;
                     if cli.json {
                         print_json(&Envelope::ok(state))?;
                     } else {

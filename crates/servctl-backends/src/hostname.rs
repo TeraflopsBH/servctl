@@ -112,6 +112,21 @@ impl HostnameBackend {
         })
     }
 
+    /// Read hostname for display purposes only. More lenient than
+    /// `read_hostname()` — does not validate the hostname format, so it
+    /// works even when the system hostname contains characters that
+    /// would be refused for mutation (e.g. uppercase letters).
+    pub fn read_hostname_display(&self) -> Result<HostnameState, ServctlError> {
+        let static_bytes = self.read_path(&self.native_path(STATIC_RESOURCE))?;
+        let kernel_bytes = self.read_path(&self.native_path(KERNEL_RESOURCE))?;
+        let static_hostname = parse_hostname_lenient(&static_bytes, STATIC_RESOURCE)?;
+        let kernel_hostname = parse_hostname_lenient(&kernel_bytes, KERNEL_RESOURCE)?;
+        Ok(HostnameState {
+            static_hostname,
+            kernel_hostname,
+        })
+    }
+
     pub fn plan_set(&self, desired: &str) -> Result<OperationPlan, ServctlError> {
         validate_hostname(desired)?;
         let current = self.read_consistent_state()?;
@@ -570,6 +585,19 @@ impl MutationBackend for HostnameBackend {
 
 fn canonical_hostname_bytes(hostname: &str) -> Vec<u8> {
     format!("{hostname}\n").into_bytes()
+}
+
+/// Parse a hostname from native file bytes without strict format validation.
+/// Used for display-only reads where we want to show whatever is on the
+/// system, even if it wouldn't be accepted for mutation.
+fn parse_hostname_lenient(bytes: &[u8], resource: &str) -> Result<String, ServctlError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            format!("native hostname is not UTF-8: {resource}"),
+        )
+    })?;
+    Ok(text.trim_end_matches('\n').to_string())
 }
 
 fn parse_canonical_hostname(bytes: &[u8], resource: &str) -> Result<String, ServctlError> {

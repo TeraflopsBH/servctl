@@ -37,7 +37,7 @@ use servctl_modules::{
     AccountsModule, NetworkModule, PackagesModule, ServicesModule, StorageModule, SystemModule,
 };
 
-use crate::render::{error_lines, plan_lines, record_lines, report_lines};
+use crate::render::{error_lines, format_read_output, plan_lines, record_lines, report_lines};
 
 /// One operation entry shown in the TUI list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -728,10 +728,7 @@ impl App {
     fn run_read(&mut self, operation: ReadOperation) {
         self.detail_title = operation.id().to_string();
         self.detail_lines = match execute_read(operation) {
-            Ok(output) => vec![
-                serde_json::to_string_pretty(&output)
-                    .unwrap_or_else(|error| format!("unable to render output: {error}")),
-            ],
+            Ok(output) => format_read_output(&output),
             Err(error) => error_lines(&error),
         };
         self.view = View::Detail;
@@ -1656,7 +1653,7 @@ mod tests {
         assert_eq!(app.detail_title, "system.info");
         let rendered = app.detail_lines.join("\n");
         assert!(
-            rendered.contains("\"hostname\""),
+            rendered.contains("Hostname:"),
             "missing output: {rendered}"
         );
         app.handle_key_event(key(KeyCode::Esc));

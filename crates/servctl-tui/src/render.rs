@@ -162,6 +162,152 @@ pub fn report_lines(report: &OperationReport) -> Vec<String> {
     lines
 }
 
+/// Format a read operation output as human-readable text lines.
+/// Replaces the previous JSON serialization which was unreadable in the TUI.
+pub fn format_read_output(output: &servctl_core::ReadOutput) -> Vec<String> {
+    use servctl_core::ReadOutput;
+    match output {
+        ReadOutput::SystemInfo(info) => vec![
+            format!("Hostname:     {}", info.hostname),
+            format!("OS:          {}", info.os),
+            format!("OS ID:       {}", info.os_id),
+            format!("OS Version:  {}", info.os_version),
+            format!("Kernel:      {}", info.kernel),
+            format!("Architecture: {}", info.architecture),
+        ],
+        ReadOutput::PackagesStatus(status) => vec![
+            format!("Total packages:       {}", status.total),
+            format!("Installed:            {}", status.installed),
+            format!("Not installed:        {}", status.not_installed),
+            format!("Config files only:    {}", status.config_files),
+            format!("Other states:         {}", status.other),
+        ],
+        ReadOutput::Services(services) => {
+            if services.is_empty() {
+                return vec!["no services found".to_string()];
+            }
+            let mut lines = vec![format!("{} services:", services.len())];
+            for s in services.iter().take(20) {
+                lines.push(format!(
+                    "  {:30} {:8} {:8} {}",
+                    s.name, s.active, s.sub, s.description
+                ));
+            }
+            if services.len() > 20 {
+                lines.push(format!("  ... and {} more", services.len() - 20));
+            }
+            lines
+        }
+        ReadOutput::Accounts(dir) => {
+            let mut lines = vec![format!("Users ({}):", dir.users.len())];
+            for u in dir.users.iter().take(10) {
+                lines.push(format!(
+                    "  {:20} uid={} gid={} home={}",
+                    u.name, u.uid, u.gid, u.home
+                ));
+            }
+            if dir.users.len() > 10 {
+                lines.push(format!("  ... and {} more users", dir.users.len() - 10));
+            }
+            lines.push(format!("Groups ({}):", dir.groups.len()));
+            for g in dir.groups.iter().take(10) {
+                lines.push(format!(
+                    "  {:20} gid={} members={}",
+                    g.name,
+                    g.gid,
+                    g.members.join(",")
+                ));
+            }
+            if dir.groups.len() > 10 {
+                lines.push(format!("  ... and {} more groups", dir.groups.len() - 10));
+            }
+            lines
+        }
+        ReadOutput::NetworkInterfaces(ifaces) => {
+            if ifaces.is_empty() {
+                return vec!["no network interfaces found".to_string()];
+            }
+            let mut lines = Vec::new();
+            for iface in ifaces {
+                lines.push(format!("{}: {}", iface.name, iface.operstate));
+                for addr in &iface.addresses {
+                    lines.push(format!(
+                        "  {} {}/{}",
+                        addr.family, addr.local, addr.prefix_len
+                    ));
+                }
+            }
+            lines
+        }
+        ReadOutput::NetworkRoutes(routes) => {
+            if routes.is_empty() {
+                return vec!["no routes found".to_string()];
+            }
+            let mut lines = Vec::new();
+            for r in routes {
+                let gateway = r.gateway.as_deref().unwrap_or("-");
+                let interface = r.interface.as_deref().unwrap_or("-");
+                lines.push(format!(
+                    "{} via {} dev {}",
+                    r.destination, gateway, interface
+                ));
+            }
+            lines
+        }
+        ReadOutput::NetworkDns(dns) => {
+            let mut lines = vec!["Nameservers:".to_string()];
+            for ns in &dns.nameservers {
+                lines.push(format!("  {}", ns));
+            }
+            lines
+        }
+        ReadOutput::StorageBlockDevices(devices) => {
+            if devices.is_empty() {
+                return vec!["no block devices found".to_string()];
+            }
+            let mut lines = Vec::new();
+            for d in devices {
+                let size_gb = d.size_bytes as f64 / 1_000_000_000.0;
+                lines.push(format!(
+                    "  {:12} {:>8.1} GB  {}  {}",
+                    d.name,
+                    size_gb,
+                    d.filesystem.as_deref().unwrap_or("-"),
+                    d.mount_points.join(",")
+                ));
+            }
+            lines
+        }
+        ReadOutput::StorageMounts(mounts) => {
+            if mounts.is_empty() {
+                return vec!["no mounts found".to_string()];
+            }
+            let mut lines = Vec::new();
+            for m in mounts {
+                lines.push(format!("{} on {} type {}", m.source, m.target, m.fstype));
+            }
+            lines
+        }
+        ReadOutput::StorageSwaps(swaps) => {
+            if swaps.is_empty() {
+                return vec!["no swap areas found".to_string()];
+            }
+            let mut lines = Vec::new();
+            for s in swaps {
+                lines.push(format!(
+                    "{} type={} size={} used={}",
+                    s.path, s.kind, s.size_bytes, s.used_bytes
+                ));
+            }
+            lines
+        }
+        _ => {
+            // Fallback for variants not yet formatted
+            vec!["(output format not yet available in TUI — use CLI with --json)".to_string()]
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
