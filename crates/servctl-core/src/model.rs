@@ -164,6 +164,8 @@ pub struct MountEntry {
     pub source: String,
     pub target: String,
     pub fstype: String,
+    /// Whether the filesystem is mounted read-only (mount option `ro`).
+    pub read_only: bool,
 }
 
 /// One swap area from procfs (read-only inspection).

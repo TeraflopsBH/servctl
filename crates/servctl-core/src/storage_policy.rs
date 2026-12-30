@@ -477,6 +477,38 @@ pub fn assess_partition_delete_target(
     }
 }
 
+/// Evaluate whether a quota mutation may target the filesystem mounted at
+/// `target`. The target must be a mount target present in the native
+/// snapshot, mounted read-write, on a quota-supported filesystem (ext4 or
+/// xfs per the M4-S5 scope), and never the root filesystem. Unknown targets
+/// are refused fail-closed because their identity cannot be bound stably.
+pub fn assess_quota_target(snapshot: &StorageSafetySnapshot, target: &str) -> TargetAssessment {
+    let mut reasons: Vec<String> = Vec::new();
+    let Some(mount) = snapshot.mounts.iter().find(|mount| mount.target == target) else {
+        reasons.push(format!(
+            "target {target} is not a mounted filesystem in the native snapshot; its identity cannot be bound stably"
+        ));
+        return TargetAssessment::Refused(reasons);
+    };
+    if target == "/" {
+        reasons.push("the root filesystem is protected from quota mutation".to_string());
+    }
+    if mount.read_only {
+        reasons.push(format!("target filesystem {target} is mounted read-only"));
+    }
+    if !matches!(mount.fstype.as_str(), "ext4" | "xfs") {
+        reasons.push(format!(
+            "target filesystem {target} has unsupported type {}; quota mutation supports ext4 and xfs only",
+            mount.fstype
+        ));
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -531,6 +563,7 @@ mod tests {
             source: source.to_string(),
             target: target.to_string(),
             fstype: "ext4".to_string(),
+            read_only: false,
         }
     }
 
@@ -969,6 +1002,48 @@ mod tests {
         swap.swap_paths.push("/dev/vdb1".to_string());
         assert!(matches!(
             assess_partition_delete_target(&swap, "/dev/vdb", 1),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn quota_assessment_refuses_root_read_only_unknown_and_unsupported_targets() {
+        let snap = snapshot();
+        // The root filesystem is protected.
+        assert!(matches!(
+            assess_quota_target(&snap, "/"),
+            TargetAssessment::Refused(_)
+        ));
+        // A mounted ext4 filesystem is allowed.
+        assert_eq!(
+            assess_quota_target(&snap, "/boot/efi"),
+            TargetAssessment::Allowed
+        );
+        // Unknown targets are refused fail-closed.
+        assert!(matches!(
+            assess_quota_target(&snap, "/mnt/nonexistent"),
+            TargetAssessment::Refused(_)
+        ));
+        // A read-only mount is refused.
+        let mut ro = snapshot();
+        ro.mounts.iter_mut().for_each(|mount| {
+            if mount.target == "/boot/efi" {
+                mount.read_only = true;
+            }
+        });
+        assert!(matches!(
+            assess_quota_target(&ro, "/boot/efi"),
+            TargetAssessment::Refused(_)
+        ));
+        // An unsupported filesystem type is refused.
+        let mut vfat = snapshot();
+        vfat.mounts.iter_mut().for_each(|mount| {
+            if mount.target == "/boot/efi" {
+                mount.fstype = "vfat".to_string();
+            }
+        });
+        assert!(matches!(
+            assess_quota_target(&vfat, "/boot/efi"),
             TargetAssessment::Refused(_)
         ));
     }

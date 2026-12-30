@@ -189,6 +189,9 @@ enum StorageCommands {
     /// Manage partition tables on disposable disks (M4-S4).
     #[command(subcommand)]
     Partition(PartitionCommands),
+    /// Manage filesystem quota limits (M4-S5).
+    #[command(subcommand)]
+    Quota(QuotaCommands),
     /// Manage persistent fstab entries with destructive confirmation (M4-S2).
     #[command(subcommand)]
     Fstab(FstabCommands),
@@ -202,6 +205,13 @@ enum PartitionCommands {
     /// Delete a partition from a disk (M4-S4, ADR-0016: recoverable via
     /// canonical table file recovery).
     Delete(mutation::StoragePartitionDeleteArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum QuotaCommands {
+    /// Set user quota limits on a mounted ext4/xfs filesystem (M4-S5,
+    /// ADR-0017: recoverable via previous-limits file recovery).
+    Set(mutation::StorageQuotaSetArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -645,6 +655,9 @@ fn execute_storage(
         }
         StorageCommands::Partition(PartitionCommands::Delete(args)) => {
             mutation::execute_storage_partition_delete(args, json, context)?
+        }
+        StorageCommands::Quota(QuotaCommands::Set(args)) => {
+            mutation::execute_storage_quota_set(args, json, context)?
         }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?

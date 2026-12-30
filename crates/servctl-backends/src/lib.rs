@@ -13,6 +13,7 @@ mod storage;
 mod storage_fstab;
 mod storage_mutation;
 mod storage_partition;
+mod storage_quota;
 mod system;
 mod systemd;
 mod systemd_mutation;
@@ -41,6 +42,7 @@ pub use storage_mutation::{
 pub use storage_partition::{
     STORAGE_PARTITION_CREATE_OPERATION, STORAGE_PARTITION_DELETE_OPERATION, StoragePartitionBackend,
 };
+pub use storage_quota::{STORAGE_QUOTA_SET_OPERATION, StorageQuotaBackend};
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;
 pub use systemd_mutation::{

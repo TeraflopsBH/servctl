@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
     PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend, StorageFstabBackend,
-    StorageMutationBackend, StoragePartitionBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend,
+    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -144,6 +144,14 @@ pub enum MutationOperation {
     StoragePartitionDelete {
         device: String,
         partition: String,
+    },
+    StorageQuotaSet {
+        target: String,
+        user: String,
+        block_soft: String,
+        block_hard: String,
+        inode_soft: String,
+        inode_hard: String,
     },
     StorageFstabAdd {
         source: String,
@@ -355,6 +363,27 @@ fn parse_mutation_operation(
                 partition: string_parameter(parameters, "partition")?,
             }
         }
+        "storage.quota.set" => {
+            expect_parameter_keys(
+                parameters,
+                &[
+                    "target",
+                    "user",
+                    "block_soft",
+                    "block_hard",
+                    "inode_soft",
+                    "inode_hard",
+                ],
+            )?;
+            MutationOperation::StorageQuotaSet {
+                target: string_parameter(parameters, "target")?,
+                user: string_parameter(parameters, "user")?,
+                block_soft: string_parameter(parameters, "block_soft")?,
+                block_hard: string_parameter(parameters, "block_hard")?,
+                inode_soft: string_parameter(parameters, "inode_soft")?,
+                inode_hard: string_parameter(parameters, "inode_hard")?,
+            }
+        }
         "storage.fstab.add" => {
             expect_parameter_keys(parameters, &["source", "target"])?;
             MutationOperation::StorageFstabAdd {
@@ -438,6 +467,7 @@ pub struct Executor {
     storage_engine: MutationEngine<FileOperationStore, StorageMutationBackend>,
     fstab_engine: MutationEngine<FileOperationStore, StorageFstabBackend>,
     partition_engine: MutationEngine<FileOperationStore, StoragePartitionBackend>,
+    quota_engine: MutationEngine<FileOperationStore, StorageQuotaBackend>,
     repository_engine: MutationEngine<FileOperationStore, PackagesRepositoryBackend>,
 }
 
@@ -491,6 +521,10 @@ impl Executor {
             partition_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
                 StoragePartitionBackend::new(),
+            ),
+            quota_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                StorageQuotaBackend::new(),
             ),
             repository_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
@@ -873,6 +907,49 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.partition_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageQuotaSet {
+                target,
+                user,
+                block_soft,
+                block_hard,
+                inode_soft,
+                inode_hard,
+            } => {
+                let parse_limit = |value: String, name: &str| {
+                    value.parse::<u64>().map_err(|_| {
+                        ServctlError::invalid_input(format!("{name} must be an integer"))
+                    })
+                };
+                let plan = self.quota_engine.backend().plan_set(
+                    &target,
+                    &user,
+                    parse_limit(block_soft, "block_soft")?,
+                    parse_limit(block_hard, "block_hard")?,
+                    parse_limit(inode_soft, "inode_soft")?,
+                    parse_limit(inode_hard, "inode_hard")?,
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.quota_engine,
                     plan,
                     confirmation,
                     principal,

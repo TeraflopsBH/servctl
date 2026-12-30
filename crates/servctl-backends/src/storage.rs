@@ -205,10 +205,14 @@ pub(crate) fn parse_mountinfo(content: &str) -> Vec<MountEntry> {
         let target = unescape_mount_path(fields[4]);
         let fstype = fields[separator + 1].to_string();
         let source = unescape_mount_path(fields[separator + 2]);
+        // fields[5] is the per-mount option list; `ro` marks a read-only
+        // mount (it is the first option in procfs mountinfo).
+        let read_only = fields[5].split(',').any(|option| option == "ro");
         mounts.push(MountEntry {
             source,
             target,
             fstype,
+            read_only,
         });
     }
     mounts
