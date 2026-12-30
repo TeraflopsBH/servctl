@@ -135,3 +135,149 @@ class PackagingContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import shutil
+import subprocess
+
+RELEASE = ROOT / "packaging" / "release"
+
+
+def _repo_tools_available() -> bool:
+    return all(shutil.which(tool) for tool in ("gpg", "apt-ftparchive", "dpkg-deb"))
+
+
+@unittest.skipUnless(
+    _repo_tools_available(), "gnupg, apt-utils, and dpkg-dev are required"
+)
+class RepoSigningTests(unittest.TestCase):
+    """Functional build/sign/verify roundtrip with an ephemeral test key.
+
+    The production release key never enters these tests; an ephemeral
+    ed25519 key in a temporary GnuPG home stands in for it.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="servctl-repo-test-"))
+        self.gnupghome = self.tmp / "gnupg"
+        self.gnupghome.mkdir(mode=0o700)
+        self.gpg_env = {**os.environ, "GNUPGHOME": str(self.gnupghome)}
+        subprocess.run(
+            [
+                "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-generate-key",
+                "servctl repo test <repo-test@example.invalid>",
+                "ed25519", "sign", "never",
+            ],
+            env=self.gpg_env, check=True, capture_output=True,
+        )
+        listing = subprocess.run(
+            ["gpg", "--batch", "--with-colons", "--list-secret-keys"],
+            env=self.gpg_env, check=True, capture_output=True, text=True,
+        ).stdout
+        self.fpr = next(
+            line.split(":")[9]
+            for line in listing.splitlines()
+            if line.startswith("fpr")
+        )
+        public = subprocess.run(
+            ["gpg", "--batch", "--export", "--armor", self.fpr],
+            env=self.gpg_env, check=True, capture_output=True,
+        ).stdout
+        self.test_public_key = self.tmp / "test-public-key.asc"
+        self.test_public_key.write_bytes(public)
+        # A trivial architecture-all package to place in the repository.
+        pkg = self.tmp / "pkg"
+        (pkg / "DEBIAN").mkdir(parents=True)
+        (pkg / "usr/share/doc/repo-test").mkdir(parents=True)
+        (pkg / "DEBIAN/control").write_text(
+            "Package: repo-test\n"
+            "Version: 1.0\n"
+            "Architecture: all\n"
+            "Maintainer: Repo Test <repo-test@example.invalid>\n"
+            "Description: repository signing test package\n",
+            encoding="utf-8",
+        )
+        (pkg / "usr/share/doc/repo-test/readme").write_text(
+            "test\n", encoding="utf-8"
+        )
+        self.deb = self.tmp / "repo-test_1.0_all.deb"
+        subprocess.run(
+            ["dpkg-deb", "--build", str(pkg), str(self.deb)],
+            check=True, capture_output=True,
+        )
+        self.repo = self.tmp / "repo"
+        self.sign_env = {
+            **self.gpg_env,
+            "SERCTL_RELEASE_KEY_ID": self.fpr,
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, script, *args, env=None, check=True):
+        # The agent environment may inject an LD_LIBRARY_PATH that shadows
+        # the system libstdc++; native packaging tools need the system one.
+        clean_env = {
+            key: value
+            for key, value in (env or os.environ).items()
+            if key != "LD_LIBRARY_PATH"
+        }
+        return subprocess.run(
+            ["bash", str(RELEASE / script), str(self.repo), "stable", *args]
+            if script != "build_repo.sh"
+            else ["bash", str(RELEASE / script), str(self.repo), "stable", str(self.deb)],
+            env=clean_env, check=check, capture_output=True,
+        )
+
+    def _build_sign(self):
+        self._run("build_repo.sh")
+        self._run("sign_repo.sh", env=self.sign_env)
+
+    def test_build_sign_verify_roundtrip(self):
+        self._build_sign()
+        release = self.repo / "dists/stable/Release"
+        self.assertTrue(release.is_file())
+        self.assertTrue((self.repo / "dists/stable/Release.gpg").is_file())
+        self.assertTrue((self.repo / "dists/stable/InRelease").is_file())
+        packages = self.repo / "dists/stable/main/binary-amd64/Packages"
+        self.assertIn("Package: repo-test", packages.read_text(encoding="utf-8"))
+        self._run("verify_repo.sh", str(self.test_public_key))
+
+    def test_tampered_release_fails_verification(self):
+        self._build_sign()
+        release = self.repo / "dists/stable/Release"
+        with release.open("a", encoding="utf-8") as handle:
+            handle.write("tampered\n")
+        result = self._run(
+            "verify_repo.sh", str(self.test_public_key), check=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_release_has_no_self_hash_entry(self):
+        # Regression: redirecting apt-ftparchive output into
+        # dists/SUITE/Release made it hash its own partially-written file.
+        self._run("build_repo.sh")
+        release = (self.repo / "dists/stable/Release").read_text(encoding="utf-8")
+        for line in release.splitlines():
+            self.assertFalse(
+                line.rstrip().endswith(" Release"),
+                f"Release must not hash itself: {line!r}",
+            )
+        # Rebuild must be idempotent: no stale signature files hashed in.
+        self._run("build_repo.sh")
+        self._run("sign_repo.sh", env=self.sign_env)
+        self._run("build_repo.sh")
+        release = (self.repo / "dists/stable/Release").read_text(encoding="utf-8")
+        self.assertNotIn("Release.gpg", release)
+        self.assertNotIn("InRelease", release)
+        # The rebuild regenerated Release; re-sign before verifying.
+        self._run("sign_repo.sh", env=self.sign_env)
+        self._run("verify_repo.sh", str(self.test_public_key))
+
+    def test_committed_key_does_not_verify_test_repo(self):
+        self._build_sign()
+        # Default key is the committed production public key; the test
+        # repository is signed with an ephemeral key and must not verify.
+        result = self._run("verify_repo.sh", check=False)
+        self.assertNotEqual(result.returncode, 0)

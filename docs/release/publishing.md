@@ -48,6 +48,48 @@ gpg --import packaging/release/public-key.asc   # or fetch it from the repo
 gpg --verify servctl_0.1.0_amd64.deb.sig servctl_0.1.0_amd64.deb
 ```
 
+## APT repository
+
+Signed APT repository tooling (build/sign/verify), using the same release key
+custody as artifact signing:
+
+```sh
+# 1. Build the repository layout from built packages (apt-ftparchive;
+#    SERCTL_REPO_ARCH overrides the default amd64):
+packaging/release/build_repo.sh REPO_DIR stable servctl_0.1.0_amd64.deb
+
+# 2. Sign dists/stable/Release -> Release.gpg (detached) + InRelease
+#    (clearsigned). CI: SERCTL_RELEASE_SECRET_ASC / SERCTL_RELEASE_PASSPHRASE
+#    secrets; local: GNUPGHOME with the key + SERCTL_RELEASE_PASSPHRASE_FILE:
+packaging/release/sign_repo.sh REPO_DIR stable
+
+# 3. Verify both signatures against the committed public key
+#    (default) or a given armored public key:
+packaging/release/verify_repo.sh REPO_DIR stable [PUBLIC_KEY_ASC]
+```
+
+Layout: `pool/main/` holds the packages;
+`dists/stable/main/binary-ARCH/Packages{,.gz}` the indexes;
+`dists/stable/Release` the hash manifest (no self-entries; stale
+`Release.gpg`/`InRelease` are removed on rebuild so they are never hashed
+into a new Release).
+
+Consumers configure the repo with the committed public key:
+
+```sh
+cp packaging/release/public-key.asc /etc/apt/keyrings/servctl.asc
+echo "deb [signed-by=/etc/apt/keyrings/servctl.asc] https://example.invalid/servctl stable main" \
+    > /etc/apt/sources.list.d/servctl.list
+apt-get update
+```
+
+Production repository signing requires the owner to provide the release
+private key (same `SERCTL_RELEASE_*` CI secrets as artifact signing); the
+private key never enters the repository. End-to-end proof (Debian 13
+container, real apt client): signed repo installs packages; apt rejects a
+tampered `Packages.gz` (hash mismatch) and a broken `InRelease` signature.
+Covered by `RepoSigningTests` in `tests/packaging/test_packaging.py`.
+
 ## Release flow
 
 1. Tag `v0.1.0` on the release commit.
@@ -58,6 +100,7 @@ gpg --verify servctl_0.1.0_amd64.deb.sig servctl_0.1.0_amd64.deb
 
 ## Deferred
 
-A signed APT repository (Release/InRelease metadata signed with this key) is
-a documented follow-up increment; the current release distributes signed
-standalone `.deb` artifacts through GitHub Releases.
+Publishing the signed APT repository to a web endpoint (the repository
+layout, signing, and verification tooling above is complete and
+container-proven; hosting is a follow-up increment). The current release
+distributes signed standalone `.deb` artifacts through GitHub Releases.
