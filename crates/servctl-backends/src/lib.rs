@@ -1,6 +1,7 @@
 mod accounts;
 mod accounts_mutation;
 mod command;
+mod firewall_mutation;
 mod hostname;
 mod native_file;
 mod network;
@@ -23,6 +24,10 @@ mod virtual_device_mutation;
 pub use accounts::AccountsBackend;
 pub use accounts_mutation::{
     AccountsMutationBackend, CreateGroupParams, CreateUserParams, ModifyUserParams,
+};
+pub use firewall_mutation::{
+    FIREWALL_RULE_ADD_OPERATION, FIREWALL_RULE_REMOVE_OPERATION, FirewallMutationBackend,
+    FirewallRuleAddParams, FirewallRuleRemoveParams,
 };
 pub use hostname::{HOSTNAME_OPERATION, HostnameBackend, HostnameState, validate_hostname};
 pub use network::NetworkBackend;

@@ -186,8 +186,11 @@ enum NetworkCommands {
         #[command(subcommand)]
         action: Option<mutation::NetworkDnsCommands>,
     },
-    /// List nftables firewall tables, chains, and rules (read-only).
-    Firewall,
+    /// List nftables firewall tables, chains, and rules (read-only), or manage rules.
+    Firewall {
+        #[command(subcommand)]
+        action: Option<mutation::FirewallCommands>,
+    },
     /// List network virtual devices: bridges, VLANs, bonds (read-only).
     VirtualDevices,
     /// Run the persistent recovery unit for an original operation (internal).
@@ -707,7 +710,11 @@ fn execute_network(
                 }
             }
         }
-        NetworkCommands::Firewall => {
+        NetworkCommands::Firewall { action } => {
+            if let Some(inner) = action {
+                return mutation::execute_firewall(inner, json, context);
+            }
+            // No subcommand: list firewall (read-only).
             let tables = match engine.execute(ReadOperation::NetworkFirewall, context)? {
                 ReadOutput::NetworkFirewall(tables) => tables,
                 _ => {
@@ -737,6 +744,7 @@ fn execute_network(
                     }
                 }
             }
+            return Ok(());
         }
         NetworkCommands::VirtualDevices => {
             let devices = match engine.execute(ReadOperation::NetworkVirtualDevices, context)? {

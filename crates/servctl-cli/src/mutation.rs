@@ -68,6 +68,57 @@ pub enum VirtualDeviceCommands {
     Delete(VirtualDeviceDeleteArgs),
 }
 
+#[derive(Debug, Subcommand)]
+pub enum FirewallCommands {
+    /// Manage firewall rules.
+    #[command(subcommand)]
+    Rule(FirewallRuleCommands),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FirewallRuleCommands {
+    /// Add a firewall rule to the nftables config.
+    Add(FirewallRuleAddArgs),
+    /// Remove a firewall rule from the nftables config.
+    Remove(FirewallRuleRemoveArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FirewallRuleAddArgs {
+    /// Table name (e.g. "inet filter").
+    #[arg(long)]
+    table: String,
+    /// Chain name within the table.
+    #[arg(long)]
+    chain: String,
+    /// The nftables rule specification (e.g. "ip dport 443 accept").
+    rule: String,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a destructive plan (firewall changes can sever connectivity).
+    #[arg(long = "destructive-yes")]
+    destructive_yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FirewallRuleRemoveArgs {
+    /// Table name.
+    #[arg(long)]
+    table: String,
+    /// Chain name.
+    #[arg(long)]
+    chain: String,
+    /// The nftables rule specification to remove.
+    rule: String,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a destructive plan.
+    #[arg(long = "destructive-yes")]
+    destructive_yes: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct VirtualDeviceCreateArgs {
     /// Virtual device name (1-15 alphanumeric, '-', '_', '.').
@@ -167,6 +218,7 @@ type PartitionEngine = MutationEngine<FileOperationStore, StoragePartitionBacken
 type QuotaEngine = MutationEngine<FileOperationStore, StorageQuotaBackend>;
 type VirtualDeviceEngine =
     MutationEngine<FileOperationStore, servctl_backends::VirtualDeviceMutationBackend>;
+type FirewallEngine = MutationEngine<FileOperationStore, servctl_backends::FirewallMutationBackend>;
 type SubvolumeEngine = MutationEngine<FileOperationStore, StorageSubvolumeBackend>;
 type RepositoryEngine = MutationEngine<FileOperationStore, PackagesRepositoryBackend>;
 
@@ -1448,6 +1500,79 @@ fn execute_virtual_device_plan(
     emit_report(report, &plan, correlation_id, json)
 }
 
+pub fn execute_firewall(
+    command: FirewallCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let FirewallCommands::Rule(rule_cmd) = command;
+    let backend = servctl_backends::FirewallMutationBackend::new();
+    match rule_cmd {
+        FirewallRuleCommands::Add(args) => {
+            let plan = backend.plan_add(servctl_backends::FirewallRuleAddParams {
+                table: args.table,
+                chain: args.chain,
+                rule: args.rule,
+            })?;
+            if args.dry_run {
+                return emit_plan(&plan, json);
+            }
+            execute_firewall_plan(plan, args.destructive_yes, json, context)
+        }
+        FirewallRuleCommands::Remove(args) => {
+            let plan = backend.plan_remove(servctl_backends::FirewallRuleRemoveParams {
+                table: args.table,
+                chain: args.chain,
+                rule: args.rule,
+            })?;
+            if args.dry_run {
+                return emit_plan(&plan, json);
+            }
+            execute_firewall_plan(plan, args.destructive_yes, json, context)
+        }
+    }
+}
+
+fn execute_firewall_plan(
+    plan: OperationPlan,
+    destructive_yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::NetworkSet])?;
+    let now = now_unix()?;
+    let mut token = mutation_confirmation_token(&plan, &principal, false, destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let mut engine = new_firewall_engine();
+    let report = engine.execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
 fn execute_network_plan(
     plan: OperationPlan,
     yes: bool,
@@ -2018,6 +2143,13 @@ fn new_virtual_device_engine() -> VirtualDeviceEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         servctl_backends::VirtualDeviceMutationBackend::new(),
+    )
+}
+
+fn new_firewall_engine() -> FirewallEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        servctl_backends::FirewallMutationBackend::new(),
     )
 }
 
