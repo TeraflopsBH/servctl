@@ -9,8 +9,9 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    PackagesRepositoryBackend, PrincipalKind, QuotaLimits, StorageBackend, StorageFstabBackend,
-    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, SystemInfoBackend,
+    PackagesRepositoryBackend, PrincipalKind, QuotaLimits, SNAPSHOT_CREATE_OPERATION,
+    SUBVOLUME_CREATE_OPERATION, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend,
     SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
@@ -119,6 +120,7 @@ type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
 type FstabEngine = MutationEngine<FileOperationStore, StorageFstabBackend>;
 type PartitionEngine = MutationEngine<FileOperationStore, StoragePartitionBackend>;
 type QuotaEngine = MutationEngine<FileOperationStore, StorageQuotaBackend>;
+type SubvolumeEngine = MutationEngine<FileOperationStore, StorageSubvolumeBackend>;
 type RepositoryEngine = MutationEngine<FileOperationStore, PackagesRepositoryBackend>;
 
 #[derive(Debug, Args)]
@@ -783,6 +785,115 @@ pub fn execute_storage_quota_set(
         mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
     let correlation_id = CorrelationId::new();
     let report = new_quota_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
+pub struct StorageSubvolumeCreateArgs {
+    /// Absolute mount target of the btrfs/zfs filesystem.
+    target: String,
+    /// Name of the new subvolume (no path separators).
+    #[arg(long)]
+    name: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StorageSnapshotCreateArgs {
+    /// Absolute mount target of the btrfs/zfs filesystem.
+    target: String,
+    /// Source subvolume name (btrfs, relative to the target) or source
+    /// dataset name (zfs, the bound parent or one of its descendants).
+    #[arg(long)]
+    source: String,
+    /// Name of the new snapshot.
+    #[arg(long)]
+    name: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+/// Plan or apply one Btrfs/ZFS subvolume creation under the ADR-0011
+/// protected-target policy and the ADR-0018 recover-by-inverse policy.
+pub fn execute_storage_subvolume_create(
+    args: StorageSubvolumeCreateArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageSubvolumeBackend::new().plan_create(
+        SUBVOLUME_CREATE_OPERATION,
+        &args.target,
+        &args.name,
+        None,
+    )?;
+    execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
+}
+
+/// Plan or apply one Btrfs/ZFS snapshot creation under the ADR-0011
+/// protected-target policy and the ADR-0018 recover-by-inverse policy.
+pub fn execute_storage_snapshot_create(
+    args: StorageSnapshotCreateArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageSubvolumeBackend::new().plan_create(
+        SNAPSHOT_CREATE_OPERATION,
+        &args.target,
+        &args.name,
+        Some(&args.source),
+    )?;
+    execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
+}
+
+fn execute_subvolume_plan(
+    plan: servctl_core::OperationPlan,
+    dry_run: bool,
+    yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    if dry_run {
+        return emit_plan(&plan, json);
+    }
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix()?;
+    let mut token = mutation_confirmation_token(&plan, &principal, yes, false, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_subvolume_engine().execute(
         plan.clone(),
         &mutation_context,
         &principal,
@@ -1709,6 +1820,13 @@ fn new_quota_engine() -> QuotaEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         StorageQuotaBackend::new(),
+    )
+}
+
+fn new_subvolume_engine() -> SubvolumeEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        StorageSubvolumeBackend::new(),
     )
 }
 

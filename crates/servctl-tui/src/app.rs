@@ -140,6 +140,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "accounts user modify",
         summary: "apply with exact file recovery (root required)",
     },
+    OperationItem {
+        id: "storage subvolume create",
+        summary: "create with ADR-0018 inverse recovery (root required)",
+    },
+    OperationItem {
+        id: "storage snapshot create",
+        summary: "create with ADR-0018 inverse recovery (root required)",
+    },
 ];
 
 /// Map a read-only operation list index to its shared read-engine operation.

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, HostnameBackend, NetworkBackend,
     NetworkMutationBackend, PackageStatusBackend, PackagesMutationBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    StorageSubvolumeBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendDescriptor, Capability, ModuleDescriptor, ModuleRegistry, ReadOperation, RiskClass,
@@ -45,6 +45,7 @@ fn backend_descriptors() -> Vec<BackendDescriptor> {
         NetworkBackend::descriptor(),
         NetworkMutationBackend::descriptor(),
         StorageBackend::descriptor(),
+        StorageSubvolumeBackend::descriptor(),
     ]
 }
 

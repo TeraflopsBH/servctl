@@ -26,8 +26,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
-    PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind, QuotaLimits, StorageBackend,
-    StorageFstabBackend, StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend,
+    PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind, QuotaLimits,
+    SNAPSHOT_CREATE_OPERATION, SUBVOLUME_CREATE_OPERATION, StorageBackend, StorageFstabBackend,
+    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend,
     SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
@@ -155,6 +156,15 @@ pub enum MutationOperation {
         block_hard: String,
         inode_soft: String,
         inode_hard: String,
+    },
+    StorageSubvolumeCreate {
+        target: String,
+        name: String,
+    },
+    StorageSnapshotCreate {
+        target: String,
+        source: String,
+        name: String,
     },
     StorageFstabAdd {
         source: String,
@@ -404,6 +414,21 @@ fn parse_mutation_operation(
                 inode_hard: string_parameter(parameters, "inode_hard")?,
             }
         }
+        "storage.subvolume.create" => {
+            expect_parameter_keys(parameters, &["target", "name"])?;
+            MutationOperation::StorageSubvolumeCreate {
+                target: string_parameter(parameters, "target")?,
+                name: string_parameter(parameters, "name")?,
+            }
+        }
+        "storage.snapshot.create" => {
+            expect_parameter_keys(parameters, &["target", "source", "name"])?;
+            MutationOperation::StorageSnapshotCreate {
+                target: string_parameter(parameters, "target")?,
+                source: string_parameter(parameters, "source")?,
+                name: string_parameter(parameters, "name")?,
+            }
+        }
         "storage.fstab.add" => {
             expect_parameter_keys(parameters, &["source", "target"])?;
             MutationOperation::StorageFstabAdd {
@@ -488,6 +513,7 @@ pub struct Executor {
     fstab_engine: MutationEngine<FileOperationStore, StorageFstabBackend>,
     partition_engine: MutationEngine<FileOperationStore, StoragePartitionBackend>,
     quota_engine: MutationEngine<FileOperationStore, StorageQuotaBackend>,
+    subvolume_engine: MutationEngine<FileOperationStore, StorageSubvolumeBackend>,
     repository_engine: MutationEngine<FileOperationStore, PackagesRepositoryBackend>,
 }
 
@@ -545,6 +571,10 @@ impl Executor {
             quota_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
                 StorageQuotaBackend::new(),
+            ),
+            subvolume_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                StorageSubvolumeBackend::new(),
             ),
             repository_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
@@ -976,6 +1006,68 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.quota_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageSubvolumeCreate { target, name } => {
+                let plan = self.subvolume_engine.backend().plan_create(
+                    SUBVOLUME_CREATE_OPERATION,
+                    &target,
+                    &name,
+                    None,
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.subvolume_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageSnapshotCreate {
+                target,
+                source,
+                name,
+            } => {
+                let plan = self.subvolume_engine.backend().plan_create(
+                    SNAPSHOT_CREATE_OPERATION,
+                    &target,
+                    &name,
+                    Some(&source),
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.subvolume_engine,
                     plan,
                     confirmation,
                     principal,

@@ -195,6 +195,12 @@ enum StorageCommands {
     /// Inspect Btrfs/ZFS subvolumes and snapshots (M4-S5).
     #[command(subcommand)]
     Subvolumes(SubvolumeCommands),
+    /// Manage Btrfs/ZFS subvolume creation (M4-S5, ADR-0018 inverse recovery).
+    #[command(subcommand)]
+    Subvolume(SubvolumeMutationCommands),
+    /// Manage Btrfs/ZFS snapshot creation (M4-S5, ADR-0018 inverse recovery).
+    #[command(subcommand)]
+    Snapshot(SnapshotMutationCommands),
     /// Manage persistent fstab entries with destructive confirmation (M4-S2).
     #[command(subcommand)]
     Fstab(FstabCommands),
@@ -247,6 +253,18 @@ enum SubvolumeCommands {
     /// List subvolumes and snapshots on Btrfs/ZFS mounts (M4-S5
     /// increment 4a, read-only).
     List(SubvolumeListArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum SubvolumeMutationCommands {
+    /// Create a Btrfs/ZFS subvolume with ADR-0018 inverse recovery.
+    Create(mutation::StorageSubvolumeCreateArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum SnapshotMutationCommands {
+    /// Create a Btrfs/ZFS snapshot with ADR-0018 inverse recovery.
+    Create(mutation::StorageSnapshotCreateArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -783,6 +801,12 @@ fn execute_storage(
                     );
                 }
             }
+        }
+        StorageCommands::Subvolume(SubvolumeMutationCommands::Create(args)) => {
+            mutation::execute_storage_subvolume_create(args, json, context)?
+        }
+        StorageCommands::Snapshot(SnapshotMutationCommands::Create(args)) => {
+            mutation::execute_storage_snapshot_create(args, json, context)?
         }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?

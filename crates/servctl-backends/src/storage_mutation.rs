@@ -262,6 +262,58 @@ impl StorageMutationBackend {
         })
     }
 
+    /// Resolve a mount target to its underlying block device path.
+    /// For filesystems whose mountinfo source is a device path (for example
+    /// `/dev/vdb1`), returns that path directly. For filesystems whose
+    /// mountinfo source is not a device path (for example ZFS dataset
+    /// names), resolves the major:minor device number from the mountinfo
+    /// line through `/sys/dev/block/` to the device name.
+    pub(crate) fn resolve_mount_device(&self, target: &str) -> Result<String, ServctlError> {
+        let content = self.read_text("proc/self/mountinfo")?;
+        for line in content.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let Some(separator) = fields.iter().position(|field| *field == "-") else {
+                continue;
+            };
+            if fields.len() < 5 {
+                continue;
+            }
+            let mount_target = fields[4].replace("\\040", " ");
+            if mount_target != target {
+                continue;
+            }
+            // fields[2] is the major:minor device number (for example `0:10`).
+            let device_num = fields[2];
+            let Some((major, minor)) = device_num.split_once(':') else {
+                continue;
+            };
+            // If the source is already a device path, use it directly.
+            if fields.len() > separator + 2 {
+                let source = fields[separator + 2].replace("\\040", " ");
+                if source.starts_with("/dev/") {
+                    return Ok(source);
+                }
+            }
+            // Otherwise resolve through /sys/dev/block/major:minor/uevent.
+            let uevent_path = format!("sys/dev/block/{major}:{minor}/uevent");
+            let uevent = self.read_text(&uevent_path)?;
+            for uevent_line in uevent.lines() {
+                if let Some(devname) = uevent_line.strip_prefix("DEVNAME=") {
+                    return Ok(format!("/dev/{devname}"));
+                }
+            }
+            return Err(ServctlError::new(
+                ErrorCode::StateUnavailable,
+                format!(
+                    "cannot resolve device for mount target {target} (major:minor {device_num})"
+                ),
+            ));
+        }
+        Err(ServctlError::invalid_input(format!(
+            "mount target {target} not found in mountinfo"
+        )))
+    }
+
     fn holders(&self, name: &str) -> Result<Vec<String>, ServctlError> {
         if !valid_device_name(name) {
             return Err(ServctlError::new(
