@@ -1,15 +1,20 @@
-//! M4-S2 increment 1: `storage.mount.set` (live mount of a block device).
+//! M4-S2/M4-S4: `storage.mount.set`, `storage.unmount.set`, and
+//! `storage.format.set` (live mount, unmount, and filesystem formatting).
 //!
 //! Implements the owner-approved ADR-0011 protected storage target policy:
-//! root/boot/swap/held/unbound targets are refused through the shared core
-//! policy (`servctl_core::storage_policy`), every plan binds its target by
-//! device path + filesystem UUID + device size + mount table entry and
+//! root/boot/swap/held/root-disk/unbound targets are refused through the
+//! shared core policy (`servctl_core::storage_policy`), every plan binds
+//! its target by device path + filesystem UUID + device size + mount table
+//! entry (format plans additionally bind the filesystem type) and
 //! revalidates them immediately before the native action (`stale_plan` on
 //! drift), and storage mutations require typed destructive confirmation.
 //!
 //! Mount is recoverable by the inverse `umount`: previous mount state is
 //! journaled as ADR-0013 runtime evidence and linked or automatic recovery
-//! restores it through inverse native operations only.
+//! restores it through inverse native operations only. Formatting is
+//! irreversible under ADR-0016: the previous filesystem identity is
+//! journaled as evidence, and recovery is operator-driven only through a
+//! new linked operation — servctl never automatically reformats.
 //!
 //! Apply is default-closed: it requires the `storage-apply-test` Cargo
 //! feature, the disposable M4-N5 VM identity (DMI product UUID), and a
@@ -23,8 +28,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use servctl_core::storage_policy::{
-    DeviceIdentity, StorageSafetySnapshot, TargetAssessment, assess_mount_target,
-    assess_unmount_target, binding_device_missing, binding_drift,
+    DeviceIdentity, StorageSafetySnapshot, TargetAssessment, assess_format_target,
+    assess_mount_target, assess_unmount_target, binding_device_missing, binding_drift,
 };
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ErrorCode, ExecutionContext, MountEntry,
@@ -44,6 +49,24 @@ const MAX_LSBLK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STORAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const STORAGE_MOUNT_OPERATION: &str = "storage.mount.set";
 pub const STORAGE_UNMOUNT_OPERATION: &str = "storage.unmount.set";
+pub const STORAGE_FORMAT_OPERATION: &str = "storage.format.set";
+
+/// Filesystem types supported by `storage.format.set` (ADR-0016): a fixed
+/// allowlist mapped to the native mkfs helper, never free-form arguments.
+const FORMAT_FILESYSTEMS: [(&str, &str); 4] = [
+    ("ext4", "/usr/sbin/mkfs.ext4"),
+    ("xfs", "/usr/sbin/mkfs.xfs"),
+    ("btrfs", "/usr/sbin/mkfs.btrfs"),
+    ("vfat", "/usr/sbin/mkfs.vfat"),
+];
+
+/// Native mkfs helper for an allowed filesystem type.
+fn format_mkfs_command(filesystem: &str) -> Option<&'static str> {
+    FORMAT_FILESYSTEMS
+        .iter()
+        .find(|(name, _)| *name == filesystem)
+        .map(|(_, command)| *command)
+}
 
 /// Disposable M4-N5 VM identity (ADR-0009 test isolation).
 const STORAGE_APPLY_TEST_VM_UUID: &str = "e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c";
@@ -72,18 +95,24 @@ fn compute_request_digest(
     Ok(digest_bytes(&bytes))
 }
 
-/// Validate a device path and mount target without touching native state.
-fn validate_paths(source: &str, target: &str) -> Result<(), ServctlError> {
+/// Validate a device path without touching native state.
+fn validate_device_path(source: &str) -> Result<(), ServctlError> {
     let Some(name) = source.strip_prefix("/dev/") else {
         return Err(ServctlError::invalid_input(
-            "storage mount source must be a device path below /dev",
+            "storage source must be a device path below /dev",
         ));
     };
     if !valid_device_name(name) || name.contains('/') {
         return Err(ServctlError::invalid_input(
-            "storage mount source has an invalid device name",
+            "storage source has an invalid device name",
         ));
     }
+    Ok(())
+}
+
+/// Validate a device path and mount target without touching native state.
+fn validate_paths(source: &str, target: &str) -> Result<(), ServctlError> {
+    validate_device_path(source)?;
     if !target.starts_with('/') || target.len() > 4096 || target.contains("..") {
         return Err(ServctlError::invalid_input(
             "storage mount target must be an absolute path without traversal",
@@ -129,6 +158,48 @@ impl MountState {
     }
 }
 
+/// Filesystem identity of one device, bound by a format plan. The UUID is
+/// part of the identity because every mkfs run assigns a fresh one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FormatState {
+    filesystem: Option<String>,
+    fs_uuid: Option<String>,
+}
+
+impl FormatState {
+    fn canonical_bytes(&self) -> Vec<u8> {
+        format!(
+            "filesystem={}\nuuid={}\n",
+            self.filesystem.as_deref().unwrap_or("none"),
+            self.fs_uuid.as_deref().unwrap_or("none"),
+        )
+        .into_bytes()
+    }
+
+    fn digest(&self) -> String {
+        digest_bytes(&self.canonical_bytes())
+    }
+
+    fn fingerprint(&self, source: &str) -> StateFingerprint {
+        StateFingerprint {
+            resource_key: source.to_string(),
+            digest: self.digest(),
+        }
+    }
+
+    /// Type-only identity used for post-format verification: mkfs assigns a
+    /// fresh UUID, so verification compares the filesystem type only.
+    fn type_digest(&self) -> String {
+        digest_bytes(
+            format!(
+                "filesystem={}\n",
+                self.filesystem.as_deref().unwrap_or("none")
+            )
+            .as_bytes(),
+        )
+    }
+}
+
 pub struct StorageMutationBackend {
     runner: Box<dyn CommandRunner>,
     pub(crate) root: PathBuf,
@@ -152,19 +223,27 @@ impl StorageMutationBackend {
         BackendDescriptor {
             id: "storage-native-mutation",
             version: "0.1.0",
-            description: "ADR-0011 protected storage mount/unmount mutations with stable binding and inverse recovery",
-            operations: vec![STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION],
+            description: "ADR-0011 protected storage mount/unmount/format mutations with stable binding; format is irreversible under ADR-0016",
+            operations: vec![
+                STORAGE_MOUNT_OPERATION,
+                STORAGE_UNMOUNT_OPERATION,
+                STORAGE_FORMAT_OPERATION,
+            ],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 LSBLK_COMMAND,
                 MOUNT_COMMAND,
                 UMOUNT_COMMAND,
+                "/usr/sbin/mkfs.ext4",
+                "/usr/sbin/mkfs.xfs",
+                "/usr/sbin/mkfs.btrfs",
+                "/usr/sbin/mkfs.vfat",
                 "/proc/self/mountinfo",
                 "/proc/swaps",
                 "/sys/class/block",
             ],
             lock_scope: "host-wide-servctl-mutation",
-            recovery: "journaled-previous-state-inverse-umount",
+            recovery: "journaled-previous-state-inverse-umount; format-irreversible-operator-recovery",
             interrupt_policy: "bounded-native-command; uncertain-outcome-reconciliation",
         }
     }
@@ -267,6 +346,26 @@ impl StorageMutationBackend {
         })
     }
 
+    /// Current filesystem identity of a device from a fresh native
+    /// snapshot.
+    fn read_format_state(&self, source: &str) -> Result<FormatState, ServctlError> {
+        let snapshot = self.safety_snapshot()?;
+        let device = snapshot
+            .devices
+            .iter()
+            .find(|device| device.path == source)
+            .ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateUnavailable,
+                    format!("device {source} is not present in the block device inventory"),
+                )
+            })?;
+        Ok(FormatState {
+            filesystem: device.filesystem.clone(),
+            fs_uuid: device.fs_uuid.clone(),
+        })
+    }
+
     /// Disposable VM identity check shared with the fstab backend.
     pub(crate) fn test_vm_identity_matches(&self) -> bool {
         if !cfg!(any(feature = "storage-apply-test", test)) {
@@ -303,9 +402,6 @@ impl StorageMutationBackend {
         let source = plan.parameters.get("source").ok_or_else(|| {
             ServctlError::invalid_input("storage plan is missing the source parameter")
         })?;
-        let target = plan.parameters.get("target").ok_or_else(|| {
-            ServctlError::invalid_input("storage plan is missing the target parameter")
-        })?;
         let snapshot = self.safety_snapshot()?;
         if binding_device_missing(&snapshot, source) {
             return Err(ServctlError::new(
@@ -328,8 +424,47 @@ impl StorageMutationBackend {
             return Err(ServctlError::new(ErrorCode::StalePlan, drift));
         }
         let assessment = match plan.operation_type.as_str() {
-            STORAGE_MOUNT_OPERATION => assess_mount_target(&snapshot, source, target),
-            STORAGE_UNMOUNT_OPERATION => assess_unmount_target(&snapshot, source, target),
+            STORAGE_MOUNT_OPERATION | STORAGE_UNMOUNT_OPERATION => {
+                let target = plan.parameters.get("target").ok_or_else(|| {
+                    ServctlError::invalid_input("storage plan is missing the target parameter")
+                })?;
+                if plan.operation_type == STORAGE_MOUNT_OPERATION {
+                    assess_mount_target(&snapshot, source, target)
+                } else {
+                    assess_unmount_target(&snapshot, source, target)
+                }
+            }
+            STORAGE_FORMAT_OPERATION => {
+                // The bound filesystem type must also match: a format plan
+                // binds the current filesystem identity, and any drift
+                // since plan time is refused.
+                let expected_fstype = plan
+                    .parameters
+                    .get("device_fstype")
+                    .map(String::as_str)
+                    .ok_or_else(|| {
+                        ServctlError::invalid_input(
+                            "storage plan is missing the filesystem type binding",
+                        )
+                    })?;
+                let device = snapshot
+                    .devices
+                    .iter()
+                    .find(|device| device.path == source.as_str())
+                    .ok_or_else(|| {
+                        ServctlError::new(ErrorCode::StalePlan, "bound device disappeared")
+                    })?;
+                let current_fstype = device.filesystem.as_deref().unwrap_or("none");
+                if current_fstype != expected_fstype {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        format!(
+                            "filesystem type of {source} changed since plan time (was {expected_fstype}, now {current_fstype})"
+                        ),
+                    ));
+                }
+                assess_format_target(&snapshot, source)
+            }
             _ => {
                 return Err(ServctlError::invalid_input(
                     "storage backend received a different operation type",
@@ -494,63 +629,203 @@ impl StorageMutationBackend {
         .bind()
     }
 
-    fn validate_plan(&self, plan: &OperationPlan) -> Result<(String, String), ServctlError> {
-        plan.validate_mutation()?;
-        plan.verify_digest()?;
-        let expected_action = match plan.operation_type.as_str() {
-            STORAGE_MOUNT_OPERATION => "mount",
-            STORAGE_UNMOUNT_OPERATION => "unmount",
-            _ => {
+    /// Build the typed format plan (ADR-0016). The plan binds the device by
+    /// path + current filesystem UUID + size + filesystem type and refuses
+    /// every protected or in-use target through the shared core policy,
+    /// including any partition on the root disk. Formatting is irreversible:
+    /// the plan carries irreversible risk, manual-intervention recovery, and
+    /// typed destructive confirmation.
+    pub fn plan_format(
+        &self,
+        source: &str,
+        filesystem: &str,
+    ) -> Result<OperationPlan, ServctlError> {
+        validate_device_path(source)?;
+        if format_mkfs_command(filesystem).is_none() {
+            return Err(ServctlError::invalid_input(format!(
+                "unsupported filesystem type {filesystem}; allowed types: ext4, xfs, btrfs, vfat"
+            )));
+        }
+        let snapshot = self.safety_snapshot()?;
+        match assess_format_target(&snapshot, source) {
+            TargetAssessment::Allowed => {}
+            TargetAssessment::Refused(reasons) => {
                 return Err(ServctlError::invalid_input(
-                    "storage backend received a different operation type",
+                    TargetAssessment::refusal_message(&reasons),
                 ));
             }
+        }
+        let device = snapshot
+            .devices
+            .iter()
+            .find(|device| device.path == source)
+            .ok_or_else(|| ServctlError::invalid_input("source device is not present"))?;
+        let current = FormatState {
+            filesystem: device.filesystem.clone(),
+            fs_uuid: device.fs_uuid.clone(),
         };
+        let desired = FormatState {
+            filesystem: Some(filesystem.to_string()),
+            fs_uuid: None,
+        };
+        let parameters = BTreeMap::from([
+            ("source".to_string(), source.to_string()),
+            ("filesystem".to_string(), filesystem.to_string()),
+            (
+                "device_uuid".to_string(),
+                device.fs_uuid.clone().unwrap_or_else(|| "none".to_string()),
+            ),
+            ("device_size".to_string(), device.size_bytes.to_string()),
+            (
+                "device_fstype".to_string(),
+                device
+                    .filesystem
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+        ]);
+        let request_digest = compute_request_digest(STORAGE_FORMAT_OPERATION, &parameters)?;
+        OperationPlan {
+            schema_version: 1,
+            operation_id: servctl_core::OperationId::new(),
+            operation_type: STORAGE_FORMAT_OPERATION.to_string(),
+            request_digest,
+            parameters,
+            recovery_of: None,
+            changes: vec![PlannedChange {
+                resource_key: source.to_string(),
+                action: "format".to_string(),
+                before_digest: current.digest(),
+                after_digest: desired.type_digest(),
+                summary: format!(
+                    "format {source} as {filesystem} with explicit destructive confirmation; formatting is irreversible (ADR-0016) and recovery is operator-driven only"
+                ),
+            }],
+            resource_keys: vec![source.to_string()],
+            preconditions: vec![current.fingerprint(source)],
+            capabilities: vec![Capability::StorageSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: servctl_core::RiskClass::Irreversible,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::ManualIntervention,
+            confirmation: servctl_core::ConfirmationPolicy::Destructive,
+            summary: format!("format {source} as {filesystem}"),
+            plan_digest: String::new(),
+        }
+        .bind()
+    }
+
+    fn validate_plan(&self, plan: &OperationPlan) -> Result<ValidatedStoragePlan, ServctlError> {
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
         let source = plan.parameters.get("source").cloned().ok_or_else(|| {
             ServctlError::invalid_input("storage plan is missing the source parameter")
         })?;
-        let target = plan.parameters.get("target").cloned().ok_or_else(|| {
-            ServctlError::invalid_input("storage plan is missing the target parameter")
-        })?;
-        validate_paths(&source, &target)?;
-        if plan.parameters.len() != 4
-            || !plan.parameters.contains_key("device_uuid")
-            || plan
-                .parameters
-                .get("device_size")
-                .and_then(|size| size.parse::<u64>().ok())
-                .is_none()
-            || plan.request_digest
-                != compute_request_digest(&plan.operation_type, &plan.parameters)?
-        {
-            return Err(ServctlError::new(
-                ErrorCode::StalePlan,
-                "storage request digest does not match typed parameters",
-            ));
+        match plan.operation_type.as_str() {
+            STORAGE_MOUNT_OPERATION | STORAGE_UNMOUNT_OPERATION => {
+                let unmount = plan.operation_type == STORAGE_UNMOUNT_OPERATION;
+                let expected_action = if unmount { "unmount" } else { "mount" };
+                let target = plan.parameters.get("target").cloned().ok_or_else(|| {
+                    ServctlError::invalid_input("storage plan is missing the target parameter")
+                })?;
+                validate_paths(&source, &target)?;
+                if plan.parameters.len() != 4
+                    || !plan.parameters.contains_key("device_uuid")
+                    || plan
+                        .parameters
+                        .get("device_size")
+                        .and_then(|size| size.parse::<u64>().ok())
+                        .is_none()
+                    || plan.request_digest
+                        != compute_request_digest(&plan.operation_type, &plan.parameters)?
+                {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "storage request digest does not match typed parameters",
+                    ));
+                }
+                if plan.resource_keys != vec![target.clone()]
+                    || plan.preconditions.len() != 1
+                    || plan.preconditions[0].resource_key != target
+                    || plan.changes.len() != 1
+                    || plan.changes[0].resource_key != target
+                    || plan.changes[0].action != expected_action
+                {
+                    return Err(ServctlError::invalid_input(
+                        "storage plan has unexpected resources or changes",
+                    ));
+                }
+                if plan.capabilities != vec![Capability::StorageSet]
+                    || plan.required_privileges != PrivilegeLevel::RootOrSudo
+                    || plan.risk != servctl_core::RiskClass::Recoverable
+                    || plan.verification != VerificationPolicy::NativeReadback
+                    || plan.recovery != RecoveryPolicy::RestorePreviousState
+                    || plan.confirmation != servctl_core::ConfirmationPolicy::Destructive
+                {
+                    return Err(ServctlError::invalid_input(
+                        "storage plan has unsupported safety or recovery policy",
+                    ));
+                }
+                Ok(ValidatedStoragePlan::MountUnmount {
+                    source,
+                    target,
+                    unmount,
+                })
+            }
+            STORAGE_FORMAT_OPERATION => {
+                let filesystem = plan.parameters.get("filesystem").cloned().ok_or_else(|| {
+                    ServctlError::invalid_input("storage plan is missing the filesystem parameter")
+                })?;
+                validate_device_path(&source)?;
+                if format_mkfs_command(&filesystem).is_none() {
+                    return Err(ServctlError::invalid_input(
+                        "storage plan has an unsupported filesystem type",
+                    ));
+                }
+                if plan.parameters.len() != 5
+                    || !plan.parameters.contains_key("device_uuid")
+                    || !plan.parameters.contains_key("device_fstype")
+                    || plan
+                        .parameters
+                        .get("device_size")
+                        .and_then(|size| size.parse::<u64>().ok())
+                        .is_none()
+                    || plan.request_digest
+                        != compute_request_digest(&plan.operation_type, &plan.parameters)?
+                {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "storage request digest does not match typed parameters",
+                    ));
+                }
+                if plan.resource_keys != vec![source.clone()]
+                    || plan.preconditions.len() != 1
+                    || plan.preconditions[0].resource_key != source
+                    || plan.changes.len() != 1
+                    || plan.changes[0].resource_key != source
+                    || plan.changes[0].action != "format"
+                {
+                    return Err(ServctlError::invalid_input(
+                        "storage plan has unexpected resources or changes",
+                    ));
+                }
+                if plan.capabilities != vec![Capability::StorageSet]
+                    || plan.required_privileges != PrivilegeLevel::RootOrSudo
+                    || plan.risk != servctl_core::RiskClass::Irreversible
+                    || plan.verification != VerificationPolicy::NativeReadback
+                    || plan.recovery != RecoveryPolicy::ManualIntervention
+                    || plan.confirmation != servctl_core::ConfirmationPolicy::Destructive
+                {
+                    return Err(ServctlError::invalid_input(
+                        "storage plan has unsupported safety or recovery policy",
+                    ));
+                }
+                Ok(ValidatedStoragePlan::Format { source, filesystem })
+            }
+            _ => Err(ServctlError::invalid_input(
+                "storage backend received a different operation type",
+            )),
         }
-        if plan.resource_keys != vec![target.clone()]
-            || plan.preconditions.len() != 1
-            || plan.preconditions[0].resource_key != target
-            || plan.changes.len() != 1
-            || plan.changes[0].resource_key != target
-            || plan.changes[0].action != expected_action
-        {
-            return Err(ServctlError::invalid_input(
-                "storage plan has unexpected resources or changes",
-            ));
-        }
-        if plan.capabilities != vec![Capability::StorageSet]
-            || plan.required_privileges != PrivilegeLevel::RootOrSudo
-            || plan.risk != servctl_core::RiskClass::Recoverable
-            || plan.verification != VerificationPolicy::NativeReadback
-            || plan.recovery != RecoveryPolicy::RestorePreviousState
-            || plan.confirmation != servctl_core::ConfirmationPolicy::Destructive
-        {
-            return Err(ServctlError::invalid_input(
-                "storage plan has unsupported safety or recovery policy",
-            ));
-        }
-        Ok((source, target))
     }
 
     fn run_native(
@@ -559,11 +834,21 @@ impl StorageMutationBackend {
         args: &[&str],
         sensitive: bool,
     ) -> Result<CommandOutput, ServctlError> {
+        self.run_native_with_timeout(program, args, sensitive, 120)
+    }
+
+    fn run_native_with_timeout(
+        &self,
+        program: &str,
+        args: &[&str],
+        sensitive: bool,
+        timeout_seconds: u64,
+    ) -> Result<CommandOutput, ServctlError> {
         let request = CommandRequest {
             program: PathBuf::from(program),
             args: args.iter().map(|arg| arg.to_string()).collect(),
             max_output_bytes: 1024 * 1024,
-            timeout_seconds: 120,
+            timeout_seconds,
         };
         if sensitive {
             self.runner.run_sensitive(request)
@@ -573,14 +858,33 @@ impl StorageMutationBackend {
     }
 }
 
+/// A validated storage mutation plan, typed by operation.
+enum ValidatedStoragePlan {
+    MountUnmount {
+        source: String,
+        target: String,
+        unmount: bool,
+    },
+    Format {
+        source: String,
+        filesystem: String,
+    },
+}
+
 impl MutationBackend for StorageMutationBackend {
     fn inspect(
         &mut self,
         plan: &OperationPlan,
         _context: &dyn ReadContext,
     ) -> Result<Vec<StateFingerprint>, ServctlError> {
-        let (source, target) = self.validate_plan(plan)?;
-        Ok(vec![self.read_mount_state(&source, &target)?.fingerprint()])
+        match self.validate_plan(plan)? {
+            ValidatedStoragePlan::MountUnmount { source, target, .. } => {
+                Ok(vec![self.read_mount_state(&source, &target)?.fingerprint()])
+            }
+            ValidatedStoragePlan::Format { source, .. } => {
+                Ok(vec![self.read_format_state(&source)?.fingerprint(&source)])
+            }
+        }
     }
 
     fn recovery_material(
@@ -589,7 +893,7 @@ impl MutationBackend for StorageMutationBackend {
         _context: &dyn ReadContext,
     ) -> Result<servctl_core::RecoveryMaterial, ServctlError> {
         Err(ServctlError::unsupported(
-            "storage mount operations use ADR-0013 runtime evidence and inverse umount recovery",
+            "storage mutations use ADR-0013 runtime evidence; formatting is irreversible (ADR-0016) with operator-driven recovery only",
         ))
     }
 
@@ -598,45 +902,86 @@ impl MutationBackend for StorageMutationBackend {
         plan: &OperationPlan,
         _context: &mut ExecutionContext,
     ) -> Result<ApplyOutcome, ServctlError> {
-        let (source, target) = self.validate_plan(plan)?;
-        self.require_apply_gate(&source)?;
-        self.revalidate(plan)?;
-        let before = self.read_mount_state(&source, &target)?;
-        if before.digest() != plan.preconditions[0].digest {
-            return Err(ServctlError::new(
-                ErrorCode::StalePlan,
-                "current mount state does not match the approved plan preconditions",
-            ));
-        }
-        let unmount = plan.operation_type == STORAGE_UNMOUNT_OPERATION;
-        let desired = MountState {
-            source: source.clone(),
-            target: target.clone(),
-            mounted: !unmount,
-        };
-        if before.digest() == desired.digest() {
-            return Ok(ApplyOutcome::NoChange);
-        }
-        let output = if unmount {
-            self.run_native(UMOUNT_COMMAND, &[&target], false)?
-        } else {
-            self.run_native(MOUNT_COMMAND, &[&source, &target], false)?
-        };
-        if !output.success() {
-            return Err(ServctlError::new(
-                ErrorCode::ExecutionFailed,
-                format!(
-                    "native storage {} failed: {}",
-                    if unmount { "umount" } else { "mount" },
-                    output.stderr.trim()
-                ),
-            ));
-        }
-        let after = self.read_mount_state(&source, &target)?;
-        if after.digest() == before.digest() {
-            Ok(ApplyOutcome::NoChange)
-        } else {
-            Ok(ApplyOutcome::Changed)
+        match self.validate_plan(plan)? {
+            ValidatedStoragePlan::MountUnmount {
+                source,
+                target,
+                unmount,
+            } => {
+                self.require_apply_gate(&source)?;
+                self.revalidate(plan)?;
+                let before = self.read_mount_state(&source, &target)?;
+                if before.digest() != plan.preconditions[0].digest {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "current mount state does not match the approved plan preconditions",
+                    ));
+                }
+                let desired = MountState {
+                    source: source.clone(),
+                    target: target.clone(),
+                    mounted: !unmount,
+                };
+                if before.digest() == desired.digest() {
+                    return Ok(ApplyOutcome::NoChange);
+                }
+                let output = if unmount {
+                    self.run_native(UMOUNT_COMMAND, &[&target], false)?
+                } else {
+                    self.run_native(MOUNT_COMMAND, &[&source, &target], false)?
+                };
+                if !output.success() {
+                    return Err(ServctlError::new(
+                        ErrorCode::ExecutionFailed,
+                        format!(
+                            "native storage {} failed: {}",
+                            if unmount { "umount" } else { "mount" },
+                            output.stderr.trim()
+                        ),
+                    ));
+                }
+                let after = self.read_mount_state(&source, &target)?;
+                if after.digest() == before.digest() {
+                    Ok(ApplyOutcome::NoChange)
+                } else {
+                    Ok(ApplyOutcome::Changed)
+                }
+            }
+            ValidatedStoragePlan::Format { source, filesystem } => {
+                self.require_apply_gate(&source)?;
+                self.revalidate(plan)?;
+                let before = self.read_format_state(&source)?;
+                if before.digest() != plan.preconditions[0].digest {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "current filesystem identity does not match the approved plan preconditions",
+                    ));
+                }
+                // Formatting always rewrites the filesystem (a fresh UUID is
+                // assigned), so there is no no_change outcome here; identical
+                // replays are reconciled by the engine before apply.
+                let mkfs = format_mkfs_command(&filesystem).ok_or_else(|| {
+                    ServctlError::invalid_input("storage plan has an unsupported filesystem type")
+                })?;
+                let output = self.run_native_with_timeout(mkfs, &[&source], false, 600)?;
+                if !output.success() {
+                    // Irreversible under ADR-0016: a failed mkfs ends truthfully
+                    // as failed; servctl never automatically reformats.
+                    return Err(ServctlError::new(
+                        ErrorCode::ExecutionFailed,
+                        format!("native format failed: {}", output.stderr.trim()),
+                    ));
+                }
+                let after = self.read_format_state(&source)?;
+                if after.filesystem.as_deref() == Some(filesystem.as_str()) {
+                    Ok(ApplyOutcome::Changed)
+                } else {
+                    Err(ServctlError::new(
+                        ErrorCode::ExecutionFailed,
+                        "format readback does not show the requested filesystem type",
+                    ))
+                }
+            }
         }
     }
 
@@ -645,17 +990,32 @@ impl MutationBackend for StorageMutationBackend {
         plan: &OperationPlan,
         _context: &dyn ReadContext,
     ) -> Result<Verification, ServctlError> {
-        let (source, target) = self.validate_plan(plan)?;
-        let current = self.read_mount_state(&source, &target)?;
-        let status = if current.digest() == plan.changes[0].after_digest {
-            VerificationStatus::Matches
-        } else {
-            VerificationStatus::Mismatch
-        };
-        Ok(Verification {
-            status,
-            fingerprints: vec![current.fingerprint()],
-        })
+        match self.validate_plan(plan)? {
+            ValidatedStoragePlan::MountUnmount { source, target, .. } => {
+                let current = self.read_mount_state(&source, &target)?;
+                let status = if current.digest() == plan.changes[0].after_digest {
+                    VerificationStatus::Matches
+                } else {
+                    VerificationStatus::Mismatch
+                };
+                Ok(Verification {
+                    status,
+                    fingerprints: vec![current.fingerprint()],
+                })
+            }
+            ValidatedStoragePlan::Format { source, .. } => {
+                let current = self.read_format_state(&source)?;
+                let status = if current.type_digest() == plan.changes[0].after_digest {
+                    VerificationStatus::Matches
+                } else {
+                    VerificationStatus::Mismatch
+                };
+                Ok(Verification {
+                    status,
+                    fingerprints: vec![current.fingerprint(&source)],
+                })
+            }
+        }
     }
 
     fn recover(
@@ -664,7 +1024,7 @@ impl MutationBackend for StorageMutationBackend {
         _context: &mut ExecutionContext,
     ) -> Result<RecoveryOutcome, ServctlError> {
         Err(ServctlError::unsupported(
-            "storage mount operations use ADR-0013 runtime evidence and inverse umount recovery",
+            "storage mount operations use ADR-0013 runtime evidence and inverse umount recovery; formatting is irreversible (ADR-0016) and recovery is operator-driven only through a new linked operation",
         ))
     }
 
@@ -677,21 +1037,48 @@ impl MutationBackend for StorageMutationBackend {
         plan: &OperationPlan,
         _context: &dyn ReadContext,
     ) -> Result<BTreeMap<String, String>, ServctlError> {
-        let (source, target) = self.validate_plan(plan)?;
-        self.revalidate(plan)?;
-        let current = self.read_mount_state(&source, &target)?;
-        if current.digest() != plan.preconditions[0].digest {
-            return Err(ServctlError::new(
-                ErrorCode::StalePlan,
-                "current mount state does not match the approved plan preconditions",
-            ));
+        match self.validate_plan(plan)? {
+            ValidatedStoragePlan::MountUnmount { source, target, .. } => {
+                self.revalidate(plan)?;
+                let current = self.read_mount_state(&source, &target)?;
+                if current.digest() != plan.preconditions[0].digest {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "current mount state does not match the approved plan preconditions",
+                    ));
+                }
+                Ok(BTreeMap::from([
+                    ("source".to_string(), source),
+                    ("target".to_string(), target),
+                    ("mounted".to_string(), current.mounted.to_string()),
+                    ("actual_source".to_string(), current.source),
+                ]))
+            }
+            ValidatedStoragePlan::Format { source, .. } => {
+                self.revalidate(plan)?;
+                let current = self.read_format_state(&source)?;
+                if current.digest() != plan.preconditions[0].digest {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "current filesystem identity does not match the approved plan preconditions",
+                    ));
+                }
+                // ADR-0016: the previous filesystem identity is journaled as
+                // evidence for operator-driven recovery; values are never
+                // empty ("none" marks an absent identity).
+                Ok(BTreeMap::from([
+                    ("source".to_string(), source),
+                    (
+                        "filesystem".to_string(),
+                        current.filesystem.unwrap_or_else(|| "none".to_string()),
+                    ),
+                    (
+                        "fs_uuid".to_string(),
+                        current.fs_uuid.unwrap_or_else(|| "none".to_string()),
+                    ),
+                ]))
+            }
         }
-        Ok(BTreeMap::from([
-            ("source".to_string(), source),
-            ("target".to_string(), target),
-            ("mounted".to_string(), current.mounted.to_string()),
-            ("actual_source".to_string(), current.source),
-        ]))
     }
 
     fn recover_runtime(
@@ -700,7 +1087,16 @@ impl MutationBackend for StorageMutationBackend {
         evidence: &BTreeMap<String, String>,
         _context: &mut ExecutionContext,
     ) -> Result<RecoveryOutcome, ServctlError> {
-        let (source, target) = self.validate_plan(plan)?;
+        let ValidatedStoragePlan::MountUnmount {
+            source,
+            target,
+            unmount: _,
+        } = self.validate_plan(plan)?
+        else {
+            return Err(ServctlError::unsupported(
+                "formatting is irreversible (ADR-0016); recovery is operator-driven only through a new linked storage.format.set operation with the recorded previous filesystem under explicit operator confirmation",
+            ));
+        };
         self.require_apply_gate(&source)?;
         let evidence_source = evidence.get("source").ok_or_else(|| {
             ServctlError::new(
@@ -777,6 +1173,7 @@ mod tests {
         "blockdevices": [
             {"name":"sda","path":"/dev/sda","size":1000,"ro":false,"type":"disk","fstype":null,"uuid":null,"model":null,"rm":false,
              "children":[
+                {"name":"sda1","path":"/dev/sda1","size":100,"ro":false,"type":"part","fstype":null,"uuid":null,"model":null,"rm":false},
                 {"name":"sda2","path":"/dev/sda2","size":900,"ro":false,"type":"part","fstype":"ext4","uuid":"root-uuid","model":null,"rm":false}
              ]},
             {"name":"vdb","path":"/dev/vdb","size":1048576,"ro":false,"type":"disk","fstype":null,"uuid":null,"model":null,"rm":false,
@@ -822,6 +1219,7 @@ mod tests {
     struct FakeStorageRunner {
         lsblk: RefCell<String>,
         fail_mount: Cell<bool>,
+        fail_mkfs: Cell<bool>,
         calls: Rc<RefCell<Vec<String>>>,
     }
 
@@ -830,6 +1228,7 @@ mod tests {
             Self {
                 lsblk: RefCell::new(LSBLK_JSON.to_string()),
                 fail_mount: Cell::new(false),
+                fail_mkfs: Cell::new(false),
                 calls: Rc::new(RefCell::new(Vec::new())),
             }
         }
@@ -864,6 +1263,14 @@ mod tests {
                     });
                 }
                 return Ok(ok(""));
+            }
+            if program.starts_with("/usr/sbin/mkfs.") && self.fail_mkfs.get() {
+                return Ok(CommandOutput {
+                    code: Some(1),
+                    signal: None,
+                    stdout: String::new(),
+                    stderr: "injected mkfs failure".to_string(),
+                });
             }
             Ok(ok(""))
         }
@@ -1169,11 +1576,133 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_declares_the_mutation_operation() {
+    fn plan_format_binds_identity_and_irreversible_policy() {
+        let (_fixture, backend) = test_backend();
+        let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        assert_eq!(plan.operation_type, STORAGE_FORMAT_OPERATION);
+        assert_eq!(plan.risk, RiskClass::Irreversible);
+        assert_eq!(plan.confirmation, ConfirmationPolicy::Destructive);
+        assert_eq!(plan.recovery, RecoveryPolicy::ManualIntervention);
+        assert_eq!(plan.capabilities, vec![Capability::StorageSet]);
+        assert_eq!(plan.parameters.get("device_uuid").unwrap(), "test-uuid");
+        assert_eq!(plan.parameters.get("device_size").unwrap(), "1048576");
+        assert_eq!(plan.parameters.get("device_fstype").unwrap(), "ext4");
+        assert_eq!(plan.changes[0].action, "format");
+        plan.verify_digest().unwrap();
+        // An unsupported filesystem type is refused before planning.
+        let error = backend.plan_format("/dev/vdb1", "ntfs").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        // Invalid device paths are refused.
+        assert!(backend.plan_format("vdb1", "ext4").is_err());
+        assert!(backend.plan_format("/dev/vdb/1", "ext4").is_err());
+    }
+
+    #[test]
+    fn plan_format_refuses_every_protected_target_category() {
+        let (_fixture, backend) = test_backend();
+        for source in [
+            "/dev/sda2",    // root filesystem backing device
+            "/dev/sda1",    // partition on the root disk
+            "/dev/dm-2",    // active swap area and held device
+            "/dev/vdb",     // whole disk: formatting requires a partition
+            "/dev/missing", // unbound identity
+        ] {
+            let error = backend.plan_format(source, "ext4").unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{source}");
+        }
+        // A mounted target is refused even when otherwise unprotected.
+        let (fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let mount_plan = backend.plan_mount("/dev/vdb1", "/mnt/test").unwrap();
+        backend.apply(&mount_plan, &mut context).unwrap();
+        assert!(
+            backend.plan_format("/dev/vdb1", "ext4").is_err(),
+            "mounted device must be refused for format"
+        );
+        drop(fixture);
+    }
+
+    #[test]
+    fn apply_format_runs_mkfs_and_verifies_by_type() {
+        let (_fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        assert_eq!(
+            backend.apply(&plan, &mut context).unwrap(),
+            ApplyOutcome::Changed
+        );
+        assert_eq!(
+            backend.verify(&plan, &NullContext).unwrap().status,
+            VerificationStatus::Matches
+        );
+        // Previous filesystem identity is journaled as ADR-0016 evidence.
+        let evidence = backend.capture_previous_state(&plan, &NullContext).unwrap();
+        assert_eq!(evidence.get("source").unwrap(), "/dev/vdb1");
+        assert_eq!(evidence.get("filesystem").unwrap(), "ext4");
+        assert_eq!(evidence.get("fs_uuid").unwrap(), "test-uuid");
+        assert!(evidence.values().all(|value| !value.is_empty()));
+        // Formatting is irreversible: runtime recovery is refused and the
+        // operator-driven path is a new linked operation.
+        let error = backend
+            .recover_runtime(&plan, &evidence, &mut context)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedBackend);
+    }
+
+    #[test]
+    fn apply_format_failure_is_truthful_and_mismatched() {
+        let (fixture, _backend) = test_backend();
+        let failing = FakeStorageRunner::new();
+        failing.fail_mkfs.set(true);
+        let mut backend = make_backend(&fixture, failing);
+        // Format to a different type than the current one so verification
+        // truthfully reports a mismatch after the injected failure.
+        let plan = backend.plan_format("/dev/vdb1", "xfs").unwrap();
+        let mut context = execution_context();
+        let error = backend.apply(&plan, &mut context).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ExecutionFailed);
+        let verification = backend.verify(&plan, &NullContext).unwrap();
+        assert_eq!(verification.status, VerificationStatus::Mismatch);
+    }
+
+    #[test]
+    fn apply_format_is_refused_outside_the_disposable_vm_identity() {
+        let fixture = Fixture::new("not-the-test-vm");
+        let mut backend = make_backend(&fixture, FakeStorageRunner::new());
+        let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        let mut context = execution_context();
+        let error = backend.apply(&plan, &mut context).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedBackend);
+    }
+
+    #[test]
+    fn capture_format_state_rejects_filesystem_type_drift() {
+        let (fixture, backend) = test_backend();
+        let plan = backend.plan_format("/dev/vdb1", "ext4").unwrap();
+        // Simulate a filesystem type change since plan time through the
+        // lsblk fixture.
+        let mut runner = FakeStorageRunner::new();
+        runner.lsblk = RefCell::new(LSBLK_JSON.replace(
+            "\"fstype\":\"ext4\",\"uuid\":\"test-uuid\"",
+            "\"fstype\":\"xfs\",\"uuid\":\"test-uuid\"",
+        ));
+        let mut drifted = make_backend(&fixture, runner);
+        let error = drifted
+            .capture_previous_state(&plan, &NullContext)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StalePlan);
+    }
+
+    #[test]
+    fn descriptor_declares_the_mutation_operations() {
         let descriptor = StorageMutationBackend::descriptor();
         assert_eq!(
             descriptor.operations,
-            vec![STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION]
+            vec![
+                STORAGE_MOUNT_OPERATION,
+                STORAGE_UNMOUNT_OPERATION,
+                STORAGE_FORMAT_OPERATION
+            ]
         );
         assert_eq!(descriptor.lock_scope, "host-wide-servctl-mutation");
     }

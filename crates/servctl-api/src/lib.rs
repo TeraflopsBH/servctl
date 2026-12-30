@@ -130,6 +130,10 @@ pub enum MutationOperation {
     StorageUnmount {
         target: String,
     },
+    StorageFormat {
+        source: String,
+        filesystem: String,
+    },
     StorageFstabAdd {
         source: String,
         target: String,
@@ -292,6 +296,13 @@ fn parse_mutation_operation(
             expect_parameter_keys(parameters, &["target"])?;
             MutationOperation::StorageUnmount {
                 target: string_parameter(parameters, "target")?,
+            }
+        }
+        "storage.format.set" => {
+            expect_parameter_keys(parameters, &["source", "filesystem"])?;
+            MutationOperation::StorageFormat {
+                source: string_parameter(parameters, "source")?,
+                filesystem: string_parameter(parameters, "filesystem")?,
             }
         }
         "storage.fstab.add" => {
@@ -692,6 +703,33 @@ impl Executor {
             }
             MutationOperation::StorageUnmount { target } => {
                 let plan = self.storage_engine.backend().plan_unmount(&target)?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.storage_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageFormat { source, filesystem } => {
+                let plan = self
+                    .storage_engine
+                    .backend()
+                    .plan_format(&source, &filesystem)?;
                 let context = LocalReadContext::new(
                     ReadBackends {
                         system: &self.system,

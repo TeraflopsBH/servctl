@@ -183,6 +183,9 @@ enum StorageCommands {
     Mount(mutation::StorageMountArgs),
     /// Unmount a target with destructive confirmation (M4-S2).
     Unmount(mutation::StorageUnmountArgs),
+    /// Format a partition with a supported filesystem (M4-S4, ADR-0016:
+    /// irreversible, operator-driven recovery only).
+    Format(mutation::StorageFormatArgs),
     /// Manage persistent fstab entries with destructive confirmation (M4-S2).
     #[command(subcommand)]
     Fstab(FstabCommands),
@@ -623,6 +626,7 @@ fn execute_storage(
         }
         StorageCommands::Mount(args) => mutation::execute_storage_mount(args, json, context)?,
         StorageCommands::Unmount(args) => mutation::execute_storage_unmount(args, json, context)?,
+        StorageCommands::Format(args) => mutation::execute_storage_format(args, json, context)?,
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?
         }

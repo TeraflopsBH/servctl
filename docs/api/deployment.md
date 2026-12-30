@@ -59,7 +59,11 @@ and `GET /v1/operations/{id}`. Identical replays are truthfully reconciled as
 - Journal: `operations.list`, `operations.show`.
 - Mutations (HTTP only): `system.hostname.set`, `system.services.start|stop|
   restart|enable|disable`, `packages.refresh|install|upgrade`,
-  `storage.mount.set`.
+  `packages.repository.add|remove`, `storage.mount.set`,
+  `storage.unmount.set`, `storage.fstab.add|remove`, and
+  `storage.format.set` (M4-S4, ADR-0016: irreversible — formatting never
+  rolls back automatically; recovery is operator-driven through a new linked
+  operation).
 
 Everything else is refused with `unsupported_backend`. There is no arbitrary
 command execution or shell-out through the API (T10).

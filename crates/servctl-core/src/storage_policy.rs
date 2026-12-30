@@ -230,6 +230,130 @@ pub fn assess_fstab_target(
     }
 }
 
+/// Derive the disk name from a partition name: `vda2` -> `vda`,
+/// `nvme0n1p2` -> `nvme0n1`, `mmcblk0p1` -> `mmcblk0`. Only call this for
+/// partition names; whole-disk names are used as-is.
+fn disk_name_of(name: &str) -> String {
+    let trimmed = name.trim_end_matches(|character: char| character.is_ascii_digit());
+    if let Some(stripped) = trimmed.strip_suffix('p') {
+        // The 'p' separator before a partition number appears only when the
+        // character before it is a digit (nvme0n1p2, mmcblk0p1); a disk like
+        // `vdp` keeps its name.
+        if stripped
+            .chars()
+            .last()
+            .is_some_and(|character| character.is_ascii_digit())
+        {
+            return stripped.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Determine the disk that backs the root filesystem. Device-mapper, LUKS,
+/// and LVM roots are resolved one level up through holder links to the
+/// underlying partition or disk. Returns `None` when the root disk cannot
+/// be determined, which formatting treats as fail-closed.
+fn root_disk_name(snapshot: &StorageSafetySnapshot) -> Option<String> {
+    let root = snapshot.mounts.iter().find(|mount| mount.target == "/")?;
+    let root_device = snapshot
+        .devices
+        .iter()
+        .find(|device| device.path == root.source)?;
+    match root_device.kind.as_str() {
+        "part" => Some(disk_name_of(&root_device.name)),
+        "disk" => Some(root_device.name.clone()),
+        _ => {
+            let underlying = snapshot.devices.iter().find(|device| {
+                device
+                    .holders
+                    .iter()
+                    .any(|holder| holder == &root_device.name)
+            })?;
+            match underlying.kind.as_str() {
+                "part" => Some(disk_name_of(&underlying.name)),
+                "disk" => Some(underlying.name.clone()),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Evaluate whether a format mutation may touch `source`. Formatting is
+/// irreversible (ADR-0016): the target must be a partition, never a whole
+/// disk; root/boot/swap backing devices, mounted or held devices, and
+/// unbound identities are always refused. Any mount of the source refuses,
+/// unlike mount assessment where the same-source mount is tolerated.
+pub fn assess_format_target(snapshot: &StorageSafetySnapshot, source: &str) -> TargetAssessment {
+    let mut reasons: Vec<String> = Vec::new();
+    let Some(device) = snapshot.devices.iter().find(|device| device.path == source) else {
+        reasons.push(format!(
+            "target device {source} is not present in the block device inventory; its identity cannot be bound stably"
+        ));
+        return TargetAssessment::Refused(reasons);
+    };
+    if device.kind != "part" {
+        reasons.push(format!(
+            "target {source} is a {} device; formatting requires a partition, never a whole disk",
+            device.kind
+        ));
+    }
+    if snapshot
+        .mounts
+        .iter()
+        .any(|mount| mount.target == "/" && mount.source == source)
+    {
+        reasons.push(format!(
+            "target {source} is the root filesystem backing device"
+        ));
+    }
+    if snapshot.mounts.iter().any(|mount| {
+        matches!(mount.target.as_str(), "/boot" | "/boot/efi") && mount.source == source
+    }) {
+        reasons.push(format!("target {source} is a boot or EFI system partition"));
+    }
+    if snapshot.swap_paths.iter().any(|path| path == source) {
+        reasons.push(format!("target {source} is an active swap area"));
+    }
+    if let Some(mount) = snapshot.mounts.iter().find(|mount| mount.source == source) {
+        reasons.push(format!(
+            "target {source} is mounted at {}; in-use devices are protected",
+            mount.target
+        ));
+    }
+    if !device.holders.is_empty() {
+        reasons.push(format!(
+            "target {source} has holders ({}); in-use device relationships are protected",
+            device.holders.join(", ")
+        ));
+    }
+    // Root-disk refusal: formatting any partition on the disk that backs the
+    // root filesystem is refused even when the partition itself is not the
+    // root backing device. Fail closed when the root disk cannot be
+    // determined from the snapshot.
+    let target_disk = match device.kind.as_str() {
+        "part" => disk_name_of(&device.name),
+        _ => device.name.clone(),
+    };
+    match root_disk_name(snapshot) {
+        Some(root_disk) if root_disk == target_disk && device.kind == "part" => {
+            reasons.push(format!(
+                "target {source} is a partition on the root disk {root_disk}"
+            ));
+        }
+        None => reasons.push(
+            "unable to determine the root disk from the native snapshot; refusing all formatting"
+                .to_string(),
+        ),
+        _ => {}
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -446,6 +570,120 @@ mod tests {
         ));
         assert!(matches!(
             assess_fstab_target(&snap, "/dev/sda2", "/mnt/data", true),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn format_assessment_refuses_protected_in_use_and_unbound_targets() {
+        let snap = snapshot();
+        // An ordinary unmounted, unheld virtual partition may be formatted.
+        assert_eq!(
+            assess_format_target(&snap, "/dev/vdb1"),
+            TargetAssessment::Allowed
+        );
+        // Root filesystem backing device.
+        assert!(matches!(
+            assess_format_target(&snap, "/dev/sda2"),
+            TargetAssessment::Refused(_)
+        ));
+        // Boot/EFI partition.
+        assert!(matches!(
+            assess_format_target(&snap, "/dev/sda1"),
+            TargetAssessment::Refused(_)
+        ));
+        // Active swap area (also held).
+        assert!(matches!(
+            assess_format_target(&snap, "/dev/dm-2"),
+            TargetAssessment::Refused(_)
+        ));
+        // Whole disk is never a format target.
+        let mut whole_disk = snap.clone();
+        whole_disk.devices.push(DeviceIdentity {
+            name: "vdc".to_string(),
+            path: "/dev/vdc".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: None,
+            filesystem: None,
+            kind: "disk".to_string(),
+            holders: vec![],
+        });
+        assert!(matches!(
+            assess_format_target(&whole_disk, "/dev/vdc"),
+            TargetAssessment::Refused(_)
+        ));
+        // Mounted target is refused even when not root/boot/swap.
+        let mut mounted = snap.clone();
+        mounted.mounts.push(mount("/dev/vdb1", "/mnt/data"));
+        assert!(matches!(
+            assess_format_target(&mounted, "/dev/vdb1"),
+            TargetAssessment::Refused(_)
+        ));
+        // Held target is refused.
+        let mut held = snap.clone();
+        held.devices.iter_mut().for_each(|device| {
+            if device.path == "/dev/vdb1" {
+                device.holders = vec!["dm-9".to_string()];
+            }
+        });
+        assert!(matches!(
+            assess_format_target(&held, "/dev/vdb1"),
+            TargetAssessment::Refused(_)
+        ));
+        // Unknown device cannot be bound stably.
+        assert!(matches!(
+            assess_format_target(&snap, "/dev/missing"),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn format_assessment_refuses_root_disk_siblings_and_fails_closed() {
+        // /dev/sda1 is an ordinary unmounted partition, but it sits on the
+        // root disk (root filesystem is /dev/sda2): formatting it must be
+        // refused even without any boot mount entry.
+        let mut snap = snapshot();
+        snap.mounts.retain(|mount| mount.target != "/boot/efi");
+        assert!(matches!(
+            assess_format_target(&snap, "/dev/sda1"),
+            TargetAssessment::Refused(_)
+        ));
+        // A device-mapper root resolves to its underlying disk through
+        // holder links: dm-9 sits on vdb2, so vdb1 is a root-disk sibling.
+        let mut lvm = snapshot();
+        lvm.mounts.retain(|mount| mount.target != "/");
+        lvm.mounts.push(mount("/dev/dm-9", "/"));
+        lvm.devices.push(DeviceIdentity {
+            name: "dm-9".to_string(),
+            path: "/dev/dm-9".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: Some("lvm-uuid".to_string()),
+            filesystem: Some("ext4".to_string()),
+            kind: "crypt".to_string(),
+            holders: vec![],
+        });
+        lvm.devices.push(DeviceIdentity {
+            name: "vdb2".to_string(),
+            path: "/dev/vdb2".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: None,
+            filesystem: None,
+            kind: "part".to_string(),
+            holders: vec!["dm-9".to_string()],
+        });
+        assert!(matches!(
+            assess_format_target(&lvm, "/dev/vdb1"),
+            TargetAssessment::Refused(_)
+        ));
+        // Fail closed: when the root disk cannot be determined, every
+        // format target is refused.
+        let mut unknown_root = snapshot();
+        unknown_root.mounts.retain(|mount| mount.target != "/");
+        unknown_root
+            .mounts
+            .push(mount("/dev/not-in-inventory", "/"));
+        assert!(matches!(
+            assess_format_target(&unknown_root, "/dev/vdb1"),
             TargetAssessment::Refused(_)
         ));
     }

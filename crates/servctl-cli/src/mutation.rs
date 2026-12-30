@@ -498,6 +498,69 @@ pub fn execute_storage_mount(
 }
 
 #[derive(Debug, Args)]
+pub struct StorageFormatArgs {
+    /// Partition device path below /dev to format (never a whole disk).
+    source: String,
+    /// Filesystem type: ext4, xfs, btrfs, or vfat.
+    #[arg(long)]
+    filesystem: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the irreversible format (ADR-0016).
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M4-S4 filesystem format under the ADR-0011
+/// protected-target policy and the ADR-0016 irreversible recovery policy.
+/// Formatting never rolls back automatically; recovery is operator-driven
+/// through a new linked operation with the recorded previous filesystem.
+pub fn execute_storage_format(
+    args: StorageFormatArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageMutationBackend::new().plan_format(&args.source, &args.filesystem)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix()?;
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_storage_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
 pub struct StorageFstabAddArgs {
     /// Device path below /dev or UUID= identifier for the entry source.
     source: String,
@@ -705,7 +768,7 @@ impl MutationFlavor {
             | "system.services.enable"
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
-            "storage.mount.set" | "storage.unmount.set" => Ok(Self::Storage),
+            "storage.mount.set" | "storage.unmount.set" | "storage.format.set" => Ok(Self::Storage),
             "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
             "packages.repository.add" | "packages.repository.remove" => {
                 Ok(Self::PackagesRepository)
@@ -2464,6 +2527,34 @@ mod tests {
             MutationFlavor::Storage
         );
         assert_eq!(MutationFlavor::Storage.capability(), Capability::StorageSet);
+    }
+
+    #[test]
+    fn parses_storage_format_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "storage",
+            "format",
+            "/dev/vdb1",
+            "--filesystem",
+            "ext4",
+            "--dry-run",
+            "--destructive-yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Storage(crate::StorageCommands::Format(args))) => {
+                assert_eq!(args.source, "/dev/vdb1");
+                assert_eq!(args.filesystem, "ext4");
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert_eq!(
+            MutationFlavor::from_operation_type("storage.format.set").unwrap(),
+            MutationFlavor::Storage
+        );
     }
 
     #[test]
