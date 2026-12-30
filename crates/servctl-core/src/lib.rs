@@ -36,7 +36,8 @@ pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePat
 pub use model::{
     AccountsDirectory, BlockDevice, DnsConfig, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry,
     InterfaceManager, MountEntry, NetworkAddress, NetworkInterface, PackageStatus, QuotaEntry,
-    RepositoryEntry, RouteEntry, ServiceUnitStatus, SwapEntry, SystemInfo, UserEntry,
+    RepositoryEntry, RouteEntry, ServiceUnitStatus, SubvolumeEntry, SwapEntry, SystemInfo,
+    UserEntry,
 };
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryMode, RecoveryOutcome, Verification,

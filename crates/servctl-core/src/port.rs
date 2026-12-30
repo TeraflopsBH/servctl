@@ -42,4 +42,7 @@ pub trait StorageReader {
     /// Quota records for all filesystems with quotas enabled, from the
     /// native quota tools (M4-S5 increment 2, read-only).
     fn read_quotas(&self) -> Result<Vec<crate::QuotaEntry>, ServctlError>;
+    /// Subvolumes and snapshots on Btrfs and ZFS mounts, from the native
+    /// storage tools (M4-S5 increment 4a, read-only).
+    fn read_subvolumes(&self) -> Result<Vec<crate::SubvolumeEntry>, ServctlError>;
 }

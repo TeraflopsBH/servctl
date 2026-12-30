@@ -105,6 +105,10 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only quota record inspection (M4-S5)",
     },
     OperationItem {
+        id: "storage subvolumes",
+        summary: "read-only Btrfs/ZFS subvolume and snapshot inspection (M4-S5)",
+    },
+    OperationItem {
         id: "system services start",
         summary: "apply with ADR-0013 inverse recovery (root required)",
     },
@@ -155,6 +159,7 @@ fn read_operation_for_index(index: usize) -> Option<ReadOperation> {
         12 => Some(ReadOperation::StorageMounts),
         13 => Some(ReadOperation::StorageSwaps),
         14 => Some(ReadOperation::StorageQuotas),
+        15 => Some(ReadOperation::StorageSubvolumes),
         _ => None,
     }
 }
@@ -879,10 +884,11 @@ mod tests {
             (12, ReadOperation::StorageMounts),
             (13, ReadOperation::StorageSwaps),
             (14, ReadOperation::StorageQuotas),
+            (15, ReadOperation::StorageSubvolumes),
         ] {
             assert_eq!(read_operation_for_index(index), Some(expected));
         }
-        for index in [3, 4, 5, 15, 16, 17, 18, 19, 20, 21, 22, OPERATIONS.len()] {
+        for index in [3, 4, 5, 16, 17, 18, 19, 20, 21, 22, 23, OPERATIONS.len()] {
             assert_eq!(read_operation_for_index(index), None);
         }
     }

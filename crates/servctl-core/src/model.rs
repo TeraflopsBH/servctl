@@ -178,6 +178,24 @@ pub struct SwapEntry {
     pub priority: i32,
 }
 
+/// One subvolume or snapshot reported by the native storage tools
+/// (read-only inspection, M4-S5 increment 4a). Btrfs entries carry the
+/// native subvolume ID and the path relative to the listed mount; ZFS
+/// entries carry the dataset name (snapshots include `@name`) and no ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SubvolumeEntry {
+    /// Mount target the entry was listed from.
+    pub target: String,
+    /// Filesystem type: `btrfs` or `zfs`.
+    pub filesystem: String,
+    /// Native subvolume ID (Btrfs only); `None` for ZFS datasets.
+    pub id: Option<String>,
+    /// Btrfs path relative to the mount, or the ZFS dataset name.
+    pub path: String,
+    /// Whether the entry is a snapshot.
+    pub snapshot: bool,
+}
+
 /// One quota record reported by the native quota tools (read-only
 /// inspection, M4-S5 increment 2). Block and inode limits use the native
 /// units exactly as `repquota` reports them: block limits in 1K blocks

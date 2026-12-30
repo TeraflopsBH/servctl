@@ -161,6 +161,9 @@ mod tests {
         fn read_quotas(&self) -> Result<Vec<crate::QuotaEntry>, ServctlError> {
             Ok(Vec::new())
         }
+        fn read_subvolumes(&self) -> Result<Vec<crate::SubvolumeEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
     }
 
     impl NetworkReader for FakeNetwork {

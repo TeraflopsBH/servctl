@@ -401,6 +401,18 @@ impl StorageModule {
                     risk: RiskClass::ReadOnly,
                     capabilities: vec![Capability::SystemRead],
                 },
+                // M4-S5 increment 4a (read-only subvolume and snapshot
+                // inspection through the native storage tools).
+                OperationDescriptor {
+                    id: "storage.subvolumes",
+                    operation_type: "read",
+                    request_schema: "storage.subvolumes.request.v1",
+                    plan_schema: "storage.subvolumes.plan.v1",
+                    output_schema: "storage.subvolumes.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
                 // M4-S2 increment 1 (ADR-0011 protected-target policy,
                 // stable binding, destructive confirmation, inverse umount).
                 OperationDescriptor {
@@ -621,14 +633,15 @@ mod tests {
     fn storage_descriptor_separates_reads_from_mutations() {
         let storage = StorageModule::descriptor();
         assert_eq!(storage.id, "storage");
-        assert_eq!(storage.operations.len(), 12);
+        assert_eq!(storage.operations.len(), 13);
         let reads: Vec<_> = storage
             .operations
             .iter()
             .filter(|operation| operation.operation_type == "read")
             .collect();
-        assert_eq!(reads.len(), 4);
+        assert_eq!(reads.len(), 5);
         assert_eq!(reads[3].id, "storage.quotas");
+        assert_eq!(reads[4].id, "storage.subvolumes");
         for operation in &reads {
             assert_eq!(operation.risk, RiskClass::ReadOnly);
         }

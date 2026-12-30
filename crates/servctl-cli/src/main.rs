@@ -192,6 +192,9 @@ enum StorageCommands {
     /// Manage filesystem quota limits (M4-S5).
     #[command(subcommand)]
     Quota(QuotaCommands),
+    /// Inspect Btrfs/ZFS subvolumes and snapshots (M4-S5).
+    #[command(subcommand)]
+    Subvolumes(SubvolumeCommands),
     /// Manage persistent fstab entries with destructive confirmation (M4-S2).
     #[command(subcommand)]
     Fstab(FstabCommands),
@@ -237,6 +240,20 @@ struct QuotaGetArgs {
     /// Group principal name.
     #[arg(long, required_unless_present = "user", conflicts_with = "user")]
     group: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum SubvolumeCommands {
+    /// List subvolumes and snapshots on Btrfs/ZFS mounts (M4-S5
+    /// increment 4a, read-only).
+    List(SubvolumeListArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct SubvolumeListArgs {
+    /// Only entries for this mount target.
+    #[arg(long)]
+    target: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -729,6 +746,42 @@ fn execute_storage(
                 print_json(&Envelope::ok(entry))?;
             } else {
                 print_quota_entry(&entry);
+            }
+        }
+        StorageCommands::Subvolumes(SubvolumeCommands::List(args)) => {
+            let entries = match engine.execute(ReadOperation::StorageSubvolumes, context)? {
+                ReadOutput::StorageSubvolumes(entries) => entries,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong storage subvolumes output type",
+                    ));
+                }
+            };
+            let entries: Vec<_> = entries
+                .into_iter()
+                .filter(|entry| {
+                    args.target
+                        .as_ref()
+                        .is_none_or(|target| &entry.target == target)
+                })
+                .collect();
+            if json {
+                print_json(&Envelope::ok(entries))?;
+            } else {
+                for entry in &entries {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        entry.target,
+                        entry.filesystem,
+                        entry.id.as_deref().unwrap_or("-"),
+                        entry.path,
+                        if entry.snapshot {
+                            "snapshot"
+                        } else {
+                            "subvolume"
+                        }
+                    );
+                }
             }
         }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {

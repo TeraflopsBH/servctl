@@ -13,16 +13,19 @@ use std::path::PathBuf;
 use serde_json::Value;
 use servctl_core::{
     BackendDescriptor, BlockDevice, ErrorCode, MountEntry, QuotaEntry, ServctlError, StorageReader,
-    SwapEntry,
+    SubvolumeEntry, SwapEntry,
 };
 
-use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
+use crate::command::{CommandOutput, CommandRequest, CommandRunner, NativeCommandRunner};
 use crate::native_file::{read_dir_below, read_text_file_below};
 
 const LSBLK_COMMAND: &str = "/usr/bin/lsblk";
 const REPQUOTA_COMMAND: &str = "/usr/sbin/repquota";
+const BTRFS_COMMAND: &str = "/usr/bin/btrfs";
+const ZFS_COMMAND: &str = "/usr/sbin/zfs";
 const MAX_LSBLK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPQUOTA_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SUBVOLUME_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STORAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub struct StorageBackend {
@@ -48,17 +51,20 @@ impl StorageBackend {
         BackendDescriptor {
             id: "storage-native-read",
             version: "0.1.0",
-            description: "Read-only block device, mount, swap, and quota inspection",
+            description: "Read-only block device, mount, swap, quota, and subvolume inspection",
             operations: vec![
                 "storage.block_devices",
                 "storage.mounts",
                 "storage.swaps",
                 "storage.quotas",
+                "storage.subvolumes",
             ],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 LSBLK_COMMAND,
                 REPQUOTA_COMMAND,
+                BTRFS_COMMAND,
+                ZFS_COMMAND,
                 "/proc/self/mountinfo",
                 "/proc/swaps",
                 "/sys/class/block",
@@ -72,6 +78,23 @@ impl StorageBackend {
     #[cfg(test)]
     fn with_runner_and_root(runner: Box<dyn CommandRunner>, root: PathBuf) -> Self {
         Self { runner, root }
+    }
+
+    /// Run one bounded native read command and require success.
+    fn run_bounded(&self, program: &str, args: &[&str]) -> Result<CommandOutput, ServctlError> {
+        let output = self.runner.run(CommandRequest {
+            program: PathBuf::from(program),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            max_output_bytes: MAX_SUBVOLUME_OUTPUT_BYTES,
+            timeout_seconds: 30,
+        })?;
+        if !output.success() {
+            return Err(ServctlError::new(
+                ErrorCode::ExecutionFailed,
+                format!("{program} failed: {}", output.stderr.trim()),
+            ));
+        }
+        Ok(output)
     }
 
     fn read_text(&self, relative: &str) -> Result<String, ServctlError> {
@@ -338,6 +361,75 @@ fn malformed_repquota() -> ServctlError {
     )
 }
 
+/// Parse `btrfs subvolume list [-s] -p TARGET` output. Entry lines look
+/// like `ID 256 gen 9 parent 5 top level 5 path @data`; the path follows
+/// the `path` keyword. Empty output (no subvolumes) yields no entries.
+pub(crate) fn parse_btrfs_subvolume_list(
+    content: &str,
+    target: &str,
+) -> Result<Vec<SubvolumeEntry>, ServctlError> {
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.first() != Some(&"ID") {
+            continue;
+        }
+        if fields.len() < 4 {
+            return Err(malformed_subvolume_list());
+        }
+        let id = fields[1].to_string();
+        let path = fields
+            .windows(2)
+            .find(|window| window[0] == "path")
+            .map(|window| window[1].to_string())
+            .ok_or_else(malformed_subvolume_list)?;
+        entries.push(SubvolumeEntry {
+            target: target.to_string(),
+            filesystem: "btrfs".to_string(),
+            id: Some(id),
+            path,
+            snapshot: false,
+        });
+    }
+    Ok(entries)
+}
+
+/// Parse `zfs list -H -t filesystem -o name,mountpoint` output into
+/// (dataset name, mountpoint) pairs.
+pub(crate) fn parse_zfs_dataset_list(content: &str) -> Vec<(String, String)> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?.to_string(), fields.next()?.to_string()))
+        })
+        .collect()
+}
+
+/// Parse `zfs list -H -t filesystem,snapshot -o name -r DATASET` output
+/// into subvolume entries; snapshot names contain `@`.
+pub(crate) fn parse_zfs_recursive_list(content: &str, target: &str) -> Vec<SubvolumeEntry> {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|name| SubvolumeEntry {
+            target: target.to_string(),
+            filesystem: "zfs".to_string(),
+            id: None,
+            path: name.to_string(),
+            snapshot: name.contains('@'),
+        })
+        .collect()
+}
+
+fn malformed_subvolume_list() -> ServctlError {
+    ServctlError::new(
+        ErrorCode::StateCorrupt,
+        "btrfs subvolume list output contains a malformed entry",
+    )
+}
+
 impl StorageReader for StorageBackend {
     fn read_block_devices(&self) -> Result<Vec<BlockDevice>, ServctlError> {
         let output = self.runner.run(CommandRequest {
@@ -376,6 +468,69 @@ impl StorageReader for StorageBackend {
 
     fn read_swaps(&self) -> Result<Vec<SwapEntry>, ServctlError> {
         Ok(parse_swaps(&self.read_text("proc/swaps")?))
+    }
+
+    fn read_subvolumes(&self) -> Result<Vec<SubvolumeEntry>, ServctlError> {
+        // M4-S5 increment 4a (read-only): list subvolumes and snapshots on
+        // Btrfs and ZFS mounts through the native tools. Btrfs lists every
+        // subvolume with `btrfs subvolume list -p` and marks snapshots with
+        // a second `list -s` listing; ZFS maps each mount target to its
+        // dataset and lists the dataset tree with snapshots through
+        // `zfs list -H -r`. Mounts of other filesystems are skipped.
+        let mounts = parse_mountinfo(&self.read_text("proc/self/mountinfo")?);
+        let mut entries = Vec::new();
+        for mount in mounts.iter().filter(|mount| mount.fstype == "btrfs") {
+            let output =
+                self.run_bounded(BTRFS_COMMAND, &["subvolume", "list", "-p", &mount.target])?;
+            let mut listed = parse_btrfs_subvolume_list(&output.stdout, &mount.target)?;
+            let snapshots = self.run_bounded(
+                BTRFS_COMMAND,
+                &["subvolume", "list", "-s", "-p", &mount.target],
+            )?;
+            let snapshot_paths: std::collections::HashSet<String> =
+                parse_btrfs_subvolume_list(&snapshots.stdout, &mount.target)?
+                    .into_iter()
+                    .map(|entry| entry.path)
+                    .collect();
+            for entry in &mut listed {
+                entry.snapshot = snapshot_paths.contains(&entry.path);
+            }
+            entries.extend(listed);
+        }
+        let zfs_mounts: Vec<_> = mounts
+            .iter()
+            .filter(|mount| mount.fstype == "zfs")
+            .collect();
+        if !zfs_mounts.is_empty() {
+            let output = self.run_bounded(
+                ZFS_COMMAND,
+                &["list", "-H", "-t", "filesystem", "-o", "name,mountpoint"],
+            )?;
+            let datasets = parse_zfs_dataset_list(&output.stdout);
+            for mount in zfs_mounts {
+                let Some((dataset, _)) = datasets
+                    .iter()
+                    .find(|(_, mountpoint)| mountpoint == &mount.target)
+                else {
+                    continue;
+                };
+                let output = self.run_bounded(
+                    ZFS_COMMAND,
+                    &[
+                        "list",
+                        "-H",
+                        "-t",
+                        "filesystem,snapshot",
+                        "-o",
+                        "name",
+                        "-r",
+                        dataset,
+                    ],
+                )?;
+                entries.extend(parse_zfs_recursive_list(&output.stdout, &mount.target));
+            }
+        }
+        Ok(entries)
     }
 
     fn read_quotas(&self) -> Result<Vec<QuotaEntry>, ServctlError> {
@@ -681,6 +836,53 @@ root      --      45       0       0              3     0
         let _ = fs::remove_dir_all(root);
     }
 
+    const BTRFS_LIST: &str = "\
+ID 256 gen 9 parent 5 top level 5 path @data\n\
+ID 257 gen 9 parent 5 top level 5 path @snap\n";
+
+    const BTRFS_SNAPSHOTS: &str = "\
+ID 257 gen 9 parent 5 top level 5 path @snap\n";
+
+    #[test]
+    fn parses_btrfs_subvolume_list() {
+        let entries = parse_btrfs_subvolume_list(BTRFS_LIST, "/mnt/b").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].target, "/mnt/b");
+        assert_eq!(entries[0].filesystem, "btrfs");
+        assert_eq!(entries[0].id.as_deref(), Some("256"));
+        assert_eq!(entries[0].path, "@data");
+        assert!(!entries[0].snapshot);
+        assert_eq!(entries[1].path, "@snap");
+        let snapshots = parse_btrfs_subvolume_list(BTRFS_SNAPSHOTS, "/mnt/b").unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].path, "@snap");
+        assert!(parse_btrfs_subvolume_list("", "/mnt/b").unwrap().is_empty());
+        let error = parse_btrfs_subvolume_list("ID 256\n", "/mnt/b").unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
+    }
+
+    #[test]
+    fn parses_zfs_lists() {
+        let datasets = parse_zfs_dataset_list("tank/tankdata\t/mnt/z\nother\tnone\n");
+        assert_eq!(
+            datasets,
+            vec![
+                ("tank/tankdata".to_string(), "/mnt/z".to_string()),
+                ("other".to_string(), "none".to_string())
+            ]
+        );
+        let entries = parse_zfs_recursive_list(
+            "tank/tankdata\ntank/tankdata@snap1\ntank/tankdata/sub\n",
+            "/mnt/z",
+        );
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].path, "tank/tankdata");
+        assert!(!entries[0].snapshot);
+        assert!(entries[0].id.is_none());
+        assert!(entries[1].snapshot);
+        assert_eq!(entries[2].path, "tank/tankdata/sub");
+    }
+
     #[test]
     fn descriptor_is_read_only() {
         let descriptor = StorageBackend::descriptor();
@@ -691,7 +893,8 @@ root      --      45       0       0              3     0
                 "storage.block_devices",
                 "storage.mounts",
                 "storage.swaps",
-                "storage.quotas"
+                "storage.quotas",
+                "storage.subvolumes"
             ]
         );
         assert_eq!(descriptor.lock_scope, "none-read-only");
