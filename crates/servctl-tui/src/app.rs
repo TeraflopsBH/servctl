@@ -54,16 +54,16 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "show current hostname (read-only)",
     },
     OperationItem {
+        id: "system hostname set",
+        summary: "typed plan, confirmation, and apply (root required)",
+    },
+    OperationItem {
         id: "system info",
         summary: "read-only system information",
     },
     OperationItem {
         id: "system services",
         summary: "read-only systemd service unit inspection",
-    },
-    OperationItem {
-        id: "system hostname set",
-        summary: "typed plan, confirmation, and apply (root required)",
     },
     OperationItem {
         id: "system services disable",
@@ -86,26 +86,6 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "apply (root required)",
     },
     OperationItem {
-        id: "network dns",
-        summary: "read-only resolver configuration inspection",
-    },
-    OperationItem {
-        id: "network firewall",
-        summary: "read-only nftables firewall inspection",
-    },
-    OperationItem {
-        id: "network interfaces",
-        summary: "read-only interface and address inspection",
-    },
-    OperationItem {
-        id: "network routes",
-        summary: "read-only routing table inspection",
-    },
-    OperationItem {
-        id: "network virtual-devices",
-        summary: "read-only bridge/VLAN/bond inspection",
-    },
-    OperationItem {
         id: "network address set",
         summary: "set interface address (root required)",
     },
@@ -126,8 +106,16 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "delete bridge (root required)",
     },
     OperationItem {
+        id: "network dns",
+        summary: "read-only resolver configuration inspection",
+    },
+    OperationItem {
         id: "network dns set",
         summary: "set interface DNS (root required)",
+    },
+    OperationItem {
+        id: "network firewall",
+        summary: "read-only nftables firewall inspection",
     },
     OperationItem {
         id: "network firewall rule add",
@@ -138,12 +126,24 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "remove firewall rule (root required)",
     },
     OperationItem {
+        id: "network interfaces",
+        summary: "read-only interface and address inspection",
+    },
+    OperationItem {
         id: "network recovery-disarm",
         summary: "disarm network recovery watchdog (root required)",
     },
     OperationItem {
         id: "network route set",
         summary: "set interface route (root required)",
+    },
+    OperationItem {
+        id: "network routes",
+        summary: "read-only routing table inspection",
+    },
+    OperationItem {
+        id: "network virtual-devices",
+        summary: "read-only bridge/VLAN/bond inspection",
     },
     OperationItem {
         id: "network vlan create",
@@ -156,18 +156,6 @@ pub const OPERATIONS: &[OperationItem] = &[
     OperationItem {
         id: "storage block devices",
         summary: "read-only block device and filesystem inspection",
-    },
-    OperationItem {
-        id: "storage quotas",
-        summary: "read-only quota record inspection",
-    },
-    OperationItem {
-        id: "storage subvolumes",
-        summary: "read-only Btrfs/ZFS subvolume and snapshot inspection",
-    },
-    OperationItem {
-        id: "storage swaps",
-        summary: "read-only swap area inspection",
     },
     OperationItem {
         id: "storage format",
@@ -202,6 +190,10 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "set quota limits (root required, use CLI for full control)",
     },
     OperationItem {
+        id: "storage quotas",
+        summary: "read-only quota record inspection",
+    },
+    OperationItem {
         id: "storage snapshot create",
         summary: "create (root required)",
     },
@@ -218,16 +210,16 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "delete (root required)",
     },
     OperationItem {
+        id: "storage subvolumes",
+        summary: "read-only Btrfs/ZFS subvolume and snapshot inspection",
+    },
+    OperationItem {
+        id: "storage swaps",
+        summary: "read-only swap area inspection",
+    },
+    OperationItem {
         id: "storage unmount",
         summary: "unmount a target (root required)",
-    },
-    OperationItem {
-        id: "packages repositories",
-        summary: "read-only APT repository source inspection",
-    },
-    OperationItem {
-        id: "packages status",
-        summary: "read-only package status",
     },
     OperationItem {
         id: "packages install",
@@ -238,12 +230,20 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "refresh APT package lists (root required)",
     },
     OperationItem {
+        id: "packages repositories",
+        summary: "read-only APT repository source inspection",
+    },
+    OperationItem {
         id: "packages repository add",
         summary: "add APT repository (root required, use CLI for full control)",
     },
     OperationItem {
         id: "packages repository remove",
         summary: "remove APT repository (root required)",
+    },
+    OperationItem {
+        id: "packages status",
+        summary: "read-only package status",
     },
     OperationItem {
         id: "packages upgrade",
@@ -254,16 +254,16 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only passwd and group account inspection",
     },
     OperationItem {
-        id: "accounts user modify",
-        summary: "apply with exact file recovery (root required)",
-    },
-    OperationItem {
         id: "accounts group create",
         summary: "apply with exact file recovery (root required)",
     },
     OperationItem {
         id: "accounts group delete",
         summary: "delete a group (root required)",
+    },
+    OperationItem {
+        id: "accounts user modify",
+        summary: "apply with exact file recovery (root required)",
     },
     OperationItem {
         id: "accounts user create",
@@ -278,16 +278,16 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only durable operation records",
     },
     OperationItem {
-        id: "operations show",
-        summary: "show operation details (use CLI)",
-    },
-    OperationItem {
         id: "operations reconcile",
         summary: "reconcile an operation (use CLI)",
     },
     OperationItem {
         id: "operations recover",
         summary: "recover an operation (use CLI)",
+    },
+    OperationItem {
+        id: "operations show",
+        summary: "show operation details (use CLI)",
     },
     OperationItem {
         id: "api serve",
