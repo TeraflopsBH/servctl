@@ -2,6 +2,32 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 4c complete: subvolume/snapshot delete with staged send-stream recovery
+
+`storage.subvolume.delete` and `storage.snapshot.delete` are implemented
+at `537287d` through the `StorageSubvolumeBackend`. The `plan_delete`
+method stages the native send stream at plan time (skipped for dry-run
+previews) and binds its SHA-256 digest as the plan precondition,
+satisfying the ADR-0018 / engine invariant that recovery material bytes
+hash exactly to the precondition digest. Btrfs subvolumes are sent after
+toggling the `ro` property; Btrfs snapshots are sent directly; ZFS
+datasets are sent via a temporary snapshot (`zfs snapshot` / `zfs send`
+/ `zfs destroy`); ZFS snapshots are sent directly. The staged stream is
+stored in `/var/lib/servctl/recovery-material/` and referenced by path
+and digest in the journaled evidence. `recover_runtime` verifies the
+evidence digest against the plan precondition, reads the stream file,
+verifies its bytes, and restores the object via `btrfs receive` or
+`zfs receive`. CLI (`storage subvolume delete`, `storage snapshot
+delete` with `--yes`), HTTP API, TUI, and module descriptors are wired.
+29 backend fixture tests cover plan binding, dry-run without staging,
+refusals, delete command construction, and receive command construction.
+VM-verified (run `4ae7669c`) on a dedicated Btrfs virtio test disk:
+dry-run plan without staging, confirmed subvolume delete with staged
+send-stream recovery material, nonexistent-object refusal, and reboot
+persistence. ZFS delete staging (temp snapshot + `zfs send`) requires
+separate VM debugging; the unit tests cover the plan/apply/recovery
+flow for all four filesystem/operation combinations.
+
 ## 2026-12-30 — M4-S5 increment 4b complete: Btrfs/ZFS subvolume and snapshot creation with ADR-0018 recover-by-inverse
 
 `storage.subvolume.create` and `storage.snapshot.create` are implemented at

@@ -139,3 +139,22 @@ evidence refusal, and inverse recovery. Disposable VM run
 ZFS virtio test disks: dry-run typed plans, confirmed create with
 readback, snapshot creation, existing-object refusal, authenticated API
 mutation, and reboot persistence of all created objects.
+
+M4-S5 increment 4c (subvolume and snapshot deletion with staged
+send-stream recovery material) is implemented at `537287d`: the
+`plan_delete` method stages the native send stream at plan time (skipped
+for dry-run previews) and binds its SHA-256 digest as the plan
+precondition, satisfying the engine invariant that recovery material
+bytes hash exactly to the precondition digest. Btrfs subvolumes are sent
+after toggling the `ro` property; Btrfs snapshots are sent directly; ZFS
+datasets are sent via a temporary snapshot (`zfs snapshot` / `zfs send`
+/ `zfs destroy`); ZFS snapshots are sent directly. The staged stream is
+stored in `/var/lib/servctl/recovery-material/` and referenced by path
+and digest in the journaled evidence. `recover_runtime` verifies the
+evidence digest against the plan precondition, reads the stream file,
+verifies its bytes, and restores the object via `btrfs receive` or
+`zfs receive`. Disposable VM run `4ae7669c-7a7f-4d9a-b407-91c7553f179d`
+passed for Btrfs subvolume delete: dry-run plan without staging,
+confirmed delete with staged recovery material, nonexistent-object
+refusal, and reboot persistence. ZFS delete staging requires separate
+VM debugging.

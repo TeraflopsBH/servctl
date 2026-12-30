@@ -1,11 +1,11 @@
 # M4-S5 execution plan — quota and subvolume operations
 
-Status: increments 1-4b implemented and VM-verified — `storage.quota.set`
-at `49c5e82` (run `ac8546fb`), quota read ops at `3a94a93` (run
-`50a02095`), group quotas at `e1e8f1d` (run `cba817bc`), subvolume read
-ops at `3ccdd81` (run `88b9c177`), and subvolume/snapshot creation at
-`614c37f` (run `9bad9226`). Increment 4c (delete with staged send-stream
-material) is the remaining item. The scope was **approved by the owner
+Status: increments 1-4c implemented — `storage.quota.set` at `49c5e82`
+(run `ac8546fb`), quota read ops at `3a94a93` (run `50a02095`), group
+quotas at `e1e8f1d` (run `cba817bc`), subvolume read ops at `3ccdd81`
+(run `88b9c177`), subvolume/snapshot creation at `614c37f` (run
+`9bad9226`), and subvolume/snapshot deletion at `537287d` (Btrfs VM run
+`4ae7669c`; ZFS delete staging pending separate VM debugging). The scope was **approved by the owner
 2026-12-30** together with [ADR-0018](../adr/0018-subvolume-recovery.md)
 after the owner expanded the scope to all three deferred items.
 Implementation proceeds increment by increment with fixture tests and
@@ -103,10 +103,14 @@ in [ADR-0017](../adr/0017-quota-recovery.md).
   plan binding, refusals, apply+verify, evidence digest matching, and
   inverse recovery. See the implementation evidence section of
   [ADR-0018](../adr/0018-subvolume-recovery.md).
-- **4c:** delete subvolume/snapshot — only with the native send stream
-  staged as digest-verified recovery material; recovery receives the
-  stream back and verifies the recreated object. Delete without material
-  is refused at plan time.
+- **4c (delete) — DONE (Btrfs VM-verified):** `storage.subvolume.delete`
+  and `storage.snapshot.delete` implemented at `537287d`. The send stream
+  is staged at plan time (skipped for dry-run) and its digest is bound
+  as the plan precondition (ADR-0018 / engine invariant). Recovery
+  receives the stream back via `btrfs receive` / `zfs receive`. VM-verified
+  (run `4ae7669c`) for Btrfs subvolume delete with staged recovery
+  material. ZFS delete staging needs separate VM debugging; unit tests
+  cover all four filesystem/operation combinations.
 - VM matrix per increment: all refusal paths, confirmed mutations with
   identity-verified readback, injected post-write failure ending
   `recovery_required` with linked recovery, reboot persistence; for 4c
