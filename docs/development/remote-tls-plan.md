@@ -1,17 +1,27 @@
 # Remote/TLS API enablement plan (ADR-0015 gates)
 
-Status: proposed 2026-12-30. ADR-0015 design is owner-approved; enablement
-remains gated. No remote listener code exists yet.
+Status: proposed 2026-12-30; remote scope confirmed by the owner 2026-12-30
+(read + mutation, satisfying the ADR-0014 explicit confirmation). ADR-0015
+design is owner-approved; enablement remains gated on the independent
+security review (owner-arranging the reviewer). No remote listener code
+exists yet.
 
 ## 1. Gate status
 
 | Gate (ADR-0015) | Status |
 |---|---|
 | 1. Owner approval of ADR-0015 | Done (design approved 2026-12-30) |
-| 2. Independent security review of the remote design | **Pending — owner-arranged; the dev-agent review does not count** |
+| 2. Independent security review of the remote design | **Pending — owner is arranging the reviewer personally (2026-12-30); the dev-agent review does not count** |
 | 3. Full adversarial integration matrix (T1-T10) in the disposable VM | Plan ready (section 3); execution follows implementation |
 | 4. Updated deployment guide and OpenAPI docs for the remote transport | Draft sections ready (section 4) |
-| Remote mutation: explicit owner confirmation (ADR-0014) | **Pending — owner decision** |
+| Remote mutation: explicit owner confirmation (ADR-0014) | **Done 2026-12-30 — owner confirmed remote scope "read + mutation"** |
+
+Implementation target scope (owner-confirmed 2026-12-30): remote **read and
+mutation** operations under the ADR-0015 design, with remote journal reads
+(`operations.list`/`operations.show`) excluded from the default remote scope
+unless the operator explicitly opts in. Enablement still requires gate 2
+(independent review) before any remote listener code is written; gates 3-4
+are executed with the implementation.
 
 The API hardening increment (`55a6f7b`) remediated all 13 findings of the
 remote/TLS security review and is the foundation for any remote exposure.

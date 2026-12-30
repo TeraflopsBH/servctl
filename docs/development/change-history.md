@@ -2,6 +2,17 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — Remote/TLS scope confirmed: read + mutation; reviewer owner-arranged
+
+Owner decisions recorded: the remote exposure scope is **read + mutation**
+(the explicit ADR-0014 confirmation for remote mutation), and the
+independent security review of the ADR-0015 design will be arranged by the
+owner personally (a dev-agent review does not satisfy the gate). The gate
+table in [remote-tls-plan.md](remote-tls-plan.md) and the decision register
+[owner-decisions.md](owner-decisions.md) are updated. Enablement remains
+gated on the independent review; the adversarial matrix (T1-T10) and the
+deployment/OpenAPI updates execute with the implementation.
+
 ## 2026-12-30 — Multi-arch signed APT repository wired into the release pipeline
 
 `build_repo.sh` now accepts a space-separated `SERCTL_REPO_ARCH` list and
