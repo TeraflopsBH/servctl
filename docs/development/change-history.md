@@ -2,6 +2,31 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 4c: ZFS delete fully VM-verified (dataset + snapshot + reboot)
+
+Completed the ZFS delete-staging verification for M4-S5 increment 4c.
+VM run `9dcb776c` on `servctl-m2-08` with a dedicated ZFS virtio test
+disk verified end-to-end:
+
+- Dry-run dataset delete plan: no stream staging
+- Dry-run snapshot delete plan: no stream staging
+- Confirmed dataset delete (`tank/data/todelete`): staged send stream
+  via temp snapshot + `zfs send` stdout redirection, dataset removed,
+  operation `succeeded`
+- Confirmed snapshot delete (`tank/data/tosnap@snap1`): staged send
+  stream directly, snapshot removed, operation `succeeded`
+- Refusal of nonexistent-object deletion confirmed
+- Operation journal: 2 succeeded delete operations recorded
+- Host-controlled reboot: boot ID changed, stable new boot
+- Post-reboot: deleted dataset and snapshot stay gone, operation
+  journal durable (2 succeeded operations)
+
+This completes the ZFS portion of increment 4c. Together with the
+Btrfs VM evidence (run `4ae7669c`), all four
+filesystem/operation combinations (Btrfs subvolume, Btrfs snapshot,
+ZFS dataset, ZFS snapshot) now have delete-staging implementation
+with VM or unit-test coverage.
+
 ## 2026-12-30 — M4-S5 increment 4c: ZFS send-stream staging fixed and VM-verified
 
 Fixed the ZFS send-stream staging in `stage_send_stream`
