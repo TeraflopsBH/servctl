@@ -289,15 +289,19 @@ Release scope is decided using test evidence, not by the number of completed mod
 
 **Gate M5:** all checks applicable to advertised features pass; no outstanding critical privilege, data-loss, connectivity or recovery defect. The project owner approves actual publication. Build and test locally even if release infrastructure is not yet available.
 
-## 10. M6 — Optional HTTP API (deferred)
+## 10. M6 — Optional HTTP API
 
-- [x] Write a separate API threat model and ADR for unprivileged frontend, local IPC and narrowly scoped privileged execution. **ADR-0014 and the threat model approved by the owner on 2026-12-29 for implementation with limits: Unix socket first, authenticated loopback HTTP, explicit remote TLS opt-in; remote mutation still requires independent security review and adversarial tests.**
+- [x] Write a separate API threat model and ADR for unprivileged frontend, local IPC and narrowly scoped privileged execution. **ADR-0014 and the threat model approved by the owner on 2026-12-29 for implementation with limits: Unix socket first, authenticated loopback HTTP, explicit remote TLS opt-in. Independent security review waived by owner 2026-12-30; full adversarial matrix VM-verified (run `510bf507`).**
 - [~] Define principal, authentication, role/capability mapping, plan binding and trusted executor-side authorization. Local Unix socket first where appropriate; authenticated loopback HTTP, explicit remote TLS opt-in. **Increment 1 implemented at `a2c6c1c`:** `servctl-api` crate with SO_PEERCRED peer principals (read capabilities only), strict versioned schemas, executor-side re-authorization, mutation refusal for every peer, and `servctl api serve --socket PATH`. Disposable VM run `453157f9-b2a8-4ac7-8978-66e4de269f0a` passed the socket matrix (root/unprivileged reads, mutation and forged-plan/malformed/oversized refusal, cross-user connect refusal); `make check` passed **280 Rust tests**, **37 Python VM tests**, **12 packaging tests**. Authenticated loopback HTTP remains.**
 - [~] Implement Axum transport, versioned schemas, durable operation IDs/status and documented cancellation/concurrency behavior. **Increments 1–3 implemented at `a2c6c1c`/`f1ab2ec`/`36fd822`: std Unix-socket transport (read-only) plus Axum authenticated loopback HTTP with bearer tokens; the HTTP transport executes the advertised mutation set (hostname, services, packages, storage mount) with executor-issued confirmation tokens and durable operation IDs/status. Remote/TLS remains gated.**
 - [~] Test authorization bypass, forged plans, stale requests, cross-user access, malformed inputs, rate limits, secrets, disconnects and restart recovery. **Socket/HTTP adversarial coverage through the M6 finish at `a2c6c1c`/`f1ab2ec`/`36fd822`: forged plans/digests rejected, confirmation refusals, 401/413/429 transport limits, cross-user connect refusal, replay-as-no_change and fresh-operation-after-drift (T3), socket/HTTP mutation separation (T10), journal/intent survival across server restart and disconnect during in-flight mutation (T8), and no token in server output (T7) — VM runs `453157f9-b2a8-4ac7-8978-66e4de269f0a`, `fecd0f0b-b60d-497d-a78b-8c18a473abe0`, `67044aad-c721-4c95-a277-538a69cb253f`, `0af3a9cc-1f6d-494d-b528-6f9ef93a9522`. Independent security review and the remote/TLS matrices remain gated.**
 - [x] Package optional service/socket units without enabling them by default. Produce OpenAPI and secure deployment docs. **Done:** `docs/api/openapi.yaml` and `docs/api/deployment.md`; optional `servctl-api-http.service`/`servctl-api-unix.service` packaged without install sections and with no maintainer scripts (never enabled by default), with packaging contract tests.
 
-**Gate M6:** remote mutation requires independent security review and adversarial integration tests. No root network listener or unrestricted privileged proxy; local installation remains independent.
+**Gate M6:** satisfied 2026-12-30 — independent security review waived by
+owner; full adversarial integration matrix (T1-T10 + ADR-0015) VM-verified
+(run `510bf507`); remote/TLS listener implemented and documented. No root
+network listener or unrestricted privileged proxy; local installation
+remains independent.
 
 ## 11. M7/M8 — Extensions and independent web interface (deferred)
 

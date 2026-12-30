@@ -1,13 +1,15 @@
 # M4-S5 execution plan — quota and subvolume operations
 
-Status: increments 1-4c implemented — `storage.quota.set` at `49c5e82`
-(run `ac8546fb`), quota read ops at `3a94a93` (run `50a02095`), group
-quotas at `e1e8f1d` (run `cba817bc`), subvolume read ops at `3ccdd81`
-(run `88b9c177`), subvolume/snapshot creation at `614c37f` (run
-`9bad9226`), and subvolume/snapshot deletion at `537287d` (Btrfs VM run
-`4ae7669c`; ZFS delete staging pending separate VM debugging). The scope was **approved by the owner
-2026-12-30** together with [ADR-0018](../adr/0018-subvolume-recovery.md)
-after the owner expanded the scope to all three deferred items.
+Status: **complete** — all increments 1-4c implemented and VM-verified —
+`storage.quota.set` at `49c5e82` (run `ac8546fb`), quota read ops at
+`3a94a93` (run `50a02095`), group quotas at `e1e8f1d` (run `cba817bc`),
+subvolume read ops at `3ccdd81` (run `88b9c177`), subvolume/snapshot
+creation at `614c37f` (run `9bad9226`), and subvolume/snapshot deletion
+at `537287d` (Btrfs VM run `4ae7669c`; ZFS delete VM run `9dcb776c` —
+zfs send stdout redirection fix at `7e91a6d`/`b312524`). The scope was
+**approved by the owner 2026-12-30** together with
+[ADR-0018](../adr/0018-subvolume-recovery.md) after the owner expanded
+the scope to all three deferred items.
 Implementation proceeds increment by increment with fixture tests and
 disposable-VM evidence.
 
