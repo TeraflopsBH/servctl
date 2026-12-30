@@ -22,8 +22,9 @@ use servctl_backends::{
     FirewallMutationBackend, FirewallRuleAddParams, FirewallRuleRemoveParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, StorageBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend, VirtualDeviceCreateParams,
-    VirtualDeviceDeleteParams, VirtualDeviceMutationBackend,
+    StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend, VirtualDeviceCreateParams, VirtualDeviceDeleteParams,
+    VirtualDeviceMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -215,6 +216,38 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "network recovery-disarm",
         summary: "disarm network recovery watchdog (root required)",
     },
+    OperationItem {
+        id: "storage mount",
+        summary: "mount a block device (root required)",
+    },
+    OperationItem {
+        id: "storage unmount",
+        summary: "unmount a target (root required)",
+    },
+    OperationItem {
+        id: "storage fstab add",
+        summary: "add persistent fstab entry (root required)",
+    },
+    OperationItem {
+        id: "storage fstab remove",
+        summary: "remove fstab entry (root required)",
+    },
+    OperationItem {
+        id: "storage format",
+        summary: "format a partition (root required, use CLI for full control)",
+    },
+    OperationItem {
+        id: "storage partition create",
+        summary: "create partition (root required, use CLI for full control)",
+    },
+    OperationItem {
+        id: "storage partition delete",
+        summary: "delete partition (root required, use CLI for full control)",
+    },
+    OperationItem {
+        id: "storage quota set",
+        summary: "set quota limits (root required, use CLI for full control)",
+    },
 ];
 
 /// Map a read-only operation ID to its shared read-engine operation.
@@ -323,6 +356,16 @@ pub enum MutationKind {
     BondCreate,
     BondDelete,
     NetworkRecoveryDisarm,
+    // Storage mutations
+    StorageMount,
+    StorageUnmount,
+    StorageFstabAdd,
+    StorageFstabRemove,
+    // Complex storage operations — CLI hint only
+    StorageFormat,
+    StoragePartitionCreate,
+    StoragePartitionDelete,
+    StorageQuotaSet,
 }
 
 impl MutationKind {
@@ -347,6 +390,14 @@ impl MutationKind {
             Self::BondCreate => "network bond create".to_string(),
             Self::BondDelete => "network bond delete".to_string(),
             Self::NetworkRecoveryDisarm => "network recovery-disarm".to_string(),
+            Self::StorageMount => "storage mount".to_string(),
+            Self::StorageUnmount => "storage unmount".to_string(),
+            Self::StorageFstabAdd => "storage fstab add".to_string(),
+            Self::StorageFstabRemove => "storage fstab remove".to_string(),
+            Self::StorageFormat => "storage format".to_string(),
+            Self::StoragePartitionCreate => "storage partition create".to_string(),
+            Self::StoragePartitionDelete => "storage partition delete".to_string(),
+            Self::StorageQuotaSet => "storage quota set".to_string(),
         }
     }
 
@@ -371,6 +422,14 @@ impl MutationKind {
             | Self::BondCreate
             | Self::BondDelete
             | Self::NetworkRecoveryDisarm => Capability::NetworkSet,
+            Self::StorageMount
+            | Self::StorageUnmount
+            | Self::StorageFstabAdd
+            | Self::StorageFstabRemove
+            | Self::StorageFormat
+            | Self::StoragePartitionCreate
+            | Self::StoragePartitionDelete
+            | Self::StorageQuotaSet => Capability::StorageSet,
         }
     }
 
@@ -398,6 +457,14 @@ impl MutationKind {
             "network bond create" => Some(Self::BondCreate),
             "network bond delete" => Some(Self::BondDelete),
             "network recovery-disarm" => Some(Self::NetworkRecoveryDisarm),
+            "storage mount" => Some(Self::StorageMount),
+            "storage unmount" => Some(Self::StorageUnmount),
+            "storage fstab add" => Some(Self::StorageFstabAdd),
+            "storage fstab remove" => Some(Self::StorageFstabRemove),
+            "storage format" => Some(Self::StorageFormat),
+            "storage partition create" => Some(Self::StoragePartitionCreate),
+            "storage partition delete" => Some(Self::StoragePartitionDelete),
+            "storage quota set" => Some(Self::StorageQuotaSet),
             _ => None,
         }
     }
@@ -792,6 +859,46 @@ impl App {
                 self.view = View::Detail;
                 return;
             }
+            // Storage mutations — simple ones use space-separated parameters
+            MutationKind::StorageMount => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <device> <mountpoint> (e.g. /dev/sdb1 /mnt/data)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageMutationBackend::new().plan_mount(parts[0], parts[1])
+            }
+            MutationKind::StorageUnmount => StorageMutationBackend::new().plan_unmount(&value),
+            MutationKind::StorageFstabAdd => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <device> <mountpoint> (e.g. /dev/sdb1 /mnt/data)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageFstabBackend::new().plan_add(parts[0], parts[1])
+            }
+            MutationKind::StorageFstabRemove => StorageFstabBackend::new().plan_remove(&value),
+            // Complex storage operations — CLI hint only
+            MutationKind::StorageFormat
+            | MutationKind::StoragePartitionCreate
+            | MutationKind::StoragePartitionDelete
+            | MutationKind::StorageQuotaSet => {
+                self.detail_title = kind.title();
+                self.detail_lines = error_lines(&ServctlError::invalid_input(format!(
+                    "'{}' has complex parameters — use the servctl CLI for full control",
+                    kind.title()
+                )));
+                self.view = View::Detail;
+                return;
+            }
         };
         match result {
             Ok(plan) => {
@@ -970,6 +1077,43 @@ impl App {
                     "recovery-disarm cannot be applied through the TUI",
                 ))
             }
+            MutationKind::StorageMount | MutationKind::StorageUnmount => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StorageMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::StorageFstabAdd | MutationKind::StorageFstabRemove => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StorageFstabBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::StorageFormat
+            | MutationKind::StoragePartitionCreate
+            | MutationKind::StoragePartitionDelete
+            | MutationKind::StorageQuotaSet => {
+                // Should not reach apply — handled in submit_plan with CLI hint
+                Err(ServctlError::internal(
+                    "this operation requires the CLI for full parameter control",
+                ))
+            }
         }
     }
 
@@ -1083,6 +1227,31 @@ impl App {
                         "operation-id",
                         "network recovery-disarm — use CLI: 'servctl network recovery-disarm <id>'"
                             .to_string(),
+                    ),
+                    Some(MutationKind::StorageMount) => (
+                        "device mountpoint",
+                        "storage mount — '<device> <mountpoint>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::StorageUnmount) => (
+                        "mountpoint",
+                        "storage unmount — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::StorageFstabAdd) => (
+                        "device mountpoint",
+                        "storage fstab add — '<device> <mountpoint>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::StorageFstabRemove) => (
+                        "mountpoint",
+                        "storage fstab remove — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::StorageFormat)
+                    | Some(MutationKind::StoragePartitionCreate)
+                    | Some(MutationKind::StoragePartitionDelete)
+                    | Some(MutationKind::StorageQuotaSet) => (
+                        "value",
+                        "use the servctl CLI for this operation".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
