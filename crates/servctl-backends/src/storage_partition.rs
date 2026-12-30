@@ -133,17 +133,17 @@ fn partition_number(node: &str) -> Option<u32> {
     digits.chars().rev().collect::<String>().parse().ok()
 }
 
-/// Derive the node name for a new partition number on a disk (`vdb` + 3 ->
-/// `vdb3`, `nvme0n1` + 2 -> `nvme0n1p2`).
-fn partition_node_name(disk_name: &str, number: u32) -> String {
-    if disk_name
+/// Derive the full node name for a new partition number on a disk
+/// (`/dev/vdb` + 3 -> `/dev/vdb3`, `/dev/nvme0n1` + 2 -> `/dev/nvme0n1p2`).
+fn partition_node_name(device: &str, number: u32) -> String {
+    if device
         .chars()
         .last()
         .is_some_and(|character| character.is_ascii_digit())
     {
-        format!("{disk_name}p{number}")
+        format!("{device}p{number}")
     } else {
-        format!("{disk_name}{number}")
+        format!("{device}{number}")
     }
 }
 
@@ -411,8 +411,7 @@ impl StoragePartitionBackend {
                 "no free partition number remains on this disk label",
             ));
         }
-        let disk_name = device.rsplit('/').next().unwrap_or_default();
-        let node = partition_node_name(disk_name, number);
+        let node = partition_node_name(device, number);
         let mut desired = table.clone();
         if !identical_partition_exists(&table, start, size_sectors, partition_type) {
             desired.partitions.push(PartitionEntry {
@@ -645,9 +644,8 @@ impl StoragePartitionBackend {
                 partition.node, partition.start, partition.size, partition.type_id
             ));
         }
-        let disk_name = validated.device.rsplit('/').next().unwrap_or_default();
         let number = next_free_number(table);
-        let node = partition_node_name(disk_name, number);
+        let node = partition_node_name(&validated.device, number);
         script.push_str(&format!(
             "{} : start={}, size={}, type={}\n",
             node, validated.start, validated.size_sectors, validated.type_id
@@ -1368,6 +1366,30 @@ mod tests {
         backend.apply(&plan, &mut context).unwrap();
         let error = backend.recover(&plan, &mut context).unwrap_err();
         assert_eq!(error.code, ErrorCode::UnsupportedBackend);
+    }
+
+    #[test]
+    fn create_script_uses_full_device_nodes() {
+        // Regression guard: sfdisk scripts must carry full /dev/ node
+        // paths; a bare "vdb2" node is rejected by real sfdisk even though
+        // a self-consistent fake runner would accept it.
+        let (_fixture, backend) = test_backend();
+        let plan = backend
+            .plan_create("/dev/vdb", 104_857_600, None, None)
+            .unwrap();
+        let validated = backend.validate_plan(&plan).unwrap();
+        let snapshot = backend.snapshots.safety_snapshot().unwrap();
+        let disk = snapshot
+            .devices
+            .iter()
+            .find(|entry| entry.path == "/dev/vdb")
+            .unwrap();
+        let table = backend.read_table("/dev/vdb", disk.size_bytes).unwrap();
+        let script = backend.create_script(&validated, &table);
+        assert!(
+            script.contains("/dev/vdb2 : start=102048"),
+            "script must use full device node paths: {script}"
+        );
     }
 
     #[test]
