@@ -38,6 +38,7 @@ pub struct Config {
     pub schema_version: u32,
     pub core: CoreConfig,
     pub interface: InterfaceConfig,
+    pub remote_tls: RemoteTlsConfig,
 }
 
 impl Default for Config {
@@ -46,6 +47,7 @@ impl Default for Config {
             schema_version: CONFIG_SCHEMA_VERSION,
             core: CoreConfig::default(),
             interface: InterfaceConfig::default(),
+            remote_tls: RemoteTlsConfig::default(),
         }
     }
 }
@@ -94,6 +96,37 @@ impl Config {
                 ),
             ));
         }
+        // Remote TLS validation (ADR-0015).
+        if self.remote_tls.enabled {
+            if self.remote_tls.bind_address.is_none() {
+                return Err(ServctlError::invalid_input(
+                    "remote_tls.enabled requires remote_tls.bind_address",
+                ));
+            }
+            if self.remote_tls.certificate_path.is_none() {
+                return Err(ServctlError::invalid_input(
+                    "remote_tls.enabled requires remote_tls.certificate_path",
+                ));
+            }
+            if self.remote_tls.private_key_path.is_none() {
+                return Err(ServctlError::invalid_input(
+                    "remote_tls.enabled requires remote_tls.private_key_path",
+                ));
+            }
+            // Wildcard bind addresses are refused unless explicitly allowed.
+            if let Some(bind) = &self.remote_tls.bind_address {
+                let is_wildcard = bind.starts_with("0.0.0.0:")
+                    || bind.starts_with("[::]:")
+                    || bind == "0.0.0.0"
+                    || bind == "[::]"
+                    || bind == "0.0.0.0:*";
+                if is_wildcard && !self.remote_tls.allow_wildcard_bind {
+                    return Err(ServctlError::invalid_input(
+                        "wildcard bind address refused by default; set remote_tls.allow_wildcard_bind = true for a documented override",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -114,6 +147,39 @@ impl Default for InterfaceConfig {
     fn default() -> Self {
         Self { color: true }
     }
+}
+
+/// Remote TLS API exposure configuration (ADR-0015). The remote listener
+/// is disabled by default (`enabled = false`); enabling requires an
+/// explicit opt-in with an operator-supplied bind address and TLS
+/// certificate. Wildcard bind addresses are refused unless
+/// `allow_wildcard_bind` is explicitly set (documented override required).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RemoteTlsConfig {
+    /// Explicit opt-in for the remote TLS listener. Default: disabled.
+    pub enabled: bool,
+    /// Operator-supplied bind address (for example `192.168.1.10:8443`).
+    /// Required when `enabled = true`. Wildcard addresses (`0.0.0.0`,
+    /// `::`) are refused unless `allow_wildcard_bind = true`.
+    pub bind_address: Option<String>,
+    /// Path to the PEM-encoded TLS certificate chain (server certificate
+    /// followed by intermediates).
+    pub certificate_path: Option<String>,
+    /// Path to the PEM-encoded TLS private key.
+    pub private_key_path: Option<String>,
+    /// Path to the PEM-encoded CA certificate bundle for mTLS client
+    /// certificate verification. When set, client certificates are
+    /// required (mTLS). When absent, bearer tokens are used as fallback
+    /// over validated TLS.
+    pub client_ca_path: Option<String>,
+    /// Documented override to allow wildcard bind addresses (`0.0.0.0`,
+    /// `::`). Default: false (wildcard refused).
+    pub allow_wildcard_bind: bool,
+    /// Include remote journal reads (`operations.list`, `operations.show`)
+    /// in the default remote scope. Default: false (excluded; explicit
+    /// operator opt-in required).
+    pub allow_remote_journal_reads: bool,
 }
 
 #[derive(Debug, Clone)]

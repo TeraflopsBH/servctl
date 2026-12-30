@@ -76,6 +76,11 @@ enum ApiCommands {
     /// Serve authenticated loopback HTTP (ADR-0014 increment 2). Loopback
     /// addresses only; every mutation is refused in this increment.
     ServeHttp(ApiServeHttpArgs),
+    /// Serve the API over TLS on a remote address (ADR-0015). Requires an
+    /// explicit `remote_tls` opt-in in the configuration with a bind
+    /// address and TLS certificate. TLS 1.3 minimum; mTLS when a client
+    /// CA is configured, bearer token fallback otherwise.
+    ServeHttps(ApiServeHttpsArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -91,6 +96,14 @@ struct ApiServeHttpArgs {
     #[arg(long)]
     listen: String,
     /// Root-only file (mode 0600) containing the bearer token.
+    #[arg(long)]
+    token_file: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+struct ApiServeHttpsArgs {
+    /// Root-only file (mode 0600) containing the bearer token (fallback
+    /// authentication when no client CA is configured).
     #[arg(long)]
     token_file: PathBuf,
 }
@@ -446,6 +459,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Api(ApiCommands::ServeHttp(args))) => {
             servctl_api::http::serve_http(&args.listen, &args.token_file, config)?;
+        }
+        Some(Commands::Api(ApiCommands::ServeHttps(args))) => {
+            servctl_api::http::serve_https("", &args.token_file, config)?;
         }
         Some(Commands::Doctor) => {
             let report = doctor(&engine, &context);

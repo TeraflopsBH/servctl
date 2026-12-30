@@ -27,3 +27,6 @@ thiserror = "2.0"
 toml = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
+rustls = { version = "0.23", features = ["ring"] }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"

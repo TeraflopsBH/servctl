@@ -43,9 +43,12 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
+use rustls::ServerConfig;
+use rustls::pki_types::CertificateDer;
 use servctl_core::{Config, Envelope, ErrorCode, ServctlError};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, oneshot};
+use tokio_rustls::TlsAcceptor;
 use zeroize::Zeroizing;
 
 use crate::{ApiRequest, Executor, MAX_RESPONSE_BYTES, operator_principal};
@@ -553,6 +556,239 @@ pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(),
                 .await
                 .map_err(|error| {
                     ServctlError::execution(format!("HTTP API server failed: {error}"))
+                })
+            })
+            .await
+    })
+}
+
+/// Validate a remote TLS bind address. Unlike the loopback-only HTTP
+/// listener, remote TLS may bind to non-loopback addresses, but wildcard
+/// addresses (`0.0.0.0`, `::`) are refused unless explicitly allowed by
+/// the operator (ADR-0015).
+pub fn validate_remote_listen_addr(
+    listen: &str,
+    allow_wildcard: bool,
+) -> Result<SocketAddr, ServctlError> {
+    let address: SocketAddr = listen
+        .parse()
+        .map_err(|error| ServctlError::invalid_input(format!("invalid listen address: {error}")))?;
+    let is_wildcard = address.ip().is_unspecified();
+    if is_wildcard && !allow_wildcard {
+        return Err(ServctlError::invalid_input(
+            "wildcard bind address refused by default; set remote_tls.allow_wildcard_bind = true for a documented override (ADR-0015)",
+        ));
+    }
+    Ok(address)
+}
+
+/// Load the TLS server configuration from PEM files. TLS 1.3 is the
+/// minimum protocol version (ADR-0015). When `client_ca_path` is provided,
+/// mTLS client certificate verification is enabled; otherwise bearer
+/// tokens are used as the fallback authentication over validated TLS.
+#[allow(deprecated)]
+fn load_tls_server_config(
+    certificate_path: &Path,
+    private_key_path: &Path,
+    client_ca_path: Option<&Path>,
+) -> Result<Arc<ServerConfig>, ServctlError> {
+    // Load the certificate chain.
+    let cert_file = std::fs::File::open(certificate_path).map_err(|error| {
+        ServctlError::new(
+            ErrorCode::StateUnavailable,
+            format!(
+                "unable to open TLS certificate {}: {error}",
+                certificate_path.display()
+            ),
+        )
+    })?;
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut std::io::BufReader::new(cert_file))
+            .collect::<Result<_, _>>()
+            .map_err(|error| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("unable to parse TLS certificate: {error}"),
+                )
+            })?;
+    if certs.is_empty() {
+        return Err(ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "TLS certificate file contains no certificates",
+        ));
+    }
+
+    // Load the private key.
+    let key_file = std::fs::File::open(private_key_path).map_err(|error| {
+        ServctlError::new(
+            ErrorCode::StateUnavailable,
+            format!(
+                "unable to open TLS private key {}: {error}",
+                private_key_path.display()
+            ),
+        )
+    })?;
+    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(key_file))
+        .map_err(|error| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                format!("unable to parse TLS private key: {error}"),
+            )
+        })?
+        .ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "TLS private key file contains no key",
+            )
+        })?;
+
+    // Build the server config with TLS 1.3 minimum.
+    let builder = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+
+    // If a client CA is provided, enable mTLS client certificate
+    // verification; otherwise use no client auth (bearer token fallback).
+    let config = if let Some(ca_path) = client_ca_path {
+        let ca_file = std::fs::File::open(ca_path).map_err(|error| {
+            ServctlError::new(
+                ErrorCode::StateUnavailable,
+                format!("unable to open client CA {}: {error}", ca_path.display()),
+            )
+        })?;
+        let ca_certs: Vec<CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut std::io::BufReader::new(ca_file))
+                .collect::<Result<_, _>>()
+                .map_err(|error| {
+                    ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        format!("unable to parse client CA: {error}"),
+                    )
+                })?;
+        if ca_certs.is_empty() {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "client CA file contains no certificates",
+            ));
+        }
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in ca_certs {
+            roots.add(cert).map_err(|error| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    format!("unable to add client CA certificate: {error}"),
+                )
+            })?;
+        }
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+            .build()
+            .map_err(|error| {
+                ServctlError::internal(format!("unable to build client verifier: {error}"))
+            })?;
+        builder.with_client_cert_verifier(verifier)
+    } else {
+        builder.with_no_client_auth()
+    };
+
+    let config = config.with_single_cert(certs, key).map_err(|error| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            format!("unable to load TLS certificate and key: {error}"),
+        )
+    })?;
+    Ok(Arc::new(config))
+}
+
+/// A TCP listener that yields TLS-wrapped streams for axum serving.
+/// Wraps a `tokio::net::TcpListener` and a `TlsAcceptor`; each accepted
+/// connection is wrapped with TLS before being yielded to axum.
+struct TlsListener {
+    listener: tokio::net::TcpListener,
+    acceptor: TlsAcceptor,
+}
+
+impl TlsListener {
+    fn new(listener: tokio::net::TcpListener, acceptor: TlsAcceptor) -> Self {
+        Self { listener, acceptor }
+    }
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let (stream, addr) = match self.listener.accept().await {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            };
+            match self.acceptor.accept(stream).await {
+                Ok(tls_stream) => return (tls_stream, addr),
+                Err(_) => continue,
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// Serve the HTTP API over TLS (ADR-0015 remote transport). Requires an
+/// explicit `remote_tls` opt-in in the configuration with an
+/// operator-supplied bind address and TLS certificate. TLS 1.3 is the
+/// minimum protocol version. When `client_ca_path` is configured, mTLS
+/// client certificates are required; otherwise bearer tokens are the
+/// fallback over validated TLS.
+pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(), ServctlError> {
+    let remote = &config.remote_tls;
+    if !remote.enabled {
+        return Err(ServctlError::unsupported(
+            "remote TLS listener is disabled; set remote_tls.enabled = true to opt in (ADR-0015)",
+        ));
+    }
+    let bind = remote.bind_address.as_deref().ok_or_else(|| {
+        ServctlError::invalid_input("remote_tls.bind_address is required when enabled")
+    })?;
+    let address = validate_remote_listen_addr(bind, remote.allow_wildcard_bind)?;
+    let cert_path = remote.certificate_path.as_deref().ok_or_else(|| {
+        ServctlError::invalid_input("remote_tls.certificate_path is required when enabled")
+    })?;
+    let key_path = remote.private_key_path.as_deref().ok_or_else(|| {
+        ServctlError::invalid_input("remote_tls.private_key_path is required when enabled")
+    })?;
+    let client_ca = remote.client_ca_path.as_deref().map(Path::new);
+
+    let tls_config = load_tls_server_config(Path::new(cert_path), Path::new(key_path), client_ca)?;
+    let acceptor = TlsAcceptor::from(tls_config);
+
+    // Fail fast on a missing or invalid token file at startup.
+    let _ = read_token_file(token_file)?;
+    let executor = Executor::new(config)?;
+    let (sender, receiver) = executor_channel();
+    let state = HttpState::new(sender, token_file);
+    let app = router(state);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            ServctlError::internal(format!("unable to start the HTTPS runtime: {error}"))
+        })?;
+    runtime.block_on(async {
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        local
+            .run_until(async move {
+                let tcp_listener =
+                    tokio::net::TcpListener::bind(address)
+                        .await
+                        .map_err(|error| {
+                            ServctlError::execution(format!(
+                                "unable to bind HTTPS API listener on {address}: {error}"
+                            ))
+                        })?;
+                let tls_listener = TlsListener::new(tcp_listener, acceptor);
+                axum::serve(tls_listener, app).await.map_err(|error| {
+                    ServctlError::execution(format!("HTTPS API server failed: {error}"))
                 })
             })
             .await
