@@ -79,6 +79,10 @@ impl ReadEngine {
             ReadOperation::StorageSwaps => {
                 context.storage().read_swaps().map(ReadOutput::StorageSwaps)
             }
+            ReadOperation::StorageQuotas => context
+                .storage()
+                .read_quotas()
+                .map(ReadOutput::StorageQuotas),
         }
     }
 }
@@ -112,6 +116,9 @@ mod tests {
             Ok(Vec::new())
         }
         fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_quotas(&self) -> Result<Vec<crate::QuotaEntry>, ServctlError> {
             Ok(Vec::new())
         }
     }

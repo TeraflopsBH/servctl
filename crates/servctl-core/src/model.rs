@@ -177,3 +177,26 @@ pub struct SwapEntry {
     pub used_bytes: u64,
     pub priority: i32,
 }
+
+/// One quota record reported by the native quota tools (read-only
+/// inspection, M4-S5 increment 2). Block and inode limits use the native
+/// units exactly as `repquota` reports them: block limits in 1K blocks
+/// (1024 bytes), inode limits as file counts. Zero means unlimited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuotaEntry {
+    /// Mount target the quota applies to (the filesystem mount point).
+    pub target: String,
+    /// Principal kind: `user` or `group`.
+    pub principal_kind: String,
+    /// Principal name (user or group name).
+    pub name: String,
+    /// Indicator flags from `repquota` (`--` when no grace period is
+    /// exceeded).
+    pub flags: String,
+    pub block_used: u64,
+    pub block_soft: u64,
+    pub block_hard: u64,
+    pub inode_used: u64,
+    pub inode_soft: u64,
+    pub inode_hard: u64,
+}

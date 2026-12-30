@@ -39,4 +39,7 @@ pub trait StorageReader {
     fn read_block_devices(&self) -> Result<Vec<crate::BlockDevice>, ServctlError>;
     fn read_mounts(&self) -> Result<Vec<crate::MountEntry>, ServctlError>;
     fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError>;
+    /// Quota records for all filesystems with quotas enabled, from the
+    /// native quota tools (M4-S5 increment 2, read-only).
+    fn read_quotas(&self) -> Result<Vec<crate::QuotaEntry>, ServctlError>;
 }

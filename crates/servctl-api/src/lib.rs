@@ -99,6 +99,7 @@ pub fn read_operation_by_id(id: &str) -> Option<ReadOperation> {
         "storage.block_devices" => ReadOperation::StorageBlockDevices,
         "storage.mounts" => ReadOperation::StorageMounts,
         "storage.swaps" => ReadOperation::StorageSwaps,
+        "storage.quotas" => ReadOperation::StorageQuotas,
         _ => return None,
     })
 }
@@ -603,6 +604,7 @@ impl Executor {
                     ReadOutput::StorageBlockDevices(devices) => serde_json::to_value(devices),
                     ReadOutput::StorageMounts(mounts) => serde_json::to_value(mounts),
                     ReadOutput::StorageSwaps(swaps) => serde_json::to_value(swaps),
+                    ReadOutput::StorageQuotas(entries) => serde_json::to_value(entries),
                 }
                 .map_err(|error| {
                     ServctlError::internal(format!("unable to serialize API response: {error}"))

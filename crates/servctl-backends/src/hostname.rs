@@ -676,6 +676,9 @@ mod tests {
         fn read_swaps(&self) -> Result<Vec<servctl_core::SwapEntry>, ServctlError> {
             Ok(Vec::new())
         }
+        fn read_quotas(&self) -> Result<Vec<servctl_core::QuotaEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
     }
 
     impl NetworkReader for FakeNetwork {

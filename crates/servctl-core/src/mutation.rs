@@ -1087,6 +1087,9 @@ mod tests {
         fn read_swaps(&self) -> Result<Vec<crate::SwapEntry>, ServctlError> {
             Ok(Vec::new())
         }
+        fn read_quotas(&self) -> Result<Vec<crate::QuotaEntry>, ServctlError> {
+            Ok(Vec::new())
+        }
     }
 
     impl crate::NetworkReader for FakeNetwork {

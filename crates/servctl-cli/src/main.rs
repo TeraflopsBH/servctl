@@ -212,6 +212,31 @@ enum QuotaCommands {
     /// Set user quota limits on a mounted ext4/xfs filesystem (M4-S5,
     /// ADR-0017: recoverable via previous-limits file recovery).
     Set(mutation::StorageQuotaSetArgs),
+    /// List quota records for all filesystems with quotas enabled
+    /// (M4-S5 increment 2, read-only).
+    List(QuotaListArgs),
+    /// Show one quota record by mount target and principal
+    /// (M4-S5 increment 2, read-only).
+    Get(QuotaGetArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct QuotaListArgs {
+    /// Only records for this mount target.
+    #[arg(long)]
+    target: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+struct QuotaGetArgs {
+    /// Mount target of the filesystem.
+    target: String,
+    /// User principal name.
+    #[arg(long, required_unless_present = "group", conflicts_with = "group")]
+    user: Option<String>,
+    /// Group principal name.
+    #[arg(long, required_unless_present = "user", conflicts_with = "user")]
+    group: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -659,6 +684,53 @@ fn execute_storage(
         StorageCommands::Quota(QuotaCommands::Set(args)) => {
             mutation::execute_storage_quota_set(args, json, context)?
         }
+        StorageCommands::Quota(QuotaCommands::List(args)) => {
+            let entries = read_quota_entries(engine, context)?;
+            let entries: Vec<_> = entries
+                .into_iter()
+                .filter(|entry| {
+                    args.target
+                        .as_ref()
+                        .is_none_or(|target| &entry.target == target)
+                })
+                .collect();
+            if json {
+                print_json(&Envelope::ok(entries))?;
+            } else {
+                for entry in &entries {
+                    print_quota_entry(entry);
+                }
+            }
+        }
+        StorageCommands::Quota(QuotaCommands::Get(args)) => {
+            let (kind, name) = match (args.user, args.group) {
+                (Some(user), None) => ("user", user),
+                (None, Some(group)) => ("group", group),
+                _ => {
+                    return Err(ServctlError::invalid_input(
+                        "exactly one of --user or --group is required",
+                    ));
+                }
+            };
+            let entry = read_quota_entries(engine, context)?
+                .into_iter()
+                .find(|entry| {
+                    entry.target == args.target
+                        && entry.principal_kind == kind
+                        && entry.name == name
+                })
+                .ok_or_else(|| {
+                    ServctlError::invalid_input(format!(
+                        "quota record not found: {kind} {name} on {}",
+                        args.target
+                    ))
+                })?;
+            if json {
+                print_json(&Envelope::ok(entry))?;
+            } else {
+                print_quota_entry(&entry);
+            }
+        }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?
         }
@@ -772,6 +844,34 @@ fn print_service(unit: &servctl_core::ServiceUnitStatus) {
     println!(
         "{}\t{}\t{}\t{}\t{}",
         unit.name, unit.load, unit.active, unit.sub, unit.description
+    );
+}
+
+fn read_quota_entries(
+    engine: &ReadEngine,
+    context: &dyn ReadContext,
+) -> Result<Vec<servctl_core::QuotaEntry>, ServctlError> {
+    match engine.execute(ReadOperation::StorageQuotas, context)? {
+        ReadOutput::StorageQuotas(entries) => Ok(entries),
+        _ => Err(ServctlError::internal(
+            "read engine returned the wrong storage quotas output type",
+        )),
+    }
+}
+
+fn print_quota_entry(entry: &servctl_core::QuotaEntry) {
+    println!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        entry.target,
+        entry.principal_kind,
+        entry.name,
+        entry.flags,
+        entry.block_used,
+        entry.block_soft,
+        entry.block_hard,
+        entry.inode_used,
+        entry.inode_soft,
+        entry.inode_hard
     );
 }
 

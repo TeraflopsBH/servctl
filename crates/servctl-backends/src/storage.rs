@@ -12,14 +12,17 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use servctl_core::{
-    BackendDescriptor, BlockDevice, ErrorCode, MountEntry, ServctlError, StorageReader, SwapEntry,
+    BackendDescriptor, BlockDevice, ErrorCode, MountEntry, QuotaEntry, ServctlError, StorageReader,
+    SwapEntry,
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
 use crate::native_file::{read_dir_below, read_text_file_below};
 
 const LSBLK_COMMAND: &str = "/usr/bin/lsblk";
+const REPQUOTA_COMMAND: &str = "/usr/sbin/repquota";
 const MAX_LSBLK_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REPQUOTA_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STORAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub struct StorageBackend {
@@ -45,11 +48,17 @@ impl StorageBackend {
         BackendDescriptor {
             id: "storage-native-read",
             version: "0.1.0",
-            description: "Read-only block device, mount, and swap inspection",
-            operations: vec!["storage.block_devices", "storage.mounts", "storage.swaps"],
+            description: "Read-only block device, mount, swap, and quota inspection",
+            operations: vec![
+                "storage.block_devices",
+                "storage.mounts",
+                "storage.swaps",
+                "storage.quotas",
+            ],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 LSBLK_COMMAND,
+                REPQUOTA_COMMAND,
                 "/proc/self/mountinfo",
                 "/proc/swaps",
                 "/sys/class/block",
@@ -243,6 +252,92 @@ pub(crate) fn parse_swaps(content: &str) -> Vec<SwapEntry> {
     swaps
 }
 
+/// Parse `repquota -a` / `repquota -a -g` output into quota entries.
+///
+/// Report shape (quota 4.09, verified in a Debian 13 container):
+///
+/// ```text
+/// *** Report for user quotas on device /dev/loop0
+/// Block grace time: 7days; Inode grace time: 7days
+///                         Block limits                File limits
+/// User            used    soft    hard  grace    used  soft  hard  grace
+/// ----------------------------------------------------------------------
+/// root      --      45       0       0              3     0     0
+/// ```
+///
+/// Entry lines carry a name, an indicator flag field made of '+'/'-'
+/// characters, then six numeric limit fields (block used/soft/hard, inode
+/// used/soft/hard) with optional non-numeric grace fields interleaved.
+/// Records are keyed by the report device and mapped to the current mount
+/// target through the procfs mount table; a device without a current mount
+/// keeps its device path as the target.
+pub(crate) fn parse_repquota(
+    content: &str,
+    kind: &str,
+    mounts: &[MountEntry],
+) -> Result<Vec<QuotaEntry>, ServctlError> {
+    let targets: std::collections::HashMap<&str, &str> = mounts
+        .iter()
+        .map(|mount| (mount.source.as_str(), mount.target.as_str()))
+        .collect();
+    let mut entries = Vec::new();
+    let mut device: Option<String> = None;
+    for line in content.lines() {
+        if let Some(rest) = line.trim_end().strip_prefix("*** Report for ") {
+            let Some((_, device_path)) = rest.rsplit_once(" on device ") else {
+                return Err(malformed_repquota());
+            };
+            device = Some(device_path.trim().to_string());
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // Entry lines have a name followed by an indicator flag field of
+        // '+'/'-' characters; every other line is a header, separator, or
+        // blank line.
+        if fields.len() < 3
+            || fields[1].is_empty()
+            || !fields[1].chars().all(|c| c == '+' || c == '-')
+        {
+            continue;
+        }
+        let device = device.clone().ok_or_else(malformed_repquota)?;
+        let mut numerics = Vec::new();
+        for field in &fields[2..] {
+            if let Ok(value) = field.parse::<u64>() {
+                numerics.push(value);
+            }
+            // Non-numeric fields are grace times (for example "7days").
+        }
+        if numerics.len() != 6 {
+            return Err(malformed_repquota());
+        }
+        let target = targets
+            .get(device.as_str())
+            .map(|target| target.to_string())
+            .unwrap_or(device);
+        entries.push(QuotaEntry {
+            target,
+            principal_kind: kind.to_string(),
+            name: fields[0].to_string(),
+            flags: fields[1].to_string(),
+            block_used: numerics[0],
+            block_soft: numerics[1],
+            block_hard: numerics[2],
+            inode_used: numerics[3],
+            inode_soft: numerics[4],
+            inode_hard: numerics[5],
+        });
+    }
+    Ok(entries)
+}
+
+fn malformed_repquota() -> ServctlError {
+    ServctlError::new(
+        ErrorCode::StateCorrupt,
+        "repquota output contains a malformed quota record",
+    )
+}
+
 impl StorageReader for StorageBackend {
     fn read_block_devices(&self) -> Result<Vec<BlockDevice>, ServctlError> {
         let output = self.runner.run(CommandRequest {
@@ -281,6 +376,34 @@ impl StorageReader for StorageBackend {
 
     fn read_swaps(&self) -> Result<Vec<SwapEntry>, ServctlError> {
         Ok(parse_swaps(&self.read_text("proc/swaps")?))
+    }
+
+    fn read_quotas(&self) -> Result<Vec<QuotaEntry>, ServctlError> {
+        // M4-S5 increment 2 (read-only): `repquota -a` reports user quota
+        // records for every filesystem with quotas enabled and
+        // `repquota -a -g` the group records; both exit 0 with empty output
+        // when no filesystem has quotas enabled (verified against quota
+        // 4.09 in a Debian 13 container). Records are keyed by the device
+        // in each report header and mapped to the current mount target
+        // through the procfs mount table.
+        let mounts = parse_mountinfo(&self.read_text("proc/self/mountinfo")?);
+        let mut entries = Vec::new();
+        for (args, kind) in [(vec!["-a"], "user"), (vec!["-a", "-g"], "group")] {
+            let output = self.runner.run(CommandRequest {
+                program: PathBuf::from(REPQUOTA_COMMAND),
+                args: args.into_iter().map(str::to_string).collect(),
+                max_output_bytes: MAX_REPQUOTA_OUTPUT_BYTES,
+                timeout_seconds: 30,
+            })?;
+            if !output.success() {
+                return Err(ServctlError::new(
+                    ErrorCode::ExecutionFailed,
+                    format!("repquota failed: {}", output.stderr.trim()),
+                ));
+            }
+            entries.extend(parse_repquota(&output.stdout, kind, &mounts)?);
+        }
+        Ok(entries)
     }
 }
 
@@ -364,6 +487,112 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         assert_eq!(swaps[0].size_bytes, 2002940 * 1024);
         assert_eq!(swaps[0].used_bytes, 15616 * 1024);
         assert_eq!(swaps[0].priority, -1);
+    }
+
+    const REPQUOTA_USERS: &str = "\
+*** Report for user quotas on device /dev/loop0
+Block grace time: 7days; Inode grace time: 7days
+                        Block limits                File limits
+User            used    soft    hard  grace    used  soft  hard  grace
+----------------------------------------------------------------------
+root      --      45       0       0              3     0     0
+testquota +-     900    1000    2000  7days      50     500    1000  7days
+";
+
+    const REPQUOTA_GROUPS: &str = "\
+*** Report for group quotas on device /dev/sda2
+Block grace time: 7days; Inode grace time: 7days
+                        Block limits                File limits
+Group           used    soft    hard  grace    used  soft  hard  grace
+----------------------------------------------------------------------
+developers --     100     200     300              10     20     30
+";
+
+    fn quota_mounts() -> Vec<MountEntry> {
+        vec![
+            MountEntry {
+                source: "/dev/loop0".to_string(),
+                target: "/mnt/q".to_string(),
+                fstype: "ext4".to_string(),
+                read_only: false,
+            },
+            MountEntry {
+                source: "/dev/sda2".to_string(),
+                target: "/".to_string(),
+                fstype: "ext4".to_string(),
+                read_only: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn parses_repquota_user_report_with_grace_fields() {
+        let entries = parse_repquota(REPQUOTA_USERS, "user", &quota_mounts()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].target, "/mnt/q");
+        assert_eq!(entries[0].principal_kind, "user");
+        assert_eq!(entries[0].name, "root");
+        assert_eq!(entries[0].flags, "--");
+        assert_eq!(entries[0].block_used, 45);
+        assert_eq!(entries[0].block_soft, 0);
+        assert_eq!(entries[0].block_hard, 0);
+        assert_eq!(entries[0].inode_used, 3);
+        assert_eq!(entries[0].inode_soft, 0);
+        assert_eq!(entries[0].inode_hard, 0);
+        // Grace fields ("7days") are skipped; the six limits stay in order.
+        assert_eq!(entries[1].name, "testquota");
+        assert_eq!(entries[1].flags, "+-");
+        assert_eq!(entries[1].block_used, 900);
+        assert_eq!(entries[1].block_soft, 1000);
+        assert_eq!(entries[1].block_hard, 2000);
+        assert_eq!(entries[1].inode_used, 50);
+        assert_eq!(entries[1].inode_soft, 500);
+        assert_eq!(entries[1].inode_hard, 1000);
+    }
+
+    #[test]
+    fn parses_repquota_group_report_and_keeps_unmatched_device() {
+        let entries = parse_repquota(REPQUOTA_GROUPS, "group", &quota_mounts()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].target, "/");
+        assert_eq!(entries[0].principal_kind, "group");
+        assert_eq!(entries[0].name, "developers");
+        assert_eq!(entries[0].block_hard, 300);
+        // A report device with no current mount keeps its device path.
+        let unmatched = parse_repquota(
+            &REPQUOTA_GROUPS.replace("/dev/sda2", "/dev/nvme0n1p9"),
+            "group",
+            &quota_mounts(),
+        )
+        .unwrap();
+        assert_eq!(unmatched[0].target, "/dev/nvme0n1p9");
+    }
+
+    #[test]
+    fn repquota_empty_output_yields_no_entries() {
+        assert!(
+            parse_repquota("", "user", &quota_mounts())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn repquota_malformed_record_is_state_corrupt() {
+        let malformed = "\
+*** Report for user quotas on device /dev/loop0
+root      --      45       0       0              3     0
+";
+        let error = parse_repquota(malformed, "user", &quota_mounts()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
+        // An entry line before any report header is malformed too.
+        let error = parse_repquota(
+            "root      --      45       0       0              3     0     0\n",
+            "user",
+            &quota_mounts(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StateCorrupt);
     }
 
     struct FakeRunner {
@@ -458,7 +687,12 @@ Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
         assert_eq!(descriptor.id, "storage-native-read");
         assert_eq!(
             descriptor.operations,
-            vec!["storage.block_devices", "storage.mounts", "storage.swaps"]
+            vec![
+                "storage.block_devices",
+                "storage.mounts",
+                "storage.swaps",
+                "storage.quotas"
+            ]
         );
         assert_eq!(descriptor.lock_scope, "none-read-only");
         assert_eq!(descriptor.recovery, "not-applicable");

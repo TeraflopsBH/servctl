@@ -40,6 +40,7 @@ pub enum ReadOperation {
     StorageBlockDevices,
     StorageMounts,
     StorageSwaps,
+    StorageQuotas,
 }
 
 impl ReadOperation {
@@ -56,6 +57,7 @@ impl ReadOperation {
             Self::StorageBlockDevices => "storage.block_devices",
             Self::StorageMounts => "storage.mounts",
             Self::StorageSwaps => "storage.swaps",
+            Self::StorageQuotas => "storage.quotas",
         }
     }
 
@@ -72,6 +74,7 @@ impl ReadOperation {
             Self::StorageBlockDevices => Capability::SystemRead,
             Self::StorageMounts => Capability::SystemRead,
             Self::StorageSwaps => Capability::SystemRead,
+            Self::StorageQuotas => Capability::SystemRead,
         }
     }
 }
@@ -90,4 +93,5 @@ pub enum ReadOutput {
     StorageBlockDevices(Vec<BlockDevice>),
     StorageMounts(Vec<MountEntry>),
     StorageSwaps(Vec<SwapEntry>),
+    StorageQuotas(Vec<crate::QuotaEntry>),
 }
