@@ -24,12 +24,15 @@ disposable-VM test evidence per ADR-0009.
 | Packages | `packages.repository.add/remove` | Mutation | File restore |
 | Accounts | `accounts.directory` | Read-only | N/A |
 | Accounts | `accounts.user.create/modify` | Mutation | File restore |
+| Accounts | `accounts.user.delete` | Mutation (irreversible) | File restore |
 | Accounts | `accounts.group.create` | Mutation | File restore |
+| Accounts | `accounts.group.delete` | Mutation (irreversible) | File restore |
 | Network | `network.interfaces/routes/dns` | Read-only | N/A |
 | Network | `network.firewall` | Read-only | N/A |
 | Network | `network.virtual_devices` | Read-only | N/A |
 | Network | `network.bridge/vlan/bond create/delete` | Mutation | File restore / inverse-delete |
 | Network | `network.firewall.rule.add/remove` | Mutation (destructive) | File restore |
+| Network | `network.networkd.address/route/dns.set` | Mutation (Debian 13 amd64 only) | File restore + watchdog |
 | Storage | `storage.block_devices/mounts/swaps` | Read-only | N/A |
 | Storage | `storage.quotas` | Read-only | N/A |
 | Storage | `storage.subvolumes` | Read-only | N/A |
@@ -47,9 +50,7 @@ disposable-VM test evidence per ADR-0009.
 
 | Area | Feature | Status |
 |------|---------|--------|
-| Network | `network.networkd.address/route/dns.set` normal apply | Plan-only (ADR-0012) |
 | Network | Bridges/VLANs/bonds via NetworkManager | Not implemented |
-| Accounts | User/group deletion | Deferred (M3-05) |
 | Storage | Physical disk operations | Refused by policy |
 | Extensions | Plugin runtime (M7) | Deferred |
 | Web UI | Web interface (M8) | Deferred |

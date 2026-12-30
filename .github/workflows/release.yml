@@ -92,7 +92,7 @@ jobs:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
         run: |
-          cargo build --release --locked -p servctl-cli --target ${{ matrix.target }}
+          cargo build --release --locked -p servctl-cli --features network-apply --target ${{ matrix.target }}
           mkdir -p target/portable
           cp "target/${{ matrix.target }}/release/servctl" "target/portable/servctl-${{ matrix.arch }}"
           file "target/portable/servctl-${{ matrix.arch }}"

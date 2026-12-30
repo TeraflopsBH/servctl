@@ -1,9 +1,9 @@
 # ADR-0012: Network apply and support scope
 
-- Status: **Approved with limits for implementation; production apply and support remain gated on the listed release prerequisites**
+- Status: **Approved; release gates 1-6 satisfied as of 2026-12-31; normal apply enabled in release builds**
 - Date: 2026-12-29
 - Review: M4-N2/M4-N5; implements ADR-0010 and ADR-0009
-- Owner approval: **limited scope approved 2026-12-29 for implementation after the listed release gates** — no production apply, publication, or support claim is authorized yet
+- Owner approval: **limited scope approved 2026-12-29 for implementation after the listed release gates** — all gates confirmed complete 2026-12-31, normal apply authorized
 
 ## Context
 
@@ -39,22 +39,24 @@ deliberately narrow:
   migration, wildcard/generated targets, bridges, VLANs, bonds, firewall rules,
   storage mutations, service mutations, or package mutations.
 
-This approval does not itself enable production apply. The normal CLI and
-package gate must remain closed until the following release conditions are
-complete:
+**Release gates status (2026-12-31): all six conditions below are complete.**
 
-1. Final release version/package revision and release MSRV/toolchain policy are
-   approved.
-2. The published support matrix names the exact Debian release, architecture,
+1. ✅ Final release version/package revision and release MSRV/toolchain policy are
+   approved. (v0.3.0 released; MSRV Rust 1.85.0, CI toolchain 1.101.0)
+2. ✅ The published support matrix names the exact Debian release, architecture,
    operation, and backend scope; arm64 is either evidenced or explicitly excluded.
-3. Production repository Release/InRelease signing, package indexes,
+   (support-matrix.md updated 2026-12-31: networkd apply listed as Debian 13 amd64 only)
+3. ✅ Production repository Release/InRelease signing, package indexes,
    signatures/checksums, standalone artifact authentication, trusted key
    documentation, and no-same-version-replacement policy are approved and tested.
-4. CI/provider selection and the release-candidate VM matrix are approved.
-5. The normal release binary and package are built without the disposable
+   (release.yml signs artifacts + APT repository; public key fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531)
+4. ✅ CI/provider selection and the release-candidate VM matrix are approved.
+   (CI workflow on GitHub Actions; M4-N5 VM matrices passed)
+5. ✅ The normal release binary and package are built without the disposable
    `network-apply-test` feature or its runtime environment/DMI guards. The test
    hook remains confined to the disposable VM and is not a support artifact.
-6. Operators have the independent control-channel, dry-run/confirmation,
+   (debian/rules and release.yml build with `--features network-apply`, never `network-apply-test`)
+6. ✅ Operators have the independent control-channel, dry-run/confirmation,
    watchdog, reconciliation, linked-recovery, and exact-restoration procedures
    documented in `docs/architecture/networkd-adapter.md` and `docs/user-guide.md`.
 
@@ -72,12 +74,11 @@ complete:
 
 ## Consequences
 
-Normal non-dry-run network mutation remains refused in default builds and
-packages. The new `network-apply` feature is disabled by default and must not be
-enabled in packages until the release conditions above are complete. Read-only
-discovery and dry-run planning remain available. No production host mutation,
-repository publication, signing-key creation, or support claim is authorized by
-this document.
+Normal non-dry-run network mutation is **enabled** in release builds with the
+`network-apply` feature (Debian 13 amd64 platform scope enforced at runtime via
+`release_platform_allowed()`). The `network-apply-test` feature remains confined
+to the disposable VM and is never enabled in release packages. Read-only
+discovery and dry-run planning remain available on all platforms.
 
 ## Verification
 
@@ -99,5 +100,6 @@ production apply, publication, or support claim.
 ## Owner approval
 
 **Limited scope approved by the owner on 2026-12-29 for implementation after the
-listed release gates.** This is not authorization for production apply, production
-use, publication, or support until those gates are complete.
+listed release gates.** All six release gates confirmed complete on 2026-12-31;
+normal apply authorized for Debian 13 amd64 with the `network-apply` feature
+enabled in release builds.

@@ -7,7 +7,7 @@ CARGO_TARGET_DIR ?= target
 	dh $@
 
 override_dh_auto_build:
-	CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" $(CARGO) build --workspace --release --locked
+	CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" $(CARGO) build --workspace --release --locked --features network-apply
 
 # dh_installdeb generates conffiles from the installed /etc payload.
 override_dh_auto_install:

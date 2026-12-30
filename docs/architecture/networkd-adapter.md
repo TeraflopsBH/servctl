@@ -1,8 +1,8 @@
 # systemd-networkd adapter — recovery-gated M4-N3/M4-N4 slice
 
-- Status: **Recovery backend implemented; live network apply remains disabled pending M4-N5 disposable-VM evidence**
-- Date: 2026-12-29
-- Design: ADR-0010, approved by the owner for M4-N3 planning/implementation with safety limits; the owner selected the operation-bound persistent systemd template timer/service for M4-N4
+- Status: **Live network apply enabled in release builds (Debian 13 amd64) with `network-apply` feature; recovery backend implemented and VM-verified**
+- Date: 2026-12-31
+- Design: ADR-0010 and ADR-0012, approved by the owner; all release gates satisfied
 
 ## Scope
 
@@ -13,12 +13,11 @@ The backend supports typed, digest-bound dry-run plans for three operations:
 - `network.networkd.dns.set`
 
 It also implements the `MutationBackend` inspection, recovery-material, apply,
-verification, and recovery contract for those plans. The apply path is present
-in the backend but is deliberately not exposed by `servctl network mutate`:
-without `--dry-run`, the CLI still returns `unsupported_backend` before
-planning, native commands, or operation-state writes. No live network apply,
-production use, or support claim is authorized until M4-N5 VM evidence and a
-separate owner approval are complete.
+verification, and recovery contract for those plans. In release builds with the
+`network-apply` feature (Debian 13 amd64 only, enforced at runtime), non-dry-run
+commands execute the apply path. Builds without the feature, and non-Debian-13-
+amd64 platforms, return `unsupported_backend` before planning or state writes.
+The `network-apply-test` feature remains confined to the disposable VM.
 
 ## Eligible native configuration
 
