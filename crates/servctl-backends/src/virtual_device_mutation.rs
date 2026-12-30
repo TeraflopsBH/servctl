@@ -27,7 +27,7 @@ pub const BOND_DELETE_OPERATION: &str = "network.bond.delete";
 
 const NETDEV_DIR: &str = "etc/systemd/network";
 const MAX_NETDEV_FILE_BYTES: u64 = 64 * 1024;
-const ABSENT_BYTES: &[u8] = b"state=absent\n";
+const ABSENT_BYTES: &[u8] = b"";
 
 /// Parameters for creating a virtual device.
 #[derive(Debug, Clone, PartialEq, Eq)]
