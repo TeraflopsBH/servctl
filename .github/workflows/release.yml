@@ -52,9 +52,58 @@ jobs:
           name: servctl-debian-${{ matrix.arch }}
           path: target/packaging/artifacts/*.deb
 
+  portable:
+    name: Portable static binary (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify version matches tag
+        run: |
+          tag="${GITHUB_REF_NAME:-}"
+          if [[ "$tag" == v* ]]; then
+            tag_version="${tag#v}"
+            cargo_version=$(grep -A1 '^\[workspace.package\]' Cargo.toml | grep '^version' | cut -d'"' -f2)
+            if [[ "$tag_version" != "$cargo_version" ]]; then
+              echo "ERROR: tag $tag does not match Cargo version $cargo_version" >&2
+              echo "Bump [workspace.package] version in Cargo.toml to $tag_version before tagging." >&2
+              exit 1
+            fi
+            echo "Version check passed: tag $tag matches Cargo version $cargo_version"
+          fi
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          targets: ${{ matrix.target }}
+      - name: Install musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools pkg-config
+      - name: Build static portable binary
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --locked -p servctl-cli --target ${{ matrix.target }}
+          mkdir -p target/portable
+          cp "target/${{ matrix.target }}/release/servctl" "target/portable/servctl-${{ matrix.arch }}"
+          file "target/portable/servctl-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servctl-portable-${{ matrix.arch }}
+          path: target/portable/servctl-${{ matrix.arch }}
+
   sign-and-publish:
     name: Sign and publish GitHub Release
-    needs: package
+    needs: [package, portable]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -70,8 +119,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gnupg
-          for deb in release-artifacts/*.deb; do
-            packaging/release/sign_artifact.sh "$deb"
+          for f in release-artifacts/*.deb release-artifacts/servctl-amd64 release-artifacts/servctl-arm64; do
+            [ -f "$f" ] && packaging/release/sign_artifact.sh "$f"
           done
       - name: Build and sign APT repository
         env:
@@ -91,7 +140,8 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME:-v0.1.0}"
           gh release create "$tag" release-artifacts/*.deb release-artifacts/*.sig \
+            release-artifacts/servctl-amd64 release-artifacts/servctl-arm64 \
             "servctl-repo-$tag.tar.gz" \
             packaging/release/public-key.asc \
             --title "servctl $tag" \
-            --notes "servctl $tag release. Verify signatures with packaging/release/verify_artifact.sh and the committed public key (fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531). The servctl-repo-$tag.tar.gz asset is a signed APT repository (InRelease + Release.gpg); extract it and serve it over HTTP, or configure apt with a file: URI and signed-by=public-key.asc."
+            --notes "servctl $tag release. Verify signatures with packaging/release/verify_artifact.sh and the committed public key (fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531). The servctl-repo-$tag.tar.gz asset is a signed APT repository (InRelease + Release.gpg); extract it and serve it over HTTP, or configure apt with a file: URI and signed-by=public-key.asc. Portable static binaries (servctl-amd64, servctl-arm64) are musl-linked and require no installation."
