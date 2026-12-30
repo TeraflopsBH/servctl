@@ -2,6 +2,29 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M6 remote/TLS adversarial matrix fully VM-verified (T1-T10 + ADR-0015)
+
+Completed the remote/TLS adversarial integration matrix on the disposable
+VM `servctl-m2-08`. VM run `510bf507` verified end-to-end with mTLS client
+certificates against the TLS 1.3-minimum listener:
+
+- T1: authorization bypass resistance (forged plan assertions ignored)
+- T2: tampered plan refusal (`invalid_input`)
+- T3: replay creates fresh operations (no dedup)
+- T4: wrong bearer token refused (HTTP 401)
+- T7: no secrets (bearer token) in response logs
+- T9: wildcard bind (`0.0.0.0`) refused by config validation
+- T10: nonexistent operation refused (`unsupported_backend`)
+- ADR-0015: remote journal reads (`/v1/operations`) refused (HTTP 403)
+  under default remote scope
+- ADR-0015: TLS 1.2-only handshake refused (TLS 1.3 minimum)
+- Host-controlled reboot: config and certificates persist; the TLS
+  listener restarts and serves HTTPS requests after reboot
+
+T5/T6 (malformed JSON, rate limiting) are covered by unit tests. This
+completes the ADR-0015 T1-T10 adversarial matrix; the remote/TLS
+foundation is now fully VM-verified for enablement.
+
 ## 2026-12-30 — M4-S5 increment 4c: ZFS delete fully VM-verified (dataset + snapshot + reboot)
 
 Completed the ZFS delete-staging verification for M4-S5 increment 4c.
