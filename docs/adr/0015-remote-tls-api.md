@@ -1,9 +1,9 @@
-# ADR-0015: Remote TLS API exposure (proposed)
+# ADR-0015: Remote TLS API exposure
 
-- Status: **Proposed — pending owner approval, independent security review, and the adversarial integration matrix (M6 gate)**
+- Status: **Approved (design) 2026-12-30; enablement remains gated on independent security review and the adversarial integration matrix**
 - Date: 2026-12-29
 - Review: follows ADR-0014 (optional HTTP API) and the remote/TLS security review in [docs/security/remote-api-review.md](../security/remote-api-review.md); the API hardening increment remediating all 13 review findings is the foundation for this proposal
-- Owner approval: **not yet requested** — this document is a draft for owner review; no remote listener may be enabled until the status changes
+- Owner approval: **approved 2026-12-30 (design)** — the design is accepted; no remote listener may be enabled until the gates below are satisfied (independent security review + adversarial integration matrix + updated deployment/OpenAPI docs). Remote mutation additionally requires explicit owner confirmation per ADR-0014.
 
 ## Context
 
@@ -15,7 +15,7 @@ remediated in the API hardening increment (see the remediation table in the
 review document). This ADR proposes the design for the first remote exposure,
 which remains disabled until every gate below is satisfied.
 
-## Decision (proposed)
+## Decision
 
 ### Opt-in and bind policy
 
@@ -89,7 +89,17 @@ owner confirmation per the ADR-0014 approved-with-limits status.
 
 ## Consequences
 
-- No code changes until the gates are satisfied; the loopback transports
-  remain exactly as hardened.
-- If approved, implementation proceeds as a new gated increment with VM
-  adversarial evidence recorded per the project's evidence contracts.
+- No remote listener code exists yet; the loopback transports remain exactly
+  as hardened by the API hardening increment.
+- After the gates are satisfied, implementation proceeds as a new gated
+  increment with VM adversarial evidence recorded per the project's evidence
+  contracts.
+
+## Owner approval
+
+**Approved by the owner on 2026-12-30 (design approval).** The gates in this
+ADR remain in force: independent security review, the full adversarial
+integration matrix in the disposable VM, and updated deployment/OpenAPI
+documentation are required before any remote listener is enabled, and remote
+mutation requires explicit owner confirmation per ADR-0014. No remote
+listener code has been written.

@@ -1,7 +1,7 @@
 # Owner decisions
 
-- Date: 2026-12-24
-- Status: **Recorded** — owner decisions approved on 2026-12-24 and 2026-12-29
+- Date: 2026-12-30
+- Status: **Recorded** — owner decisions approved on 2026-12-24, 2026-12-29, and 2026-12-30
 
 This register records the owner-approved decisions from 2026-12-24 and the remaining deferred items. Each decision is scoped as stated; bootstrap acceptance does not authorize unsafe host mutation or claim Debian/VM support.
 
@@ -37,6 +37,14 @@ This register records the owner-approved decisions from 2026-12-24 and the remai
 | Decision | Status | Scope and limits |
 |---|---|---|
 | **ADR-0010 network write backend** | **Approved with limits for M4-N3 planning/implementation; M4-N4 mechanism selected** | The revised systemd-networkd proposal is approved only for persistent exact-match `/etc/systemd/network` configuration with active-manager/binding proof, conservative wildcard/generated-config refusal, narrow apply/verification, and independent M4-N4 recovery armed before any apply. The owner selected an operation-bound persistent systemd template timer/service for M4-N4. M4-N4 implementation and M4-N5 disposable-VM development evidence are recorded at `ac2b823`. **No production network apply, production use, or support claim is authorized.** Separate live-apply, support, and release approval remains required; see [ADR-0012](../adr/0012-network-apply-support.md). See [ADR-0010](../adr/0010-network-write-backend.md). |
+
+## Owner decision (2026-12-30)
+
+| Decision | Status | Scope and limits |
+|---|---|---|
+| **ADR-0015 remote TLS API exposure** | **Approved (design) 2026-12-30** | The remote/TLS design is accepted; enablement remains gated on independent security review, the full adversarial integration matrix, and updated deployment/OpenAPI documentation. Remote mutation requires explicit owner confirmation per ADR-0014. No remote listener code has been written. |
+| **API hardening increment** | **Approved and implemented 2026-12-30** (`55a6f7b`) | All 13 findings from the remote/TLS security review remediated (execution wait timeout, consistent attribution, auth logging, per-client pre-auth rate limiting, body/response caps, constant-time token comparison, token file hardening with rotation, socket permissions, journal access policy, fail-closed clock). See the remediation table in [the security review](../security/remote-api-review.md). |
+| **M4-S4 partitioning/formatting execution plan** | **Plan proposed 2026-12-30; implementation pending owner approval of the plan** | [m4-s4-plan.md](m4-s4-plan.md) proposes three narrow increments (`storage.format.set` irreversible with operator-driven recovery; `storage.partition.create`/`delete` recoverable via sfdisk-dump recovery material), the ADR-0011 protected-target extension, a default-closed apply gate refusing the VM root disk, and a dedicated per-run virtio test-disk matrix. Owner decisions requested: approve the plan and operation set, confirm the recovery policy (to be recorded as ADR-0016), and confirm the test-disk policy. No partitioning or formatting code has been written; no physical developer disks may be touched. |
 
 ## Boundary statement
 
