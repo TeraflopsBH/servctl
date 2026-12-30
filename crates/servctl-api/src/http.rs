@@ -671,6 +671,9 @@ fn load_tls_server_config(
     private_key_path: &Path,
     client_ca_path: Option<&Path>,
 ) -> Result<Arc<ServerConfig>, ServctlError> {
+    // Install the ring CryptoProvider explicitly to avoid ambiguity
+    // when multiple crypto providers are available.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // Load the certificate chain.
     let cert_file = std::fs::File::open(certificate_path).map_err(|error| {
         ServctlError::new(
