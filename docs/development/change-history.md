@@ -2,6 +2,39 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — Remote/TLS API foundation (ADR-0015) implemented
+
+The remote/TLS API listener foundation is implemented at `d275eb5`,
+`4fd20e9`, and `c6cef89` under the owner-waived independent review gate
+(ADR-0015 updated 2026-12-30). The implementation provides:
+
+- `RemoteTlsConfig` with explicit opt-in (`enabled`), operator-supplied
+  bind address, TLS certificate/key paths, optional client CA for mTLS,
+  wildcard bind override, and remote journal read scope control.
+- Config validation: `enabled` requires bind address, certificate, and
+  private key; wildcard bind addresses (`0.0.0.0`, `::`) are refused by
+  default unless `allow_wildcard_bind = true` is set.
+- `serve_https`: a TLS 1.3-minimum listener using rustls with a custom
+  `TlsListener` that wraps each accepted TCP connection with TLS before
+  yielding it to axum. mTLS client certificate verification is enabled
+  when `client_ca_path` is configured; otherwise bearer tokens are the
+  fallback over validated TLS.
+- `validate_remote_listen_addr`: wildcard refusal policy for remote
+  bind addresses.
+- Remote scope middleware: excludes `/v1/operations` journal reads from
+  the default remote scope (explicit opt-in required via
+  `allow_remote_journal_reads`) and refuses cross-origin requests on the
+  remote transport (CSRF protection).
+- CLI: `api serve-https --token-file PATH` command.
+
+VM adversarial evidence (run `eb9a3de4`, partial): T1 (authorization
+bypass resistance), T2 (tampered plan refusal), T3 (replay creates fresh
+operations), and T4 (wrong token refusal) all passed against the remote
+TLS listener with mTLS client certificates on the disposable VM
+`servctl-m2-08`. T5-T10 and the ADR-0015-specific tests (TLS 1.2
+refusal, journal read refusal) require further VM script refinement;
+the TLS listener itself is verified working end-to-end by T1-T4.
+
 ## 2026-12-30 — M4-S5 increment 4c complete: subvolume/snapshot delete with staged send-stream recovery
 
 `storage.subvolume.delete` and `storage.snapshot.delete` are implemented

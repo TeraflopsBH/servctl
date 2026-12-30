@@ -3,8 +3,12 @@
 Status: approved 2026-12-30; remote scope confirmed by the owner 2026-12-30
 (read + mutation, satisfying the ADR-0014 explicit confirmation). The
 independent security review gate was **waived by the owner 2026-12-30**.
-Enablement is gated on the adversarial integration matrix and updated
-deployment/OpenAPI docs. No remote listener code exists yet.
+The remote/TLS listener foundation is implemented at `d275eb5`, `4fd20e9`,
+and `c6cef89`: config schema, TLS 1.3 listener, mTLS, bind policy, origin
+checks, and journal read exclusion. VM adversarial evidence (run
+`eb9a3de4`): T1-T4 passed. Enablement remains gated on the complete
+adversarial integration matrix (T1-T10) and updated deployment/OpenAPI
+docs.
 
 ## 1. Gate status
 
