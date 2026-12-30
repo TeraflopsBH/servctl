@@ -1265,6 +1265,8 @@ enum MutationFlavor {
     StoragePartition,
     StorageQuota,
     PackagesRepository,
+    VirtualDevice,
+    Firewall,
 }
 
 impl MutationFlavor {
@@ -1290,6 +1292,13 @@ impl MutationFlavor {
             "packages.repository.add" | "packages.repository.remove" => {
                 Ok(Self::PackagesRepository)
             }
+            "network.bridge.create"
+            | "network.bridge.delete"
+            | "network.vlan.create"
+            | "network.vlan.delete"
+            | "network.bond.create"
+            | "network.bond.delete" => Ok(Self::VirtualDevice),
+            "network.firewall.rule.add" | "network.firewall.rule.remove" => Ok(Self::Firewall),
             _ => Err(ServctlError::unsupported(format!(
                 "no mutation backend for operation type {operation_type}"
             ))),
@@ -1308,6 +1317,8 @@ impl MutationFlavor {
             Self::StoragePartition => Capability::StorageSet,
             Self::StorageQuota => Capability::StorageSet,
             Self::PackagesRepository => Capability::PackagesSet,
+            Self::VirtualDevice => Capability::NetworkSet,
+            Self::Firewall => Capability::NetworkSet,
         }
     }
 }
@@ -1915,6 +1926,10 @@ fn execute_recover(
         MutationFlavor::PackagesRepository => {
             new_repository_engine().recovery_plan(&operation_id)?
         }
+        MutationFlavor::VirtualDevice => {
+            new_virtual_device_engine().recovery_plan(&operation_id)?
+        }
+        MutationFlavor::Firewall => new_firewall_engine().recovery_plan(&operation_id)?,
     };
     if args.dry_run {
         return emit_plan(&plan, json);
@@ -2025,6 +2040,22 @@ fn execute_recover(
             now.saturating_add(1),
             correlation_id.clone(),
         ),
+        MutationFlavor::VirtualDevice => new_virtual_device_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Firewall => new_firewall_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
     }?;
     emit_recovery_report(report, &plan, correlation_id, json)
 }
@@ -2116,6 +2147,16 @@ fn execute_reconcile(
             correlation_id.clone(),
         ),
         MutationFlavor::PackagesRepository => new_repository_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
+        MutationFlavor::VirtualDevice => new_virtual_device_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
+        MutationFlavor::Firewall => new_firewall_engine().reconcile_with_correlation(
             &operation_id,
             &mutation_context,
             correlation_id.clone(),
