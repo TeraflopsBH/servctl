@@ -1,8 +1,9 @@
 # ADR-0019: Firewall and network virtual device management
 
-- Status: **Proposed** — pending owner approval
+- Status: **Approved by owner 2026-12-30** — M4-N6 implementation may proceed under this policy
 - Date: 2026-12-30
 - Review: M4-N6; implements the M4 high-risk gate and ADR-0009 test-isolation policy
+- Owner approval: **approved 2026-12-30** — M4-N6 increments may proceed; all mutation testing remains confined to disposable VMs per ADR-0009
 
 ## Context
 

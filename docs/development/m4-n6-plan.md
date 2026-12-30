@@ -1,8 +1,13 @@
 # M4-N6 execution plan — firewall and network virtual device operations
 
-Status: **proposed** — pending owner approval of [ADR-0019](../adr/0019-firewall-virtual-device-management.md)
+Status: **approved by owner 2026-12-30** together with
+[ADR-0019](../adr/0019-firewall-virtual-device-management.md).
+Implementation proceeds increment by increment with fixture tests and
+disposable-VM evidence.
 
 ## 1. Owner-decided scope
+
+Approved by the owner on 2026-12-30 together with ADR-0019.
 
 M4-N6 covers the two remaining network administration areas from the
 development plan:
@@ -61,7 +66,7 @@ watchdog pattern armed for any apply.
 
 ## 4. Dependencies
 
-- ADR-0019 (this plan's recovery policy) — pending owner approval
+- ADR-0019 (this plan's recovery policy) — **approved 2026-12-30**
 - ADR-0010 (networkd file-centric pattern) — approved
 - ADR-0012 (network apply support with limits) — approved
 - M4-N4 watchdog implementation — done
