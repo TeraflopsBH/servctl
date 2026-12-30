@@ -277,6 +277,30 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "accounts group delete",
         summary: "delete a group (root required)",
     },
+    OperationItem {
+        id: "operations show",
+        summary: "show operation details (use CLI)",
+    },
+    OperationItem {
+        id: "operations recover",
+        summary: "recover an operation (use CLI)",
+    },
+    OperationItem {
+        id: "operations reconcile",
+        summary: "reconcile an operation (use CLI)",
+    },
+    OperationItem {
+        id: "api serve",
+        summary: "start Unix socket API (use CLI)",
+    },
+    OperationItem {
+        id: "api serve-http",
+        summary: "start HTTP API (use CLI)",
+    },
+    OperationItem {
+        id: "api serve-https",
+        summary: "start TLS API (use CLI)",
+    },
 ];
 
 /// Map a read-only operation ID to its shared read-engine operation.
@@ -405,6 +429,14 @@ pub enum MutationKind {
     // Account deletions
     AccountsUserDelete,
     AccountsGroupDelete,
+    // Operations management — CLI hint (operate on existing records)
+    OperationsShow,
+    OperationsRecover,
+    OperationsReconcile,
+    // API serve commands — CLI hint (start long-running servers)
+    ApiServe,
+    ApiServeHttp,
+    ApiServeHttps,
 }
 
 impl MutationKind {
@@ -444,6 +476,12 @@ impl MutationKind {
             Self::PackagesRepositoryAdd => "packages repository add".to_string(),
             Self::AccountsUserDelete => "accounts user delete".to_string(),
             Self::AccountsGroupDelete => "accounts group delete".to_string(),
+            Self::OperationsShow => "operations show".to_string(),
+            Self::OperationsRecover => "operations recover".to_string(),
+            Self::OperationsReconcile => "operations reconcile".to_string(),
+            Self::ApiServe => "api serve".to_string(),
+            Self::ApiServeHttp => "api serve-http".to_string(),
+            Self::ApiServeHttps => "api serve-https".to_string(),
         }
     }
 
@@ -482,6 +520,10 @@ impl MutationKind {
             | Self::PackagesRepositoryRemove
             | Self::PackagesRepositoryAdd => Capability::PackagesSet,
             Self::AccountsUserDelete | Self::AccountsGroupDelete => Capability::SystemAccountsSet,
+            Self::OperationsShow | Self::OperationsRecover | Self::OperationsReconcile => {
+                Capability::SystemRead
+            }
+            Self::ApiServe | Self::ApiServeHttp | Self::ApiServeHttps => Capability::SystemRead,
         }
     }
 
@@ -524,6 +566,12 @@ impl MutationKind {
             "packages repository add" => Some(Self::PackagesRepositoryAdd),
             "accounts user delete" => Some(Self::AccountsUserDelete),
             "accounts group delete" => Some(Self::AccountsGroupDelete),
+            "operations show" => Some(Self::OperationsShow),
+            "operations recover" => Some(Self::OperationsRecover),
+            "operations reconcile" => Some(Self::OperationsReconcile),
+            "api serve" => Some(Self::ApiServe),
+            "api serve-http" => Some(Self::ApiServeHttp),
+            "api serve-https" => Some(Self::ApiServeHttps),
             _ => None,
         }
     }
@@ -983,6 +1031,21 @@ impl App {
             MutationKind::AccountsGroupDelete => {
                 AccountsMutationBackend::new().plan_delete_group(DeleteGroupParams { name: value })
             }
+            // Operations management and API serve — CLI hint only
+            MutationKind::OperationsShow
+            | MutationKind::OperationsRecover
+            | MutationKind::OperationsReconcile
+            | MutationKind::ApiServe
+            | MutationKind::ApiServeHttp
+            | MutationKind::ApiServeHttps => {
+                self.detail_title = kind.title();
+                self.detail_lines = error_lines(&ServctlError::invalid_input(format!(
+                    "'{}' — use the servctl CLI",
+                    kind.title()
+                )));
+                self.view = View::Detail;
+                return;
+            }
         };
         match result {
             Ok(plan) => {
@@ -1248,6 +1311,17 @@ impl App {
                     correlation_id,
                 )
             }
+            MutationKind::OperationsShow
+            | MutationKind::OperationsRecover
+            | MutationKind::OperationsReconcile
+            | MutationKind::ApiServe
+            | MutationKind::ApiServeHttp
+            | MutationKind::ApiServeHttps => {
+                // Should not reach apply — handled in submit_plan with CLI hint
+                Err(ServctlError::internal(
+                    "use the servctl CLI for this operation",
+                ))
+            }
         }
     }
 
@@ -1414,6 +1488,15 @@ impl App {
                     Some(MutationKind::AccountsGroupDelete) => (
                         "group",
                         "accounts group delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::OperationsShow)
+                    | Some(MutationKind::OperationsRecover)
+                    | Some(MutationKind::OperationsReconcile)
+                    | Some(MutationKind::ApiServe)
+                    | Some(MutationKind::ApiServeHttp)
+                    | Some(MutationKind::ApiServeHttps) => (
+                        "value",
+                        "use the servctl CLI for this operation".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
