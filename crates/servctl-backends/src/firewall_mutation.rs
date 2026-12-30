@@ -107,13 +107,25 @@ impl FirewallMutationBackend {
     }
 
     fn write_config(&self, expected: &[u8], replacement: &[u8]) -> Result<(), ServctlError> {
-        native_file::write_native_file(
-            &self.native_path(NFTABLES_CONF),
-            expected,
-            replacement,
-            self.require_root,
-            MAX_NFTABLES_FILE_BYTES,
-        )
+        let path = self.native_path(NFTABLES_CONF);
+        if path.exists() {
+            native_file::write_native_file(
+                &path,
+                expected,
+                replacement,
+                self.require_root,
+                MAX_NFTABLES_FILE_BYTES,
+            )
+        } else {
+            // File doesn't exist yet — write directly.
+            std::fs::write(&path, replacement).map_err(|e| {
+                ServctlError::execution(format!("unable to write {}: {}", path.display(), e))
+            })?;
+            if let Some(dir) = path.parent() {
+                native_file::fsync_directory(dir)?;
+            }
+            Ok(())
+        }
     }
 
     fn read_recovery_bytes(

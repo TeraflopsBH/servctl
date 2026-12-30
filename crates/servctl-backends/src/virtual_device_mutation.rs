@@ -228,13 +228,31 @@ impl VirtualDeviceMutationBackend {
         replacement: &[u8],
     ) -> Result<(), ServctlError> {
         let relative = format!("{NETDEV_DIR}/{file_name}");
-        native_file::write_native_file(
-            &self.native_path(&relative),
-            expected,
-            replacement,
-            self.require_root,
-            MAX_NETDEV_FILE_BYTES,
-        )
+        let path = self.native_path(&relative);
+        if path.exists() {
+            native_file::write_native_file(
+                &path,
+                expected,
+                replacement,
+                self.require_root,
+                MAX_NETDEV_FILE_BYTES,
+            )
+        } else {
+            // File doesn't exist yet (create operation) — write directly.
+            if expected != ABSENT_BYTES {
+                return Err(ServctlError::new(
+                    ErrorCode::StalePlan,
+                    "file does not exist but expected state was not absent",
+                ));
+            }
+            std::fs::write(&path, replacement).map_err(|e| {
+                ServctlError::execution(format!("unable to write {}: {}", path.display(), e))
+            })?;
+            if let Some(dir) = path.parent() {
+                native_file::fsync_directory(dir)?;
+            }
+            Ok(())
+        }
     }
 
     fn delete_file(&self, file_name: &str) -> Result<(), ServctlError> {
