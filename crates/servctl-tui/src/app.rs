@@ -18,9 +18,12 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
 use servctl_backends::{
-    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
-    ModifyUserParams, NetworkBackend, PackageStatusBackend, StorageBackend, SystemInfoBackend,
-    SystemdBackend, SystemdMutationBackend,
+    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams,
+    FirewallMutationBackend, FirewallRuleAddParams, FirewallRuleRemoveParams, HostnameBackend,
+    ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
+    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, StorageBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend, VirtualDeviceCreateParams,
+    VirtualDeviceDeleteParams, VirtualDeviceMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -164,6 +167,54 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "storage snapshot delete",
         summary: "delete (root required)",
     },
+    OperationItem {
+        id: "network address set",
+        summary: "set interface address (root required)",
+    },
+    OperationItem {
+        id: "network route set",
+        summary: "set interface route (root required)",
+    },
+    OperationItem {
+        id: "network dns set",
+        summary: "set interface DNS (root required)",
+    },
+    OperationItem {
+        id: "network firewall rule add",
+        summary: "add firewall rule (root required)",
+    },
+    OperationItem {
+        id: "network firewall rule remove",
+        summary: "remove firewall rule (root required)",
+    },
+    OperationItem {
+        id: "network bridge create",
+        summary: "create bridge (root required)",
+    },
+    OperationItem {
+        id: "network bridge delete",
+        summary: "delete bridge (root required)",
+    },
+    OperationItem {
+        id: "network vlan create",
+        summary: "create VLAN (root required)",
+    },
+    OperationItem {
+        id: "network vlan delete",
+        summary: "delete VLAN (root required)",
+    },
+    OperationItem {
+        id: "network bond create",
+        summary: "create bond (root required)",
+    },
+    OperationItem {
+        id: "network bond delete",
+        summary: "delete bond (root required)",
+    },
+    OperationItem {
+        id: "network recovery-disarm",
+        summary: "disarm network recovery watchdog (root required)",
+    },
 ];
 
 /// Map a read-only operation ID to its shared read-engine operation.
@@ -259,6 +310,19 @@ pub enum MutationKind {
     ModifyUserField,
     /// Third modify step: collect the new value for the chosen field.
     ModifyUserValue(&'static str),
+    // Network mutations — parameters are space-separated in a single input.
+    NetworkAddressSet,
+    NetworkRouteSet,
+    NetworkDnsSet,
+    FirewallRuleAdd,
+    FirewallRuleRemove,
+    BridgeCreate,
+    BridgeDelete,
+    VlanCreate,
+    VlanDelete,
+    BondCreate,
+    BondDelete,
+    NetworkRecoveryDisarm,
 }
 
 impl MutationKind {
@@ -271,6 +335,18 @@ impl MutationKind {
             Self::ModifyUserStart | Self::ModifyUserField | Self::ModifyUserValue(_) => {
                 "accounts user modify".to_string()
             }
+            Self::NetworkAddressSet => "network address set".to_string(),
+            Self::NetworkRouteSet => "network route set".to_string(),
+            Self::NetworkDnsSet => "network dns set".to_string(),
+            Self::FirewallRuleAdd => "network firewall rule add".to_string(),
+            Self::FirewallRuleRemove => "network firewall rule remove".to_string(),
+            Self::BridgeCreate => "network bridge create".to_string(),
+            Self::BridgeDelete => "network bridge delete".to_string(),
+            Self::VlanCreate => "network vlan create".to_string(),
+            Self::VlanDelete => "network vlan delete".to_string(),
+            Self::BondCreate => "network bond create".to_string(),
+            Self::BondDelete => "network bond delete".to_string(),
+            Self::NetworkRecoveryDisarm => "network recovery-disarm".to_string(),
         }
     }
 
@@ -283,6 +359,18 @@ impl MutationKind {
             | Self::ModifyUserStart
             | Self::ModifyUserField
             | Self::ModifyUserValue(_) => Capability::SystemAccountsSet,
+            Self::NetworkAddressSet
+            | Self::NetworkRouteSet
+            | Self::NetworkDnsSet
+            | Self::FirewallRuleAdd
+            | Self::FirewallRuleRemove
+            | Self::BridgeCreate
+            | Self::BridgeDelete
+            | Self::VlanCreate
+            | Self::VlanDelete
+            | Self::BondCreate
+            | Self::BondDelete
+            | Self::NetworkRecoveryDisarm => Capability::NetworkSet,
         }
     }
 
@@ -298,6 +386,18 @@ impl MutationKind {
             "accounts user create" => Some(Self::CreateUser),
             "accounts group create" => Some(Self::CreateGroup),
             "accounts user modify" => Some(Self::ModifyUserStart),
+            "network address set" => Some(Self::NetworkAddressSet),
+            "network route set" => Some(Self::NetworkRouteSet),
+            "network dns set" => Some(Self::NetworkDnsSet),
+            "network firewall rule add" => Some(Self::FirewallRuleAdd),
+            "network firewall rule remove" => Some(Self::FirewallRuleRemove),
+            "network bridge create" => Some(Self::BridgeCreate),
+            "network bridge delete" => Some(Self::BridgeDelete),
+            "network vlan create" => Some(Self::VlanCreate),
+            "network vlan delete" => Some(Self::VlanDelete),
+            "network bond create" => Some(Self::BondCreate),
+            "network bond delete" => Some(Self::BondDelete),
+            "network recovery-disarm" => Some(Self::NetworkRecoveryDisarm),
             _ => None,
         }
     }
@@ -554,6 +654,144 @@ impl App {
                 self.view = View::Detail;
                 return;
             }
+            // Network mutations — parse space-separated parameters
+            MutationKind::NetworkAddressSet => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <interface> <address> (e.g. ens3 192.0.2.10/24)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                NetworkMutationBackend::new().plan_address(NetworkAddressParams {
+                    interface: parts[0].to_string(),
+                    address: parts[1].to_string(),
+                })
+            }
+            MutationKind::NetworkRouteSet => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 3 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <interface> <destination> <gateway> (e.g. ens3 default 192.0.2.1)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                NetworkMutationBackend::new().plan_route(NetworkRouteParams {
+                    interface: parts[0].to_string(),
+                    destination: parts[1].to_string(),
+                    gateway: parts[2].to_string(),
+                })
+            }
+            MutationKind::NetworkDnsSet => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <interface> <nameserver> (e.g. ens3 192.0.2.53)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                NetworkMutationBackend::new().plan_dns(NetworkDnsParams {
+                    interface: parts[0].to_string(),
+                    nameserver: parts[1].to_string(),
+                })
+            }
+            MutationKind::FirewallRuleAdd => {
+                let parts: Vec<&str> = value.splitn(3, ' ').collect();
+                if parts.len() != 3 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <table> <chain> <rule> (e.g. inet filter 'ip dport 443 accept')",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                FirewallMutationBackend::new().plan_add(FirewallRuleAddParams {
+                    table: parts[0].to_string(),
+                    chain: parts[1].to_string(),
+                    rule: parts[2].to_string(),
+                })
+            }
+            MutationKind::FirewallRuleRemove => {
+                let parts: Vec<&str> = value.splitn(3, ' ').collect();
+                if parts.len() != 3 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <table> <chain> <rule>",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                FirewallMutationBackend::new().plan_remove(FirewallRuleRemoveParams {
+                    table: parts[0].to_string(),
+                    chain: parts[1].to_string(),
+                    rule: parts[2].to_string(),
+                })
+            }
+            MutationKind::BridgeCreate => {
+                VirtualDeviceMutationBackend::new().plan_create(VirtualDeviceCreateParams {
+                    kind: "bridge".to_string(),
+                    name: value,
+                    properties: Default::default(),
+                })
+            }
+            MutationKind::BridgeDelete => {
+                VirtualDeviceMutationBackend::new().plan_delete(VirtualDeviceDeleteParams {
+                    kind: "bridge".to_string(),
+                    name: value,
+                })
+            }
+            MutationKind::VlanCreate => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <name> <vlan_id> (e.g. vlan10 10)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                let mut properties = std::collections::BTreeMap::new();
+                properties.insert("vlan_id".to_string(), parts[1].to_string());
+                VirtualDeviceMutationBackend::new().plan_create(VirtualDeviceCreateParams {
+                    kind: "vlan".to_string(),
+                    name: parts[0].to_string(),
+                    properties,
+                })
+            }
+            MutationKind::VlanDelete => {
+                VirtualDeviceMutationBackend::new().plan_delete(VirtualDeviceDeleteParams {
+                    kind: "vlan".to_string(),
+                    name: value,
+                })
+            }
+            MutationKind::BondCreate => {
+                VirtualDeviceMutationBackend::new().plan_create(VirtualDeviceCreateParams {
+                    kind: "bond".to_string(),
+                    name: value,
+                    properties: Default::default(),
+                })
+            }
+            MutationKind::BondDelete => {
+                VirtualDeviceMutationBackend::new().plan_delete(VirtualDeviceDeleteParams {
+                    kind: "bond".to_string(),
+                    name: value,
+                })
+            }
+            MutationKind::NetworkRecoveryDisarm => {
+                // recovery-disarm is handled separately, not through plan/apply
+                self.detail_title = kind.title();
+                self.detail_lines = error_lines(&ServctlError::invalid_input(
+                    "use 'servctl network recovery-disarm <operation-id>' from the CLI",
+                ));
+                self.view = View::Detail;
+                return;
+            }
         };
         match result {
             Ok(plan) => {
@@ -677,6 +915,61 @@ impl App {
                     correlation_id,
                 )
             }
+            MutationKind::NetworkAddressSet
+            | MutationKind::NetworkRouteSet
+            | MutationKind::NetworkDnsSet => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    NetworkMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::FirewallRuleAdd | MutationKind::FirewallRuleRemove => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    FirewallMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::BridgeCreate
+            | MutationKind::BridgeDelete
+            | MutationKind::VlanCreate
+            | MutationKind::VlanDelete
+            | MutationKind::BondCreate
+            | MutationKind::BondDelete => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    VirtualDeviceMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::NetworkRecoveryDisarm => {
+                // Should not reach apply — handled in submit_plan
+                Err(ServctlError::internal(
+                    "recovery-disarm cannot be applied through the TUI",
+                ))
+            }
         }
     }
 
@@ -735,6 +1028,61 @@ impl App {
                         format!(
                             "accounts user modify — new {field} value, Enter for plan · Esc cancel"
                         ),
+                    ),
+                    Some(MutationKind::NetworkAddressSet) => (
+                        "interface address",
+                        "network address set — '<interface> <address>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::NetworkRouteSet) => (
+                        "interface destination gateway",
+                        "network route set — '<interface> <destination> <gateway>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::NetworkDnsSet) => (
+                        "interface nameserver",
+                        "network dns set — '<interface> <nameserver>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::FirewallRuleAdd) => (
+                        "table chain rule",
+                        "network firewall rule add — '<table> <chain> <rule>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::FirewallRuleRemove) => (
+                        "table chain rule",
+                        "network firewall rule remove — '<table> <chain> <rule>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::BridgeCreate) => (
+                        "name",
+                        "network bridge create — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::BridgeDelete) => (
+                        "name",
+                        "network bridge delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::VlanCreate) => (
+                        "name vlan_id",
+                        "network vlan create — '<name> <vlan_id>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::VlanDelete) => (
+                        "name",
+                        "network vlan delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::BondCreate) => (
+                        "name",
+                        "network bond create — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::BondDelete) => (
+                        "name",
+                        "network bond delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::NetworkRecoveryDisarm) => (
+                        "operation-id",
+                        "network recovery-disarm — use CLI: 'servctl network recovery-disarm <id>'"
+                            .to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
