@@ -42,7 +42,9 @@ pub use storage_mutation::{
 pub use storage_partition::{
     STORAGE_PARTITION_CREATE_OPERATION, STORAGE_PARTITION_DELETE_OPERATION, StoragePartitionBackend,
 };
-pub use storage_quota::{STORAGE_QUOTA_SET_OPERATION, StorageQuotaBackend};
+pub use storage_quota::{
+    PrincipalKind, QuotaLimits, STORAGE_QUOTA_SET_OPERATION, StorageQuotaBackend,
+};
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;
 pub use systemd_mutation::{

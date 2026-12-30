@@ -26,9 +26,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
-    PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend, StorageFstabBackend,
-    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, SystemInfoBackend,
-    SystemdBackend, SystemdMutationBackend,
+    PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind, QuotaLimits, StorageBackend,
+    StorageFstabBackend, StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend,
+    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -148,7 +148,8 @@ pub enum MutationOperation {
     },
     StorageQuotaSet {
         target: String,
-        user: String,
+        kind: PrincipalKind,
+        name: String,
         block_soft: String,
         block_hard: String,
         inode_soft: String,
@@ -365,20 +366,37 @@ fn parse_mutation_operation(
             }
         }
         "storage.quota.set" => {
-            expect_parameter_keys(
-                parameters,
-                &[
-                    "target",
-                    "user",
-                    "block_soft",
-                    "block_hard",
-                    "inode_soft",
-                    "inode_hard",
-                ],
-            )?;
+            // Strict parameters: the fixed keys plus exactly one of the
+            // user or group principal keys (M4-S5 increment 3).
+            let fixed = [
+                "target",
+                "block_soft",
+                "block_hard",
+                "inode_soft",
+                "inode_hard",
+            ];
+            let principals = ["user", "group"];
+            let present: Vec<&&str> = principals
+                .iter()
+                .filter(|key| parameters.contains_key(**key))
+                .collect();
+            if present.len() != 1
+                || parameters.len() != fixed.len() + 1
+                || fixed.iter().any(|key| !parameters.contains_key(*key))
+            {
+                return Err(ServctlError::invalid_input(
+                    "expected exactly these parameters: target, block_soft, block_hard, inode_soft, inode_hard, and exactly one of user or group",
+                ));
+            }
+            let (kind, name) = if *present[0] == "user" {
+                (PrincipalKind::User, string_parameter(parameters, "user")?)
+            } else {
+                (PrincipalKind::Group, string_parameter(parameters, "group")?)
+            };
             MutationOperation::StorageQuotaSet {
                 target: string_parameter(parameters, "target")?,
-                user: string_parameter(parameters, "user")?,
+                kind,
+                name,
                 block_soft: string_parameter(parameters, "block_soft")?,
                 block_hard: string_parameter(parameters, "block_hard")?,
                 inode_soft: string_parameter(parameters, "inode_soft")?,
@@ -919,7 +937,8 @@ impl Executor {
             }
             MutationOperation::StorageQuotaSet {
                 target,
-                user,
+                kind,
+                name,
                 block_soft,
                 block_hard,
                 inode_soft,
@@ -932,11 +951,14 @@ impl Executor {
                 };
                 let plan = self.quota_engine.backend().plan_set(
                     &target,
-                    &user,
-                    parse_limit(block_soft, "block_soft")?,
-                    parse_limit(block_hard, "block_hard")?,
-                    parse_limit(inode_soft, "inode_soft")?,
-                    parse_limit(inode_hard, "inode_hard")?,
+                    kind,
+                    &name,
+                    QuotaLimits {
+                        block_soft: parse_limit(block_soft, "block_soft")?,
+                        block_hard: parse_limit(block_hard, "block_hard")?,
+                        inode_soft: parse_limit(inode_soft, "inode_soft")?,
+                        inode_hard: parse_limit(inode_hard, "inode_hard")?,
+                    },
                 )?;
                 let context = LocalReadContext::new(
                     ReadBackends {

@@ -9,9 +9,9 @@ use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    PackagesRepositoryBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
-    StoragePartitionBackend, StorageQuotaBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend,
+    PackagesRepositoryBackend, PrincipalKind, QuotaLimits, StorageBackend, StorageFstabBackend,
+    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -702,8 +702,11 @@ pub struct StorageQuotaSetArgs {
     /// Absolute mount target of the ext4/xfs filesystem.
     target: String,
     /// Local user name whose quota limits are set.
-    #[arg(long)]
-    user: String,
+    #[arg(long, required_unless_present = "group", conflicts_with = "group")]
+    user: Option<String>,
+    /// Local group name whose quota limits are set (M4-S5 increment 3).
+    #[arg(long, required_unless_present = "user", conflicts_with = "user")]
+    group: Option<String>,
     /// Soft block limit in 1K-blocks (0 = unlimited).
     #[arg(long)]
     block_soft: u64,
@@ -724,21 +727,33 @@ pub struct StorageQuotaSetArgs {
     destructive_yes: bool,
 }
 
-/// Plan or apply one M4-S5 user quota mutation under the ADR-0011
-/// protected-target policy and the ADR-0017 previous-limits recovery
-/// policy. Block limits use the native 1K-block units.
+/// Plan or apply one M4-S5 user or group quota mutation under the
+/// ADR-0011 protected-target policy and the ADR-0017 previous-limits
+/// recovery policy. Block limits use the native 1K-block units.
 pub fn execute_storage_quota_set(
     args: StorageQuotaSetArgs,
     json: bool,
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
+    let (kind, name) = match (args.user, args.group) {
+        (Some(user), None) => (PrincipalKind::User, user),
+        (None, Some(group)) => (PrincipalKind::Group, group),
+        _ => {
+            return Err(ServctlError::invalid_input(
+                "exactly one of --user or --group is required",
+            ));
+        }
+    };
     let plan = StorageQuotaBackend::new().plan_set(
         &args.target,
-        &args.user,
-        args.block_soft,
-        args.block_hard,
-        args.inode_soft,
-        args.inode_hard,
+        kind,
+        &name,
+        QuotaLimits {
+            block_soft: args.block_soft,
+            block_hard: args.block_hard,
+            inode_soft: args.inode_soft,
+            inode_hard: args.inode_hard,
+        },
     )?;
     if args.dry_run {
         return emit_plan(&plan, json);

@@ -28,19 +28,21 @@ use crate::storage_mutation::{StorageMutationBackend, compute_request_digest, di
 const SETQUOTA_COMMAND: &str = "/usr/sbin/setquota";
 const REPQUOTA_COMMAND: &str = "/usr/sbin/repquota";
 const ID_COMMAND: &str = "/usr/bin/id";
+const GETENT_COMMAND: &str = "/usr/bin/getent";
 const MAX_NATIVE_OUTPUT_BYTES: usize = 1024 * 1024;
 const DEFAULT_RECOVERY_ROOT: &str = "/var/lib/servctl/operations";
 pub const STORAGE_QUOTA_SET_OPERATION: &str = "storage.quota.set";
 
-/// Quota limits for one user on one filesystem. Zero means unlimited,
-/// matching the native tools. Block limits use the native 1K-block units
-/// (1024 bytes), exactly as `setquota` and `repquota` report them.
+/// Quota limits for one principal on one filesystem. Zero means
+/// unlimited, matching the native tools. Block limits use the native
+/// 1K-block units (1024 bytes), exactly as `setquota` and `repquota`
+/// report them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct QuotaLimits {
-    block_soft: u64,
-    block_hard: u64,
-    inode_soft: u64,
-    inode_hard: u64,
+pub struct QuotaLimits {
+    pub block_soft: u64,
+    pub block_hard: u64,
+    pub inode_soft: u64,
+    pub inode_hard: u64,
 }
 
 impl QuotaLimits {
@@ -111,10 +113,36 @@ fn malformed_limits() -> ServctlError {
     )
 }
 
+/// Quota principal kind: user or group, matching the native `setquota`
+/// / `repquota` flags (`-u` / `-g`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalKind {
+    User,
+    Group,
+}
+
+impl PrincipalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrincipalKind::User => "user",
+            PrincipalKind::Group => "group",
+        }
+    }
+
+    /// Native tool flag selecting the principal kind.
+    fn flag(self) -> &'static str {
+        match self {
+            PrincipalKind::User => "-u",
+            PrincipalKind::Group => "-g",
+        }
+    }
+}
+
 /// A validated quota mutation plan with its typed parameters.
 struct ValidatedQuotaPlan {
     target: String,
-    user: String,
+    kind: PrincipalKind,
+    name: String,
     device: String,
     limits: QuotaLimits,
 }
@@ -143,13 +171,14 @@ impl StorageQuotaBackend {
         BackendDescriptor {
             id: "storage-quota-mutation",
             version: "0.1.0",
-            description: "ADR-0011 protected quota mutations with previous-limits file recovery (ADR-0017)",
+            description: "ADR-0011 protected user and group quota mutations with previous-limits file recovery (ADR-0017)",
             operations: vec![STORAGE_QUOTA_SET_OPERATION],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 SETQUOTA_COMMAND,
                 REPQUOTA_COMMAND,
                 ID_COMMAND,
+                GETENT_COMMAND,
                 "/proc/self/mountinfo",
                 "/sys/class/block",
             ],
@@ -159,26 +188,25 @@ impl StorageQuotaBackend {
         }
     }
 
-    /// Plan one M4-S5 user quota mutation under the ADR-0011
+    /// Plan one M4-S5 quota mutation under the ADR-0011
     /// protected-target policy and the ADR-0017 previous-limits recovery
-    /// policy. Block limits use the native 1K-block units.
+    /// policy, for a user or group principal. Block limits use the native
+    /// 1K-block units.
     pub fn plan_set(
         &self,
         target: &str,
-        user: &str,
-        block_soft: u64,
-        block_hard: u64,
-        inode_soft: u64,
-        inode_hard: u64,
+        kind: PrincipalKind,
+        name: &str,
+        requested: QuotaLimits,
     ) -> Result<OperationPlan, ServctlError> {
         validate_mount_target(target)?;
-        validate_user_name(user)?;
-        let requested = QuotaLimits {
+        validate_principal_name(kind, name)?;
+        let QuotaLimits {
             block_soft,
             block_hard,
             inode_soft,
             inode_hard,
-        };
+        } = requested;
         if block_hard < block_soft || inode_hard < inode_soft {
             return Err(ServctlError::invalid_input(
                 "hard limits must be greater than or equal to the matching soft limits",
@@ -199,18 +227,19 @@ impl StorageQuotaBackend {
             .find(|mount| mount.target == target)
             .expect("assessment guarantees the mount entry");
         let device = mount.source.clone();
-        self.require_user(user)?;
+        self.require_principal(kind, name)?;
         let current = self
-            .read_limits(&device, target, user)?
+            .read_limits(&device, target, kind, name)?
             .ok_or_else(|| {
                 ServctlError::invalid_input(format!(
-                    "user {user} has no quota record on {target}; the user must own files on the filesystem and quotacheck must have run before limits can be set"
+                    "{} {name} has no quota record on {target}; the principal must own files on the filesystem and quotacheck must have run before limits can be set",
+                    kind.as_str()
                 ))
             })?;
-        let resource_key = quota_resource_key(target, user);
+        let resource_key = quota_resource_key(target, kind, name);
         let parameters = std::collections::BTreeMap::from([
             ("target".to_string(), target.to_string()),
-            ("user".to_string(), user.to_string()),
+            (kind.as_str().to_string(), name.to_string()),
             ("device".to_string(), device.clone()),
             ("block_soft".to_string(), block_soft.to_string()),
             ("block_hard".to_string(), block_hard.to_string()),
@@ -232,7 +261,8 @@ impl StorageQuotaBackend {
                 before_digest: current.digest(),
                 after_digest: requested.digest(),
                 summary: format!(
-                    "set quota limits for user {user} on {target} (blocks {block_soft}/{block_hard} 1K-blocks, inodes {inode_soft}/{inode_hard}) with explicit destructive confirmation; previous-limits recovery restores the prior limits on failure"
+                    "set quota limits for {} {name} on {target} (blocks {block_soft}/{block_hard} 1K-blocks, inodes {inode_soft}/{inode_hard}) with explicit destructive confirmation; previous-limits recovery restores the prior limits on failure",
+                    kind.as_str()
                 ),
             }],
             resource_keys: vec![resource_key.clone()],
@@ -243,7 +273,7 @@ impl StorageQuotaBackend {
             verification: VerificationPolicy::NativeReadback,
             recovery: RecoveryPolicy::RestorePreviousState,
             confirmation: servctl_core::ConfirmationPolicy::Destructive,
-            summary: format!("set quota limits for user {user} on {target}"),
+            summary: format!("set quota limits for {} {name} on {target}", kind.as_str()),
             plan_digest: String::new(),
         }
         .bind()
@@ -264,8 +294,17 @@ impl StorageQuotaBackend {
         };
         let target = get("target")?;
         validate_mount_target(&target)?;
-        let user = get("user")?;
-        validate_user_name(&user)?;
+        // Exactly one principal parameter: "user" or "group".
+        let (kind, name) = match (plan.parameters.get("user"), plan.parameters.get("group")) {
+            (Some(user), None) => (PrincipalKind::User, user.clone()),
+            (None, Some(group)) => (PrincipalKind::Group, group.clone()),
+            _ => {
+                return Err(ServctlError::invalid_input(
+                    "quota plan must carry exactly one of the user or group parameters",
+                ));
+            }
+        };
+        validate_principal_name(kind, &name)?;
         let device = get("device")?;
         let parse_limit = |key: &str| {
             get(key)?.parse::<u64>().map_err(|_| {
@@ -293,7 +332,7 @@ impl StorageQuotaBackend {
                 "quota request digest does not match typed parameters",
             ));
         }
-        let resource_key = quota_resource_key(&target, &user);
+        let resource_key = quota_resource_key(&target, kind, &name);
         if plan.resource_keys != vec![resource_key.clone()]
             || plan.preconditions.len() != 1
             || plan.preconditions[0].resource_key != resource_key
@@ -319,25 +358,28 @@ impl StorageQuotaBackend {
         }
         Ok(ValidatedQuotaPlan {
             target,
-            user,
+            kind,
+            name,
             device,
             limits,
         })
     }
 
-    /// Read the current limits of `user` on the filesystem mounted at
-    /// `target` through `repquota`. `Ok(None)` means the user has no quota
-    /// record on the filesystem (the native tools silently ignore limit
-    /// changes for such users, so callers must treat it explicitly).
+    /// Read the current limits of the `kind` principal `name` on the
+    /// filesystem mounted at `target` through `repquota`. `Ok(None)` means
+    /// the principal has no quota record on the filesystem (the native
+    /// tools silently ignore limit changes for such principals, so callers
+    /// must treat it explicitly).
     fn read_limits(
         &self,
         device: &str,
         target: &str,
-        user: &str,
+        kind: PrincipalKind,
+        name: &str,
     ) -> Result<Option<QuotaLimits>, ServctlError> {
         let output = self.snapshots.runner.run(CommandRequest {
             program: PathBuf::from(REPQUOTA_COMMAND),
-            args: vec!["-u".to_string(), target.to_string()],
+            args: vec![kind.flag().to_string(), target.to_string()],
             max_output_bytes: MAX_NATIVE_OUTPUT_BYTES,
             timeout_seconds: 30,
         })?;
@@ -355,20 +397,26 @@ impl StorageQuotaBackend {
                 format!("quota report for {target} does not describe the bound device {device}"),
             ));
         }
-        parse_repquota_user(&output.stdout, user)
+        parse_repquota_principal(&output.stdout, kind, name)
     }
 
-    /// Verify that the user exists natively (`id -u`).
-    fn require_user(&self, user: &str) -> Result<(), ServctlError> {
+    /// Verify that the principal exists natively (`id -u` for users,
+    /// `getent group` for groups).
+    fn require_principal(&self, kind: PrincipalKind, name: &str) -> Result<(), ServctlError> {
+        let (program, args) = match kind {
+            PrincipalKind::User => (ID_COMMAND, vec!["-u".to_string(), name.to_string()]),
+            PrincipalKind::Group => (GETENT_COMMAND, vec!["group".to_string(), name.to_string()]),
+        };
         let output = self.snapshots.runner.run(CommandRequest {
-            program: PathBuf::from(ID_COMMAND),
-            args: vec!["-u".to_string(), user.to_string()],
+            program: PathBuf::from(program),
+            args,
             max_output_bytes: 4096,
             timeout_seconds: 30,
         })?;
         if !output.success() {
             return Err(ServctlError::invalid_input(format!(
-                "user {user} does not exist on this system"
+                "{} {name} does not exist on this system",
+                kind.as_str()
             )));
         }
         Ok(())
@@ -405,13 +453,20 @@ impl StorageQuotaBackend {
             ));
         }
         let current = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::StalePlan,
                     format!(
-                        "user {} lost its quota record on {} since plan time",
-                        validated.user, validated.target
+                        "{} {} lost its quota record on {} since plan time",
+                        validated.kind.as_str(),
+                        validated.name,
+                        validated.target
                     ),
                 )
             })?;
@@ -419,8 +474,10 @@ impl StorageQuotaBackend {
             return Err(ServctlError::new(
                 ErrorCode::StalePlan,
                 format!(
-                    "quota limits of user {} on {} changed since plan time",
-                    validated.user, validated.target
+                    "quota limits of {} {} on {} changed since plan time",
+                    validated.kind.as_str(),
+                    validated.name,
+                    validated.target
                 ),
             ));
         }
@@ -429,15 +486,16 @@ impl StorageQuotaBackend {
 
     fn run_setquota(
         &self,
-        user: &str,
+        kind: PrincipalKind,
+        name: &str,
         limits: &QuotaLimits,
         target: &str,
     ) -> Result<CommandOutput, ServctlError> {
         self.snapshots.runner.run(CommandRequest {
             program: PathBuf::from(SETQUOTA_COMMAND),
             args: vec![
-                "-u".to_string(),
-                user.to_string(),
+                kind.flag().to_string(),
+                name.to_string(),
                 limits.block_soft.to_string(),
                 limits.block_hard.to_string(),
                 limits.inode_soft.to_string(),
@@ -491,7 +549,12 @@ impl MutationBackend for StorageQuotaBackend {
     ) -> Result<Vec<StateFingerprint>, ServctlError> {
         let validated = self.validate_plan(plan)?;
         let current = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::StateCorrupt,
@@ -500,7 +563,8 @@ impl MutationBackend for StorageQuotaBackend {
             })?;
         Ok(vec![current.fingerprint(&quota_resource_key(
             &validated.target,
-            &validated.user,
+            validated.kind,
+            &validated.name,
         ))])
     }
 
@@ -511,9 +575,18 @@ impl MutationBackend for StorageQuotaBackend {
     ) -> Result<RecoveryMaterial, ServctlError> {
         let validated = self.validate_plan(plan)?;
         let current = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
-                ServctlError::invalid_input("user has no quota record on the target filesystem")
+                ServctlError::invalid_input(format!(
+                    "{} {} has no quota record on the target filesystem",
+                    validated.kind.as_str(),
+                    validated.name
+                ))
             })?;
         // Engine invariant (file_state validate_recovery_material): the
         // staged material bytes must hash to the plan precondition digest,
@@ -538,7 +611,11 @@ impl MutationBackend for StorageQuotaBackend {
         RecoveryMaterial::new(
             plan.operation_id.clone(),
             vec![RecoveryResource {
-                resource_key: quota_resource_key(&validated.target, &validated.user),
+                resource_key: quota_resource_key(
+                    &validated.target,
+                    validated.kind,
+                    &validated.name,
+                ),
                 native_reference: path.to_string_lossy().into_owned(),
                 content_digest: current.digest(),
             }],
@@ -562,7 +639,12 @@ impl MutationBackend for StorageQuotaBackend {
         if current == validated.limits {
             return Ok(ApplyOutcome::NoChange);
         }
-        let output = self.run_setquota(&validated.user, &validated.limits, &validated.target)?;
+        let output = self.run_setquota(
+            validated.kind,
+            &validated.name,
+            &validated.limits,
+            &validated.target,
+        )?;
         if !output.success() {
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
@@ -570,7 +652,12 @@ impl MutationBackend for StorageQuotaBackend {
             ));
         }
         let after = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::ExecutionFailed,
@@ -594,14 +681,19 @@ impl MutationBackend for StorageQuotaBackend {
     ) -> Result<Verification, ServctlError> {
         let validated = self.validate_plan(plan)?;
         let current = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::StateCorrupt,
                     "quota record disappeared; reconciliation is required",
                 )
             })?;
-        let resource_key = quota_resource_key(&validated.target, &validated.user);
+        let resource_key = quota_resource_key(&validated.target, validated.kind, &validated.name);
         let status = if current.digest() == plan.changes[0].after_digest {
             VerificationStatus::Matches
         } else {
@@ -621,7 +713,12 @@ impl MutationBackend for StorageQuotaBackend {
         let validated = self.validate_plan(plan)?;
         self.snapshots.require_apply_gate(&validated.device)?;
         let previous = self.read_recovery_limits(plan)?;
-        let output = self.run_setquota(&validated.user, &previous, &validated.target)?;
+        let output = self.run_setquota(
+            validated.kind,
+            &validated.name,
+            &previous,
+            &validated.target,
+        )?;
         if !output.success() {
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
@@ -629,7 +726,12 @@ impl MutationBackend for StorageQuotaBackend {
             ));
         }
         let restored = self
-            .read_limits(&validated.device, &validated.target, &validated.user)?
+            .read_limits(
+                &validated.device,
+                &validated.target,
+                validated.kind,
+                &validated.name,
+            )?
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::ExecutionFailed,
@@ -638,7 +740,7 @@ impl MutationBackend for StorageQuotaBackend {
             })?;
         if restored.digest() == plan.preconditions[0].digest {
             Ok(RecoveryOutcome::Restored(vec![restored.fingerprint(
-                &quota_resource_key(&validated.target, &validated.user),
+                &quota_resource_key(&validated.target, validated.kind, &validated.name),
             )]))
         } else {
             Ok(RecoveryOutcome::Failed)
@@ -650,8 +752,14 @@ impl MutationBackend for StorageQuotaBackend {
     }
 }
 
-fn quota_resource_key(target: &str, user: &str) -> String {
-    format!("quota:{target}:{user}")
+/// Resource key for one quota record. User keys keep the increment-1
+/// format (`quota:TARGET:USER`) so existing journals stay readable;
+/// group keys carry the kind (`quota:TARGET:group:GROUP`).
+fn quota_resource_key(target: &str, kind: PrincipalKind, name: &str) -> String {
+    match kind {
+        PrincipalKind::User => format!("quota:{target}:{name}"),
+        PrincipalKind::Group => format!("quota:{target}:group:{name}"),
+    }
 }
 
 /// Validate a mount target path: absolute, canonical, no parent or current
@@ -670,31 +778,37 @@ fn validate_mount_target(target: &str) -> Result<(), ServctlError> {
     Ok(())
 }
 
-/// Validate a user name for safe use as a native tool argument: non-empty,
-/// a conservative character set, and never starting with `-` (which native
-/// tools would parse as an option).
-fn validate_user_name(user: &str) -> Result<(), ServctlError> {
-    if user.is_empty()
-        || user.starts_with('-')
-        || !user.chars().all(|character| {
+/// Validate a principal name for safe use as a native tool argument:
+/// non-empty, a conservative character set, and never starting with `-`
+/// (which native tools would parse as an option).
+fn validate_principal_name(kind: PrincipalKind, name: &str) -> Result<(), ServctlError> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || !name.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
         })
     {
-        return Err(ServctlError::invalid_input(
-            "user name must be non-empty, must not start with `-`, and may contain only ASCII letters, digits, `.`, `_`, and `-`",
-        ));
+        return Err(ServctlError::invalid_input(format!(
+            "{} name must be non-empty, must not start with `-`, and may contain only ASCII letters, digits, `.`, `_`, and `-`",
+            kind.as_str()
+        )));
     }
     Ok(())
 }
 
-/// Parse one user's limits out of `repquota -u` output. The report lists
-/// one line per user with a flags field and six numeric quota fields in
-/// fixed order (block used/soft/hard, file used/soft/hard); grace fields
-/// are non-numeric and skipped. A user without a record yields `Ok(None)`.
-fn parse_repquota_user(stdout: &str, user: &str) -> Result<Option<QuotaLimits>, ServctlError> {
+/// Parse one principal's limits out of `repquota -u` / `repquota -g`
+/// output. The report lists one line per principal with a flags field and
+/// six numeric quota fields in fixed order (block used/soft/hard, file
+/// used/soft/hard); grace fields are non-numeric and skipped. A principal
+/// without a record yields `Ok(None)`.
+fn parse_repquota_principal(
+    stdout: &str,
+    kind: PrincipalKind,
+    name: &str,
+) -> Result<Option<QuotaLimits>, ServctlError> {
     for line in stdout.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.first() != Some(&user) {
+        if fields.first() != Some(&name) {
             continue;
         }
         let numeric: Vec<u64> = fields[1..]
@@ -704,7 +818,10 @@ fn parse_repquota_user(stdout: &str, user: &str) -> Result<Option<QuotaLimits>, 
         if numeric.len() != 6 {
             return Err(ServctlError::new(
                 ErrorCode::StateCorrupt,
-                format!("repquota report for user {user} has an unexpected shape"),
+                format!(
+                    "repquota report for {} {name} has an unexpected shape",
+                    kind.as_str()
+                ),
             ));
         }
         return Ok(Some(QuotaLimits {
@@ -784,7 +901,10 @@ mod tests {
     }
 
     struct FakeQuotaRunner {
+        /// User `testuser` limits.
         limits: RefCell<Option<Limits>>,
+        /// Group `testgroup` limits.
+        group_limits: RefCell<Option<Limits>>,
         fail_setquota: Cell<bool>,
     }
 
@@ -797,20 +917,31 @@ mod tests {
                     inode_soft: 100,
                     inode_hard: 200,
                 })),
+                group_limits: RefCell::new(Some(Limits {
+                    block_soft: 3000,
+                    block_hard: 4000,
+                    inode_soft: 300,
+                    inode_hard: 400,
+                })),
                 fail_setquota: Cell::new(false),
             }
         }
 
-        fn repquota_output(&self) -> String {
-            let mut text = String::from(
-                "*** Report for user quotas on device /dev/vdb1\n\
+        fn repquota_output(&self, group: bool) -> String {
+            let (report_kind, name, limits) = if group {
+                ("group", "testgroup", *self.group_limits.borrow())
+            } else {
+                ("user", "testuser", *self.limits.borrow())
+            };
+            let mut text = format!(
+                "*** Report for {report_kind} quotas on device /dev/vdb1\n\
                  Block grace time: 7days; Inode grace time: 7days\n\
-                 User            used    soft    hard  grace    used  soft  hard  grace\n\
-                 ----------------------------------------------------------------------\n",
+                 used    soft    hard  grace    used  soft  hard  grace\n\
+                 ----------------------------------------------------------------------\n"
             );
-            if let Some(limits) = *self.limits.borrow() {
+            if let Some(limits) = limits {
                 text.push_str(&format!(
-                    "testuser  --     100   {}   {}              1   {}   {}       \n",
+                    "{name}  --     100   {}   {}              1   {}   {}       \n",
                     limits.block_soft, limits.block_hard, limits.inode_soft, limits.inode_hard
                 ));
             }
@@ -832,7 +963,10 @@ mod tests {
             let program = request.program.display().to_string();
             match program.as_str() {
                 "/usr/bin/lsblk" => Ok(ok(LSBLK_JSON)),
-                REPQUOTA_COMMAND => Ok(ok(&self.repquota_output())),
+                REPQUOTA_COMMAND => {
+                    let group = request.args.first().map(String::as_str) == Some("-g");
+                    Ok(ok(&self.repquota_output(group)))
+                }
                 ID_COMMAND => {
                     let user = request.args.last().cloned().unwrap_or_default();
                     if user == "testuser" {
@@ -846,6 +980,19 @@ mod tests {
                         })
                     }
                 }
+                GETENT_COMMAND => {
+                    let group = request.args.last().cloned().unwrap_or_default();
+                    if group == "testgroup" {
+                        Ok(ok("testgroup:x:1000:\n"))
+                    } else {
+                        Ok(CommandOutput {
+                            code: Some(2),
+                            signal: None,
+                            stdout: String::new(),
+                            stderr: format!("getent: '{group}': no such group\n"),
+                        })
+                    }
+                }
                 SETQUOTA_COMMAND => {
                     if self.fail_setquota.get() {
                         return Ok(CommandOutput {
@@ -855,7 +1002,7 @@ mod tests {
                             stderr: "injected setquota failure".to_string(),
                         });
                     }
-                    // args: -u user block_soft block_hard inode_soft inode_hard target
+                    // args: -u|-g name block_soft block_hard inode_soft inode_hard target
                     let args = &request.args;
                     let limits = Limits {
                         block_soft: args[2].parse().unwrap(),
@@ -863,7 +1010,11 @@ mod tests {
                         inode_soft: args[4].parse().unwrap(),
                         inode_hard: args[5].parse().unwrap(),
                     };
-                    *self.limits.borrow_mut() = Some(limits);
+                    if args[0] == "-g" {
+                        *self.group_limits.borrow_mut() = Some(limits);
+                    } else {
+                        *self.limits.borrow_mut() = Some(limits);
+                    }
                     Ok(ok(""))
                 }
                 _ => Ok(ok("")),
@@ -932,7 +1083,17 @@ mod tests {
     fn plan_set_binds_parameters_and_refuses_protected_targets() {
         let (_fixture, backend) = test_backend();
         let plan = backend
-            .plan_set("/mnt/data", "testuser", 10000, 20000, 100, 200)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 10000,
+                    block_hard: 20000,
+                    inode_soft: 100,
+                    inode_hard: 200,
+                },
+            )
             .unwrap();
         assert_eq!(plan.operation_type, STORAGE_QUOTA_SET_OPERATION);
         assert_eq!(plan.risk, RiskClass::Recoverable);
@@ -951,30 +1112,112 @@ mod tests {
         );
         plan.verify_digest().unwrap();
         // Root filesystem, unknown target, and unknown user are refused.
-        assert!(backend.plan_set("/", "testuser", 1, 2, 1, 2).is_err());
         assert!(
             backend
-                .plan_set("/mnt/nonexistent", "testuser", 1, 2, 1, 2)
+                .plan_set(
+                    "/",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
                 .is_err()
         );
         assert!(
             backend
-                .plan_set("/mnt/data", "nosuchuser", 1, 2, 1, 2)
+                .plan_set(
+                    "/mnt/nonexistent",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            backend
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "nosuchuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
                 .is_err()
         );
         // Hard below soft is refused.
         assert!(
             backend
-                .plan_set("/mnt/data", "testuser", 20000, 10000, 100, 200)
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 20000,
+                        block_hard: 10000,
+                        inode_soft: 100,
+                        inode_hard: 200
+                    }
+                )
                 .is_err()
         );
         // Unsafe user names are refused.
-        assert!(backend.plan_set("/mnt/data", "-x", 1, 2, 1, 2).is_err());
-        assert!(backend.plan_set("/mnt/data", "a b", 1, 2, 1, 2).is_err());
+        assert!(
+            backend
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "-x",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            backend
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "a b",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
+                .is_err()
+        );
         // Relative targets are refused.
         assert!(
             backend
-                .plan_set("mnt/data", "testuser", 1, 2, 1, 2)
+                .plan_set(
+                    "mnt/data",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
                 .is_err()
         );
     }
@@ -985,14 +1228,34 @@ mod tests {
         let ro_backend = make_backend(&ro_fixture, FakeQuotaRunner::new());
         assert!(
             ro_backend
-                .plan_set("/mnt/data", "testuser", 1, 2, 1, 2)
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
                 .is_err()
         );
         let vfat_fixture = Fixture::new(TEST_VM_UUID, MOUNTINFO_VFAT);
         let vfat_backend = make_backend(&vfat_fixture, FakeQuotaRunner::new());
         assert!(
             vfat_backend
-                .plan_set("/mnt/data", "testuser", 1, 2, 1, 2)
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::User,
+                    "testuser",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
                 .is_err()
         );
     }
@@ -1002,14 +1265,189 @@ mod tests {
         let (fixture, _backend) = test_backend();
         let runner = FakeQuotaRunner {
             limits: RefCell::new(None),
+            group_limits: RefCell::new(Some(Limits {
+                block_soft: 3000,
+                block_hard: 4000,
+                inode_soft: 300,
+                inode_hard: 400,
+            })),
             fail_setquota: Cell::new(false),
         };
         let backend = make_backend(&fixture, runner);
         let error = backend
-            .plan_set("/mnt/data", "testuser", 1, 2, 1, 2)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 1,
+                    block_hard: 2,
+                    inode_soft: 1,
+                    inode_hard: 2,
+                },
+            )
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
         assert!(error.message.contains("no quota record"));
+    }
+
+    #[test]
+    fn plan_set_group_binds_group_parameters_and_refuses_unknown_groups() {
+        let (_fixture, backend) = test_backend();
+        let plan = backend
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::Group,
+                "testgroup",
+                QuotaLimits {
+                    block_soft: 5000,
+                    block_hard: 9000,
+                    inode_soft: 50,
+                    inode_hard: 90,
+                },
+            )
+            .unwrap();
+        assert_eq!(plan.operation_type, STORAGE_QUOTA_SET_OPERATION);
+        assert_eq!(plan.parameters.len(), 8);
+        assert_eq!(plan.parameters.get("target").unwrap(), "/mnt/data");
+        assert_eq!(plan.parameters.get("group").unwrap(), "testgroup");
+        assert!(!plan.parameters.contains_key("user"));
+        assert_eq!(plan.resource_keys, vec!["quota:/mnt/data:group:testgroup"]);
+        assert!(plan.parameters.contains_key("limits_digest"));
+        plan.verify_digest().unwrap();
+        // User resource keys keep the increment-1 format.
+        let user_plan = backend
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 1,
+                    block_hard: 2,
+                    inode_soft: 1,
+                    inode_hard: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(user_plan.resource_keys, vec!["quota:/mnt/data:testuser"]);
+        // Unknown groups and unsafe group names are refused.
+        assert!(
+            backend
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::Group,
+                    "nosuchgroup",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            backend
+                .plan_set(
+                    "/mnt/data",
+                    PrincipalKind::Group,
+                    "-x",
+                    QuotaLimits {
+                        block_soft: 1,
+                        block_hard: 2,
+                        inode_soft: 1,
+                        inode_hard: 2
+                    }
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn plan_set_refuses_a_group_without_a_quota_record() {
+        let (fixture, _backend) = test_backend();
+        let runner = FakeQuotaRunner {
+            limits: RefCell::new(Some(Limits {
+                block_soft: 1000,
+                block_hard: 2000,
+                inode_soft: 100,
+                inode_hard: 200,
+            })),
+            group_limits: RefCell::new(None),
+            fail_setquota: Cell::new(false),
+        };
+        let backend = make_backend(&fixture, runner);
+        let error = backend
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::Group,
+                "testgroup",
+                QuotaLimits {
+                    block_soft: 1,
+                    block_hard: 2,
+                    inode_soft: 1,
+                    inode_hard: 2,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains("no quota record"));
+    }
+
+    #[test]
+    fn apply_set_group_updates_limits_and_verifies() {
+        let (_fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let plan = backend
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::Group,
+                "testgroup",
+                QuotaLimits {
+                    block_soft: 5000,
+                    block_hard: 9000,
+                    inode_soft: 50,
+                    inode_hard: 90,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            backend.apply(&plan, &mut context).unwrap(),
+            ApplyOutcome::Changed
+        );
+        assert_eq!(
+            backend.verify(&plan, &NullContext).unwrap().status,
+            VerificationStatus::Matches
+        );
+    }
+
+    #[test]
+    fn plan_set_refuses_a_plan_with_both_principal_parameters() {
+        let (_fixture, mut backend) = test_backend();
+        let mut plan = backend
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 1,
+                    block_hard: 2,
+                    inode_soft: 1,
+                    inode_hard: 2,
+                },
+            )
+            .unwrap();
+        // Swap the device binding for a second principal parameter and
+        // re-bind the plan so the digests are consistent: the plan now
+        // carries both user and group and must be refused.
+        plan.parameters.remove("device");
+        plan.parameters
+            .insert("group".to_string(), "testgroup".to_string());
+        plan.request_digest =
+            compute_request_digest(&plan.operation_type, &plan.parameters).unwrap();
+        let plan = plan.bind().unwrap();
+        let error = backend.apply(&plan, &mut execution_context()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
     }
 
     #[test]
@@ -1017,7 +1455,17 @@ mod tests {
         let (_fixture, mut backend) = test_backend();
         let mut context = execution_context();
         let plan = backend
-            .plan_set("/mnt/data", "testuser", 10000, 20000, 100, 200)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 10000,
+                    block_hard: 20000,
+                    inode_soft: 100,
+                    inode_hard: 200,
+                },
+            )
             .unwrap();
         assert_eq!(
             backend.apply(&plan, &mut context).unwrap(),
@@ -1035,7 +1483,17 @@ mod tests {
         let mut context = execution_context();
         // The fixture limits are exactly 1000/2000/100/200.
         let plan = backend
-            .plan_set("/mnt/data", "testuser", 1000, 2000, 100, 200)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 1000,
+                    block_hard: 2000,
+                    inode_soft: 100,
+                    inode_hard: 200,
+                },
+            )
             .unwrap();
         assert_eq!(
             backend.apply(&plan, &mut context).unwrap(),
@@ -1052,7 +1510,17 @@ mod tests {
         let (fixture, mut backend) = test_backend();
         let mut context = execution_context();
         let plan = backend
-            .plan_set("/mnt/data", "testuser", 10000, 20000, 100, 200)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 10000,
+                    block_hard: 20000,
+                    inode_soft: 100,
+                    inode_hard: 200,
+                },
+            )
             .unwrap();
         let material = backend.recovery_material(&plan, &NullContext).unwrap();
         assert_eq!(material.resources.len(), 1);
@@ -1096,7 +1564,17 @@ mod tests {
         let fixture = Fixture::new("not-the-test-vm", MOUNTINFO);
         let mut backend = make_backend(&fixture, FakeQuotaRunner::new());
         let plan = backend
-            .plan_set("/mnt/data", "testuser", 10000, 20000, 100, 200)
+            .plan_set(
+                "/mnt/data",
+                PrincipalKind::User,
+                "testuser",
+                QuotaLimits {
+                    block_soft: 10000,
+                    block_hard: 20000,
+                    inode_soft: 100,
+                    inode_hard: 200,
+                },
+            )
             .unwrap();
         let mut context = execution_context();
         let error = backend.apply(&plan, &mut context).unwrap_err();
@@ -1129,14 +1607,20 @@ mod tests {
         let report = "*** Report for user quotas on device /dev/vdb1\n\
                       User            used    soft    hard  grace    used  soft  hard  grace\n\
                       testuser  --     100   10000   20000  6days     1   100   200  6days\n";
-        let limits = parse_repquota_user(report, "testuser").unwrap().unwrap();
+        let limits = parse_repquota_principal(report, PrincipalKind::User, "testuser")
+            .unwrap()
+            .unwrap();
         assert_eq!(limits.block_soft, 10000);
         assert_eq!(limits.block_hard, 20000);
         assert_eq!(limits.inode_soft, 100);
         assert_eq!(limits.inode_hard, 200);
-        assert!(parse_repquota_user(report, "nosuchuser").unwrap().is_none());
+        assert!(
+            parse_repquota_principal(report, PrincipalKind::User, "nosuchuser")
+                .unwrap()
+                .is_none()
+        );
         let malformed = "testuser  --     100   10000\n";
-        assert!(parse_repquota_user(malformed, "testuser").is_err());
+        assert!(parse_repquota_principal(malformed, PrincipalKind::User, "testuser").is_err());
     }
 
     #[test]
