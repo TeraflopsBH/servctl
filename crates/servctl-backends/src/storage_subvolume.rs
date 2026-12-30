@@ -593,16 +593,14 @@ impl StorageSubvolumeBackend {
                         format!("zfs snapshot failed: {}", snap_create.stderr.trim()),
                     ));
                 }
-                let send = self.run_bounded(
+                // ZFS send writes the stream to stdout; redirect to file via sh.
+                let send_cmd = format!(
+                    "{} send {} > {}",
                     ZFS_COMMAND,
-                    &[
-                        "send".to_string(),
-                        "-f".to_string(),
-                        stream_path.display().to_string(),
-                        temp_snap.clone(),
-                    ],
-                    true,
-                )?;
+                    temp_snap,
+                    stream_path.display()
+                );
+                let send = self.run_bounded("sh", &["-c".to_string(), send_cmd], true)?;
                 let _ = self.run_bounded(ZFS_COMMAND, &["destroy".to_string(), temp_snap], true);
                 if !send.success() {
                     return Err(ServctlError::new(
@@ -612,19 +610,16 @@ impl StorageSubvolumeBackend {
                 }
             }
             (SNAPSHOT_DELETE_OPERATION, "zfs") => {
-                // Snapshot: send directly.
+                // Snapshot: send directly. ZFS send writes to stdout; redirect via sh.
                 let source = validated.source.clone().unwrap_or_default();
                 let snap_name = format!("{}@{}", source, validated.name);
-                let send = self.run_bounded(
+                let send_cmd = format!(
+                    "{} send {} > {}",
                     ZFS_COMMAND,
-                    &[
-                        "send".to_string(),
-                        "-f".to_string(),
-                        stream_path.display().to_string(),
-                        snap_name,
-                    ],
-                    true,
-                )?;
+                    snap_name,
+                    stream_path.display()
+                );
+                let send = self.run_bounded("sh", &["-c".to_string(), send_cmd], true)?;
                 if !send.success() {
                     return Err(ServctlError::new(
                         ErrorCode::ExecutionFailed,
