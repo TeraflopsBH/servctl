@@ -17,29 +17,31 @@ This guide covers installation, command reference, privileges, dry-runs, auditin
 
 ## Installation
 
-### From signed APT repository (recommended)
+### From GitHub releases (recommended)
+
+Download and install the `.deb` package:
 
 ```sh
-# Add the signing key
-curl -fsSL https://your-repo/public-key.asc | sudo gpg --dearmor -o /etc/apt/keyrings/servctl.gpg
-
-# Add the repository
- echo "deb [signed-by=/etc/apt/keyrings/servctl.gpg] https://your-repo stable main" | sudo tee /etc/apt/sources.list.d/servctl.list
-
-# Install
-sudo apt update && sudo apt install servctl
-```
-
-### From a .deb package
-
-```sh
+# amd64
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_amd64.deb
 sudo apt install ./servctl_0.4.0_amd64.deb
-# or arm64: ./servctl_0.4.0_arm64.deb
+
+# arm64
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_arm64.deb
+sudo apt install ./servctl_0.4.0_arm64.deb
 ```
+
+Verify the signature with `packaging/release/verify_artifact.sh` and the committed public key.
 
 ### Portable static binary (no installation)
 
 Download `servctl-amd64` or `servctl-arm64` from the [GitHub release](https://github.com/TeraflopsBH/servctl/releases). These are musl-linked static binaries that require no installation or dependencies.
+
+```sh
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl-amd64
+chmod +x servctl-amd64
+./servctl-amd64 system info
+```
 
 ### From source
 

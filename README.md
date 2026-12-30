@@ -28,18 +28,29 @@ servctl manages the core aspects of a Linux server:
 
 ### Install
 
-```sh
-# From signed APT repository (recommended)
-curl -fsSL https://your-repo/public-key.asc | sudo gpg --dearmor -o /etc/apt/keyrings/servctl.gpg
-echo "deb [signed-by=/etc/apt/keyrings/servctl.gpg] https://your-repo stable main" | sudo tee /etc/apt/sources.list.d/servctl.list
-sudo apt update && sudo apt install servctl
+Download from the [GitHub releases](https://github.com/TeraflopsBH/servctl/releases):
 
-# Or from a .deb package
+```sh
+# Download and install the .deb package
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_amd64.deb
 sudo apt install ./servctl_0.4.0_amd64.deb
 
-# Or use the portable static binary (no installation)
-# Download servctl-amd64 or servctl-arm64 from the GitHub release
+# Or for arm64
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_arm64.deb
+sudo apt install ./servctl_0.4.0_arm64.deb
 ```
+
+**Portable static binary** (no installation, no dependencies):
+
+```sh
+# Download the static binary for your architecture
+wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl-amd64
+# or: servctl-arm64
+chmod +x servctl-amd64
+./servctl-amd64 system info
+```
+
+Verify signatures with `packaging/release/verify_artifact.sh` and the committed public key.
 
 ### Basic usage
 
