@@ -18,6 +18,7 @@ mod storage_subvolume;
 mod system;
 mod systemd;
 mod systemd_mutation;
+mod virtual_device_mutation;
 
 pub use accounts::AccountsBackend;
 pub use accounts_mutation::{
@@ -56,4 +57,9 @@ pub use systemd_mutation::{
     SERVICE_DISABLE_OPERATION, SERVICE_ENABLE_OPERATION, SERVICE_MUTATION_OPERATIONS,
     SERVICE_RESTART_OPERATION, SERVICE_START_OPERATION, SERVICE_STOP_OPERATION,
     SystemdMutationBackend,
+};
+pub use virtual_device_mutation::{
+    BOND_CREATE_OPERATION, BOND_DELETE_OPERATION, BRIDGE_CREATE_OPERATION, BRIDGE_DELETE_OPERATION,
+    VLAN_CREATE_OPERATION, VLAN_DELETE_OPERATION, VirtualDeviceCreateParams,
+    VirtualDeviceDeleteParams, VirtualDeviceMutationBackend,
 };

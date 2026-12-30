@@ -201,6 +201,15 @@ enum NetworkCommands {
     /// Plan a persistent networkd route change (live apply remains gated).
     #[command(subcommand)]
     Route(mutation::NetworkRouteCommands),
+    /// Manage bridge virtual devices (create/delete .netdev files).
+    #[command(subcommand)]
+    Bridge(mutation::VirtualDeviceCommands),
+    /// Manage VLAN virtual devices (create/delete .netdev files).
+    #[command(subcommand)]
+    Vlan(mutation::VirtualDeviceCommands),
+    /// Manage bond virtual devices (create/delete .netdev files).
+    #[command(subcommand)]
+    Bond(mutation::VirtualDeviceCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -612,6 +621,15 @@ fn execute_network(
         }
         NetworkCommands::Route(command) => {
             return mutation::execute_network_route(command, json, context);
+        }
+        NetworkCommands::Bridge(command) => {
+            return mutation::execute_virtual_device("bridge", command, json, context);
+        }
+        NetworkCommands::Vlan(command) => {
+            return mutation::execute_virtual_device("vlan", command, json, context);
+        }
+        NetworkCommands::Bond(command) => {
+            return mutation::execute_virtual_device("bond", command, json, context);
         }
         NetworkCommands::Dns { action } => {
             if let Some(inner) = action {

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::io::IsTerminal;
 use std::process;
@@ -57,6 +58,41 @@ pub enum NetworkRouteCommands {
 pub enum NetworkDnsCommands {
     /// Plan a persistent networkd DNS change (live apply remains gated).
     Set(NetworkDnsArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VirtualDeviceCommands {
+    /// Create a virtual device (.netdev file).
+    Create(VirtualDeviceCreateArgs),
+    /// Delete a virtual device (.netdev file).
+    Delete(VirtualDeviceDeleteArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct VirtualDeviceCreateArgs {
+    /// Virtual device name (1-15 alphanumeric, '-', '_', '.').
+    name: String,
+    /// Kind-specific properties as key=value pairs (e.g. id=10 parent=eth0).
+    #[arg(long, short = 'P')]
+    property: Vec<String>,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct VirtualDeviceDeleteArgs {
+    /// Virtual device name.
+    name: String,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -129,6 +165,8 @@ type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
 type FstabEngine = MutationEngine<FileOperationStore, StorageFstabBackend>;
 type PartitionEngine = MutationEngine<FileOperationStore, StoragePartitionBackend>;
 type QuotaEngine = MutationEngine<FileOperationStore, StorageQuotaBackend>;
+type VirtualDeviceEngine =
+    MutationEngine<FileOperationStore, servctl_backends::VirtualDeviceMutationBackend>;
 type SubvolumeEngine = MutationEngine<FileOperationStore, StorageSubvolumeBackend>;
 type RepositoryEngine = MutationEngine<FileOperationStore, PackagesRepositoryBackend>;
 
@@ -1328,6 +1366,88 @@ pub fn execute_network_dns(
     execute_network_plan(plan, args.yes, json, context)
 }
 
+pub fn execute_virtual_device(
+    kind: &str,
+    command: VirtualDeviceCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let backend = servctl_backends::VirtualDeviceMutationBackend::new();
+    match command {
+        VirtualDeviceCommands::Create(args) => {
+            let mut properties = BTreeMap::new();
+            for prop in &args.property {
+                if let Some((k, v)) = prop.split_once('=') {
+                    properties.insert(k.to_string(), v.to_string());
+                } else {
+                    return Err(ServctlError::invalid_input(format!(
+                        "invalid property format: {prop}; expected key=value"
+                    )));
+                }
+            }
+            let plan = backend.plan_create(servctl_backends::VirtualDeviceCreateParams {
+                kind: kind.to_string(),
+                name: args.name,
+                properties,
+            })?;
+            if args.dry_run {
+                return emit_plan(&plan, json);
+            }
+            execute_virtual_device_plan(plan, args.yes, json, context)
+        }
+        VirtualDeviceCommands::Delete(args) => {
+            let plan = backend.plan_delete(servctl_backends::VirtualDeviceDeleteParams {
+                kind: kind.to_string(),
+                name: args.name,
+            })?;
+            if args.dry_run {
+                return emit_plan(&plan, json);
+            }
+            execute_virtual_device_plan(plan, args.yes, json, context)
+        }
+    }
+}
+
+fn execute_virtual_device_plan(
+    plan: OperationPlan,
+    yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::NetworkSet])?;
+    let now = now_unix()?;
+    let mut token = confirmation_token(&plan, &principal, yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let mut engine = new_virtual_device_engine();
+    let report = engine.execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
 fn execute_network_plan(
     plan: OperationPlan,
     yes: bool,
@@ -1891,6 +2011,13 @@ fn new_network_engine() -> NetworkEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         NetworkMutationBackend::new(),
+    )
+}
+
+fn new_virtual_device_engine() -> VirtualDeviceEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        servctl_backends::VirtualDeviceMutationBackend::new(),
     )
 }
 
