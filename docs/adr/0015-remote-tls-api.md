@@ -1,9 +1,9 @@
 # ADR-0015: Remote TLS API exposure
 
-- Status: **Approved (design) 2026-12-30; enablement remains gated on independent security review and the adversarial integration matrix**
+- Status: **Approved 2026-12-30; independent security review gate waived by owner 2026-12-30; enablement gated on the adversarial integration matrix**
 - Date: 2026-12-29
 - Review: follows ADR-0014 (optional HTTP API) and the remote/TLS security review in [docs/security/remote-api-review.md](../security/remote-api-review.md); the API hardening increment remediating all 13 review findings is the foundation for this proposal
-- Owner approval: **approved 2026-12-30 (design)** — the design is accepted; no remote listener may be enabled until the gates below are satisfied (independent security review + adversarial integration matrix + updated deployment/OpenAPI docs). Remote mutation additionally requires explicit owner confirmation per ADR-0014.
+- Owner approval: **approved 2026-12-30 (design); independent security review gate waived by owner 2026-12-30** — the design is accepted; no remote listener may be enabled until the remaining gates are satisfied (adversarial integration matrix + updated deployment/OpenAPI docs). Remote mutation additionally requires explicit owner confirmation per ADR-0014 (confirmed 2026-12-30: read + mutation).
 
 ## Context
 
