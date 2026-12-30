@@ -147,3 +147,31 @@ mutation, and partition-table plus journal persistence across a reboot.
 Four earlier attempts are preserved as failed runs. `make check` passed
 **335 Rust tests**, **39 Python VM tests**, and **13 packaging tests**.
 Increment 3 `storage.partition.delete` follows under the same policy.
+
+M4-S4 increment 3 `storage.partition.delete` is implemented at `248db22`
+with the recovery-dispatch correction `89e49ae` (the CLI recovery
+registry now routes both partition operation types to the partition
+backend). The backend validates both partition operation types through a
+shared validated-plan enum and binds five typed parameters (device,
+partition number, disk size, table digest, dump digest) with
+`stale_plan` revalidation; deletion uses a full sfdisk script that
+preserves every other partition and the disk label ID, and the new core
+`assess_partition_delete_target` reuses the disk-level creation
+protections (root disk, holders, mounted or active-swap partitions) and
+additionally refuses missing partitions and holder-carrying targets
+(LVM/LUKS members). Recovery reuses the canonical table material: the
+restore script re-inserts the deleted partition. Disposable VM run
+`1db528ff-5f1d-4afc-8c62-f2665115b395` passed the full matrix on
+dedicated per-run virtio test disks: typed dry-run with no records,
+confirmation refusal, protected-target and invalid-request refusals
+(root disk, partition target, unknown device, missing partition, blank
+disk), in-use refusal (mounted partition), confirmed deletion with exact
+geometry readback, durable record, truthful replay refusal, injected
+post-write failure ending `recovery_required`, the linked recovery
+restoring the deleted partition to `rolled_back` with the `recovery_of`
+linkage visible in `operations list`, an authenticated HTTP API deletion
+(unconfirmed refused, confirmed succeeded), and partition-table plus
+journal persistence across a reboot. Two earlier attempts are preserved
+as failed runs. `make check` passed **342 Rust tests**, **39 Python VM
+tests**, and **13 packaging tests**. M4-S4 is complete: all three
+increments are implemented and VM-verified.
