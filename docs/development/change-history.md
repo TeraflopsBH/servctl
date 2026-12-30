@@ -2,6 +2,24 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — Multi-arch signed APT repository wired into the release pipeline
+
+`build_repo.sh` now accepts a space-separated `SERCTL_REPO_ARCH` list and
+builds one `dists/SUITE/main/binary-ARCH/Packages{,.gz}` index per
+architecture with `dpkg-scanpackages --arch` (filename-pattern selection,
+`Architecture: all` packages included in every index); the Release manifest
+declares all architectures. `release.yml` builds and signs the multi-arch
+repository from the release packages (same `SERCTL_RELEASE_*` CI secrets as
+artifact signing), verifies it, and publishes it as the
+`servctl-repo-<tag>.tar.gz` GitHub Release asset. A new
+`test_multi_arch_repository` packaging test covers per-architecture index
+contents and the sign/verify roundtrip; a Debian 13 container e2e proves a
+real apt client installs from the multi-arch signed repo and rejects a
+tampered `Packages.gz` and a broken `InRelease`, and the exact CI step
+sequence was simulated in a container. Hosting the repository at a stable
+HTTPS endpoint remains deferred; the release asset is the distribution
+mechanism.
+
 ## 2026-12-30 — Signed APT repository tooling; v0.1.0 release verified
 
 Added `packaging/release/build_repo.sh` (apt-ftparchive pool/dists layout +

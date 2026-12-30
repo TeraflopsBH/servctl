@@ -54,9 +54,11 @@ Signed APT repository tooling (build/sign/verify), using the same release key
 custody as artifact signing:
 
 ```sh
-# 1. Build the repository layout from built packages (apt-ftparchive;
-#    SERCTL_REPO_ARCH overrides the default amd64):
-packaging/release/build_repo.sh REPO_DIR stable servctl_0.1.0_amd64.deb
+# 1. Build the repository layout from built packages (dpkg-scanpackages
+#    per-architecture indexes + apt-ftparchive Release hash manifest).
+#    SERCTL_REPO_ARCH is a space-separated architecture list (default amd64):
+SERCTL_REPO_ARCH="amd64 arm64" \
+    packaging/release/build_repo.sh REPO_DIR stable servctl_0.1.0_amd64.deb servctl_0.1.0_arm64.deb
 
 # 2. Sign dists/stable/Release -> Release.gpg (detached) + InRelease
 #    (clearsigned). CI: SERCTL_RELEASE_SECRET_ASC / SERCTL_RELEASE_PASSPHRASE
@@ -69,12 +71,16 @@ packaging/release/verify_repo.sh REPO_DIR stable [PUBLIC_KEY_ASC]
 ```
 
 Layout: `pool/main/` holds the packages;
-`dists/stable/main/binary-ARCH/Packages{,.gz}` the indexes;
+`dists/stable/main/binary-ARCH/Packages{,.gz}` one index per architecture
+(each contains that architecture's packages plus `Architecture: all`);
 `dists/stable/Release` the hash manifest (no self-entries; stale
 `Release.gpg`/`InRelease` are removed on rebuild so they are never hashed
 into a new Release).
 
-Consumers configure the repo with the committed public key:
+`release.yml` builds and signs the multi-arch repository from the release
+packages and publishes it as the `servctl-repo-<tag>.tar.gz` GitHub Release
+asset (containing `pool/` and `dists/`). Consumers extract the tarball and
+either serve it over HTTP or point apt at it directly:
 
 ```sh
 cp packaging/release/public-key.asc /etc/apt/keyrings/servctl.asc
@@ -83,24 +89,26 @@ echo "deb [signed-by=/etc/apt/keyrings/servctl.asc] https://example.invalid/serv
 apt-get update
 ```
 
-Production repository signing requires the owner to provide the release
-private key (same `SERCTL_RELEASE_*` CI secrets as artifact signing); the
-private key never enters the repository. End-to-end proof (Debian 13
-container, real apt client): signed repo installs packages; apt rejects a
-tampered `Packages.gz` (hash mismatch) and a broken `InRelease` signature.
-Covered by `RepoSigningTests` in `tests/packaging/test_packaging.py`.
+Production repository signing uses the same `SERCTL_RELEASE_*` CI secrets as
+artifact signing; the private key never enters the repository. End-to-end
+proof (Debian 13 container, real apt client): a multi-arch signed repo
+installs packages; apt rejects a tampered `Packages.gz` (hash mismatch) and
+a broken `InRelease` signature. Covered by `RepoSigningTests` in
+`tests/packaging/test_packaging.py`.
 
 ## Release flow
 
 1. Tag `v0.1.0` on the release commit.
 2. `release.yml` builds the Debian package natively on amd64 and arm64
-   runners, signs every `.deb`, and publishes a GitHub Release containing the
-   packages, their `.sig` files, and the public key.
+   runners, signs every `.deb`, builds and signs the multi-arch APT
+   repository, and publishes a GitHub Release containing the packages, their
+   `.sig` files, the `servctl-repo-<tag>.tar.gz` repository asset, and the
+   public key.
 3. Confirm the release assets and signatures before announcing.
 
 ## Deferred
 
-Publishing the signed APT repository to a web endpoint (the repository
-layout, signing, and verification tooling above is complete and
-container-proven; hosting is a follow-up increment). The current release
-distributes signed standalone `.deb` artifacts through GitHub Releases.
+Hosting the signed APT repository at a stable HTTPS endpoint (the
+`servctl-repo-<tag>.tar.gz` GitHub Release asset is the current
+distribution mechanism). The current release also distributes signed
+standalone `.deb` artifacts through GitHub Releases.

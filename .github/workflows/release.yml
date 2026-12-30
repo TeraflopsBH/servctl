@@ -60,12 +60,25 @@ jobs:
           for deb in release-artifacts/*.deb; do
             packaging/release/sign_artifact.sh "$deb"
           done
+      - name: Build and sign APT repository
+        env:
+          SERCTL_RELEASE_SECRET_ASC: ${{ secrets.SERCTL_RELEASE_SECRET_ASC }}
+          SERCTL_RELEASE_PASSPHRASE: ${{ secrets.SERCTL_RELEASE_PASSPHRASE }}
+          SERCTL_REPO_ARCH: "amd64 arm64"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnupg apt-utils dpkg-dev
+          packaging/release/build_repo.sh repo stable release-artifacts/*.deb
+          packaging/release/sign_repo.sh repo stable
+          packaging/release/verify_repo.sh repo stable
+          tar -C repo -czf "servctl-repo-${GITHUB_REF_NAME:-v0.1.0}.tar.gz" pool dists
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME:-v0.1.0}"
           gh release create "$tag" release-artifacts/*.deb release-artifacts/*.sig \
+            "servctl-repo-$tag.tar.gz" \
             packaging/release/public-key.asc \
             --title "servctl $tag" \
-            --notes "servctl $tag release. Verify signatures with packaging/release/verify_artifact.sh and the committed public key (fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531)."
+            --notes "servctl $tag release. Verify signatures with packaging/release/verify_artifact.sh and the committed public key (fingerprint 8A897760E98C12A94FBB214C96D84E421DAEE531). The servctl-repo-$tag.tar.gz asset is a signed APT repository (InRelease + Release.gpg); extract it and serve it over HTTP, or configure apt with a file: URI and signed-by=public-key.asc."

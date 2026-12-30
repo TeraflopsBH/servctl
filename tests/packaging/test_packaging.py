@@ -226,7 +226,7 @@ class RepoSigningTests(unittest.TestCase):
         return subprocess.run(
             ["bash", str(RELEASE / script), str(self.repo), "stable", *args]
             if script != "build_repo.sh"
-            else ["bash", str(RELEASE / script), str(self.repo), "stable", str(self.deb)],
+            else ["bash", str(RELEASE / script), str(self.repo), "stable", str(self.deb), *args],
             env=clean_env, check=check, capture_output=True,
         )
 
@@ -272,6 +272,47 @@ class RepoSigningTests(unittest.TestCase):
         self.assertNotIn("Release.gpg", release)
         self.assertNotIn("InRelease", release)
         # The rebuild regenerated Release; re-sign before verifying.
+        self._run("sign_repo.sh", env=self.sign_env)
+        self._run("verify_repo.sh", str(self.test_public_key))
+
+    def test_multi_arch_repository(self):
+        # A second package with an explicit foreign architecture, built with
+        # the standard name_version_arch.deb filename (dpkg-scanpackages
+        # --arch selects by filename pattern).
+        pkg = self.tmp / "pkg-arm"
+        (pkg / "DEBIAN").mkdir(parents=True)
+        (pkg / "DEBIAN/control").write_text(
+            "Package: repo-test-arm\n"
+            "Version: 1.0\n"
+            "Architecture: arm64\n"
+            "Maintainer: Repo Test <repo-test@example.invalid>\n"
+            "Description: foreign-architecture test package\n",
+            encoding="utf-8",
+        )
+        arm_deb = self.tmp / "repo-test-arm_1.0_arm64.deb"
+        subprocess.run(
+            ["dpkg-deb", "--build", str(pkg), str(arm_deb)],
+            check=True, capture_output=True,
+        )
+        multi_env = {**os.environ, "SERCTL_REPO_ARCH": "amd64 arm64"}
+        self._run("build_repo.sh", str(arm_deb), env=multi_env)
+        amd64_index = (
+            self.repo / "dists/stable/main/binary-amd64/Packages"
+        ).read_text(encoding="utf-8")
+        arm64_index = (
+            self.repo / "dists/stable/main/binary-arm64/Packages"
+        ).read_text(encoding="utf-8")
+        # Each index carries its own architecture plus Architecture: all.
+        self.assertIn("Package: repo-test-arm", arm64_index)
+        self.assertNotIn("Package: repo-test-arm", amd64_index)
+        self.assertIn("Package: repo-test", amd64_index)
+        self.assertIn("Package: repo-test", arm64_index)
+        release = (self.repo / "dists/stable/Release").read_text(encoding="utf-8")
+        self.assertIn("Architectures: amd64 arm64", release)
+        self.assertIn("main/binary-amd64/Packages", release)
+        self.assertIn("main/binary-arm64/Packages", release)
+        for line in release.splitlines():
+            self.assertFalse(line.rstrip().endswith(" Release"))
         self._run("sign_repo.sh", env=self.sign_env)
         self._run("verify_repo.sh", str(self.test_public_key))
 
