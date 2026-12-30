@@ -37,6 +37,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
 
+    /// Launch the interactive TUI.
+    #[arg(long, global = true)]
+    tui: bool,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -367,19 +371,32 @@ fn main() {
     let cli = Cli::parse();
     let json = cli.json;
 
+    // --tui flag: launch the interactive TUI
+    if cli.tui {
+        let exit_code = servctl_tui::run();
+        process::exit(exit_code as i32);
+    }
+
     if cli.command.is_none() {
         if json {
             exit_with_error(
                 ServctlError::invalid_input(
-                    "interactive TUI requires a terminal; specify a subcommand or use --help",
+                    "specify a subcommand, use --tui for interactive mode, or --help",
                 ),
                 true,
             );
         }
 
-        // No subcommand: launch the interactive TUI.
-        let exit_code = servctl_tui::run();
-        process::exit(exit_code as i32);
+        let mut command = Cli::command();
+        if let Err(error) = command.print_help() {
+            exit_with_error(
+                ServctlError::internal(format!("unable to display help: {error}")),
+                false,
+            );
+        }
+        println!();
+        eprintln!("Tip: use --tui for interactive mode, or --help for usage.");
+        process::exit(ErrorCode::InvalidInput.exit_code());
     }
 
     if let Err(error) = execute(cli) {
