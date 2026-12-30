@@ -20,3 +20,7 @@ override_dh_auto_install:
 	# default. No maintainer script enables or starts them.
 	install -D -m 0644 "debian/servctl-api-http.service" "debian/servctl/usr/lib/systemd/system/servctl-api-http.service"
 	install -D -m 0644 "debian/servctl-api-unix.service" "debian/servctl/usr/lib/systemd/system/servctl-api-unix.service"
+	# Socket-activated variants for on-demand API serving (zero idle resources).
+	# These sockets can be enabled explicitly by the operator.
+	install -D -m 0644 "debian/servctl-api-http.socket" "debian/servctl/usr/lib/systemd/system/servctl-api-http.socket"
+	install -D -m 0644 "debian/servctl-api-unix.socket" "debian/servctl/usr/lib/systemd/system/servctl-api-unix.socket"

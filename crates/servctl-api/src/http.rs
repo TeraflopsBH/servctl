@@ -621,13 +621,42 @@ pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(),
         local.spawn_local(run_executor_loop(executor, receiver));
         local
             .run_until(async move {
-                let listener = tokio::net::TcpListener::bind(address)
-                    .await
-                    .map_err(|error| {
-                        ServctlError::execution(format!(
-                            "unable to bind HTTP API listener on {address}: {error}"
-                        ))
-                    })?;
+                // Support systemd socket activation: if LISTEN_FDS is set,
+                // use the passed socket instead of binding a new one.
+                let listener = if let Ok(listen_fds) = std::env::var("LISTEN_FDS") {
+                    if listen_fds == "1" {
+                        use std::os::unix::io::FromRawFd;
+                        // systemd passes the socket as fd 3
+                        let fd = 3;
+                        let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+                        std_listener.set_nonblocking(true).map_err(|error| {
+                            ServctlError::execution(format!(
+                                "unable to set socket nonblocking: {error}"
+                            ))
+                        })?;
+                        tokio::net::TcpListener::from_std(std_listener).map_err(|error| {
+                            ServctlError::execution(format!(
+                                "unable to create tokio listener from socket: {error}"
+                            ))
+                        })?
+                    } else {
+                        tokio::net::TcpListener::bind(address)
+                            .await
+                            .map_err(|error| {
+                                ServctlError::execution(format!(
+                                    "unable to bind HTTP API listener on {address}: {error}"
+                                ))
+                            })?
+                    }
+                } else {
+                    tokio::net::TcpListener::bind(address)
+                        .await
+                        .map_err(|error| {
+                            ServctlError::execution(format!(
+                                "unable to bind HTTP API listener on {address}: {error}"
+                            ))
+                        })?
+                };
                 axum::serve(
                     listener,
                     app.into_make_service_with_connect_info::<SocketAddr>(),

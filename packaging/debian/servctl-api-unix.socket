@@ -1,0 +1,11 @@
+[Unit]
+Description=servctl local Unix-socket API socket (optional, not enabled by default)
+
+[Socket]
+ListenStream=/run/servctl/api.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0660
+
+# Intentionally no install section: the socket is packaged but can only be
+# started explicitly by an operator; it is never enabled by default.
