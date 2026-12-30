@@ -15,7 +15,7 @@ matrices for clean apply, external drift, SSH disconnect, host-controlled reboot
 confirmation/expiry, persistent timer/service recovery, unrelated-interface
 preservation, lock contention, injected reload failure, and clean/idempotent
 disarm. The exact run IDs and preserved failed attempts are recorded in
-`docs/architecture/networkd-adapter.md` and `docs/development/bootstrap-status.md`.
+`docs/architecture/networkd-adapter.md`.
 
 Normal builds and the unsigned development package still refuse non-dry-run
 network mutation. The test-only feature requires the compile-time feature,

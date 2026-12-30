@@ -56,7 +56,7 @@ No Debian VM, package installation, privileged mutation, network/storage operati
 
 ## Subsequent M2-06/M2-07 hostname and CLI slices
 
-- The M2-06 hostname adapter and its native Debian VM development run are implemented; the M2-07 CLI preview/apply/history/recovery commands and linked recovery path are implemented and passed a separate disposable Debian VM run. Current evidence and validated manifests are recorded in [bootstrap status](bootstrap-status.md) and [change history](change-history.md).
+- The M2-06 hostname adapter and its native Debian VM development run are implemented; the M2-07 CLI preview/apply/history/recovery commands and linked recovery path are implemented and passed a separate disposable Debian VM run. Current evidence and validated manifests are recorded in [change history](change-history.md).
 - These runs are one configuration's development evidence, not complete M2-08 crash/power/fault acceptance, a generic provider adapter, or release approval. No privileged mutation was performed on the Zorin development host.
 
 ## Remaining owner and milestone actions
