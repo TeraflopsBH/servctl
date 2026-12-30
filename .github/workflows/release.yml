@@ -22,6 +22,19 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify version matches tag
+        run: |
+          tag="${GITHUB_REF_NAME:-}"
+          if [[ "$tag" == v* ]]; then
+            tag_version="${tag#v}"
+            cargo_version=$(grep -A1 '^\[workspace.package\]' Cargo.toml | grep '^version' | cut -d'"' -f2)
+            if [[ "$tag_version" != "$cargo_version" ]]; then
+              echo "ERROR: tag $tag does not match Cargo version $cargo_version" >&2
+              echo "Bump [workspace.package] version in Cargo.toml to $tag_version before tagging." >&2
+              exit 1
+            fi
+            echo "Version check passed: tag $tag matches Cargo version $cargo_version"
+          fi
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.101.0

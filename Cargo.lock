@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-api"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-backends"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "libc",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-modules"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "servctl-backends",
  "servctl-core",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "servctl-tui"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "libc",
