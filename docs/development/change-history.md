@@ -2,6 +2,18 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 3 complete: group quotas with disposable VM evidence
+
+`storage.quota.set --group` is implemented at `e1e8f1d` (PrincipalKind
+user/group support, group resource keys, `getent` existence checks,
+`repquota -g`/`setquota -g`, CLI `--group`, API exactly-one-of
+user/group parameters; user plans byte-compatible) and VM-verified (run
+`cba817bc`): typed group plans, all refusal paths, confirmed mutation
+with exact readback, injected-failure linked recovery, API group
+mutation, and reboot persistence. Evidence recorded in
+[ADR-0017](../adr/0017-quota-recovery.md); increment 4 (Btrfs/ZFS
+subvolumes under ADR-0018) is next.
+
 ## 2026-12-30 — M4-S5 increment 2 complete: read-only quota inspection with disposable VM evidence
 
 `storage.quotas` is implemented at `3a94a93` through the shared read

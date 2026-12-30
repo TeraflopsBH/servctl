@@ -73,17 +73,14 @@ mapping through procfs); CLI `servctl storage quota list
 HTTP API read; reboot persistence. See the increment 2 evidence paragraph
 in [ADR-0017](../adr/0017-quota-recovery.md).
 
-### Increment 3 — group quotas
+### Increment 3 — group quotas — DONE
 
-- `storage.quota.set TARGET --group NAME --block-soft N --block-hard N
-  --inode-soft N --inode-hard N [--dry-run] [--destructive-yes]` through
-  `setquota -g`; previous group limits staged as recovery material
-  (ADR-0017 pattern extended to groups).
-- Refusal paths mirror increment 1 (unknown group, group without a quota
-  record, etc.).
-- VM matrix: confirmed group limit set with exact readback, refusal
-  paths, injected failure ending `recovery_required` with linked recovery
-  restoring previous group limits, reboot persistence.
+Implemented at `e1e8f1d` and VM-verified (run `cba817bc`): `PrincipalKind`
+user/group support in `storage.quota.set` with group resource keys,
+`getent` group existence checks, `repquota -g`/`setquota -g`, the CLI
+`--group` flag, and the API's exactly-one-of user/group parameter rule;
+user plans remain byte-compatible. See the increment 3 evidence paragraph
+in [ADR-0017](../adr/0017-quota-recovery.md).
 
 ### Increment 4 — Btrfs/ZFS subvolume operations (ADR-0018)
 

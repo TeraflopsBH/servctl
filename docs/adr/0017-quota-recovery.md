@@ -99,3 +99,23 @@ quota record persistence across a reboot (remount with
 `usrquota,grpquota` + `quotaon`, no `quotacheck`). `make check` passed
 with the new parser unit tests (grace fields, device-to-target
 mapping, empty output, malformed records).
+
+M4-S5 increment 3 (group quotas, `storage.quota.set --group`) is
+implemented at `e1e8f1d`: the backend accepts a `PrincipalKind` (user or
+group) with the limits bundled in the public `QuotaLimits` struct; group
+resource keys are `quota:TARGET:group:NAME` while user keys keep the
+increment-1 format; group existence is verified through `getent group`
+and group limits are read and written through `repquota -g` / `setquota
+-g` under the same ADR-0017 previous-limits recovery policy. The CLI
+gains `--group` (mutually exclusive with `--user`) and the authenticated
+HTTP API accepts exactly one of the user or group parameters; user plans
+remain byte-compatible with increment 1. Disposable VM run
+`cba817bc-706d-4c4a-a569-e3c98037a7a2` passed the full matrix on a
+dedicated per-run virtio test disk: user-plan regression check, typed
+group dry-run with the group resource key, refusals (unknown group,
+group without a quota record, root target, `--user`/`--group` conflict),
+confirmed group mutation with exact readback, an injected post-write
+failure ending `recovery_required` with the linked recovery restoring
+the previous group limits, API group mutation plus the both-principal
+refusal, and group limit plus journal persistence across a reboot.
+`make check` passed with four new fixture tests.
