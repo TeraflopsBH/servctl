@@ -139,6 +139,18 @@ def build(output_dir: Path, work_dir: Path, skip_builddeps: bool = False) -> lis
         staging = Path(temporary)
         source_dir = staging / f"servctl-{version}"
         stage_source(source_dir)
+        # Sync Debian changelog version with workspace version so the .deb
+        # filename matches the release tag.
+        changelog = source_dir / "debian" / "changelog"
+        if changelog.is_file():
+            content = changelog.read_text()
+            lines = content.splitlines(keepends=True)
+            if lines and lines[0].startswith("servctl ("):
+                # Replace the version in the first line: servctl (OLD) unstable...
+                parts = lines[0].split(" ", 2)
+                if len(parts) >= 3 and parts[0] == "servctl" and parts[1].startswith("("):
+                    lines[0] = f"servctl ({version}) {parts[2]}"
+                    changelog.write_text("".join(lines))
         environment = os.environ.copy()
         environment["CARGO"] = str(cargo)
         # Keep Cargo output outside the source directory so native source
