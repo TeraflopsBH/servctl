@@ -1,18 +1,19 @@
 # M4-S5 execution plan — quota and subvolume operations
 
 Status: increment 1 `storage.quota.set` implemented at `49c5e82` and
-VM-verified (run `ac8546fb`); increments 2-4 **proposed 2026-12-30** after
-the owner expanded the scope to all three deferred items. Increments 2-4
-require owner approval of this plan and of
-[ADR-0018](../adr/0018-subvolume-recovery.md) before implementation.
+VM-verified (run `ac8546fb`); increments 2-4 **approved by the owner
+2026-12-30** together with [ADR-0018](../adr/0018-subvolume-recovery.md)
+after the owner expanded the scope to all three deferred items.
+Implementation proceeds increment by increment with fixture tests and
+disposable-VM evidence.
 
 ## 1. Owner-decided scope
 
 - 2026-12-30 (first decision): **quota only** — Btrfs/ZFS deferred.
 - 2026-12-30 (scope expansion): the owner selected **all three** deferred
   items — quota read operations, group quotas, and Btrfs/ZFS subvolume
-  operations. This plan now covers all of them; ADR-0017 remains the
-  recovery policy for quota mutations, ADR-0018 (proposed) for subvolume
+  operations — and approved this plan together with ADR-0018. ADR-0017
+  remains the recovery policy for quota mutations, ADR-0018 for subvolume
   mutations.
 
 ## 2. Goals

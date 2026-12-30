@@ -14,9 +14,9 @@ material). New [ADR-0018](../adr/0018-subvolume-recovery.md) proposes the
 subvolume recovery policy — create recovers by inverse; delete is refused
 unless the native `btrfs send`/`zfs send` stream is staged as
 digest-verified recovery material (the ADR-0016 engine invariant), with
-recovery receiving the stream back. Both documents are **proposed and
-pending owner approval** before implementation; increment 1
-(`storage.quota.set`) remains implemented and VM-verified.
+recovery receiving the stream back. The owner **approved** both documents on 2026-12-30; increment 1
+(`storage.quota.set`) remains implemented and VM-verified, and
+implementation of increments 2-4 proceeds increment by increment.
 
 ## 2026-12-30 — Remote/TLS scope confirmed: read + mutation; reviewer owner-arranged
 
