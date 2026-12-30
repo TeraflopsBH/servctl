@@ -2,6 +2,22 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — Remote/TLS enablement plan proposed (ADR-0015 gates)
+
+Proposed [remote-tls-plan.md](remote-tls-plan.md) for the ADR-0015 remote
+transport: gate status table (owner design approval done; independent
+security review and remote-mutation confirmation pending with the owner),
+one gated implementation increment following the ADR-0015 design (explicit
+opt-in, explicit bind address with wildcard refusal, TLS 1.3 minimum,
+mTLS-preferred scoped authentication, origin/Host/CSRF checks, default
+exclusion of journal reads), the full adversarial integration matrix
+mapping T1-T10 from the M6 threat model to concrete disposable-VM tests
+plus ADR-0015-specific tests, and the required deployment guide and
+OpenAPI documentation updates. No remote listener code has been written;
+enablement remains gated on the independent security review, the executed
+adversarial matrix, the documentation updates, and explicit owner
+confirmation for remote mutation.
+
 ## 2026-12-30 — M4-S5 increment 1 complete: storage.quota.set with disposable VM evidence
 
 Implemented user quota mutation under the owner-approved M4-S5 plan and
