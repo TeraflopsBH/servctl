@@ -19,12 +19,13 @@ use ratatui::{
 };
 use servctl_backends::{
     AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams,
-    FirewallMutationBackend, FirewallRuleAddParams, FirewallRuleRemoveParams, HostnameBackend,
-    ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
-    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    PackagesRepositoryBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend, VirtualDeviceCreateParams,
-    VirtualDeviceDeleteParams, VirtualDeviceMutationBackend,
+    DeleteGroupParams, DeleteUserParams, FirewallMutationBackend, FirewallRuleAddParams,
+    FirewallRuleRemoveParams, HostnameBackend, ModifyUserParams, NetworkAddressParams,
+    NetworkBackend, NetworkDnsParams, NetworkMutationBackend, NetworkRouteParams,
+    PackageStatusBackend, PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend,
+    StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend, VirtualDeviceCreateParams, VirtualDeviceDeleteParams,
+    VirtualDeviceMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
@@ -268,6 +269,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "packages repository add",
         summary: "add APT repository (root required, use CLI for full control)",
     },
+    OperationItem {
+        id: "accounts user delete",
+        summary: "delete a user (root required)",
+    },
+    OperationItem {
+        id: "accounts group delete",
+        summary: "delete a group (root required)",
+    },
 ];
 
 /// Map a read-only operation ID to its shared read-engine operation.
@@ -393,6 +402,9 @@ pub enum MutationKind {
     PackagesRepositoryRemove,
     // CLI-only: repository add (5 parameters)
     PackagesRepositoryAdd,
+    // Account deletions
+    AccountsUserDelete,
+    AccountsGroupDelete,
 }
 
 impl MutationKind {
@@ -430,6 +442,8 @@ impl MutationKind {
             Self::PackagesUpgrade => "packages upgrade".to_string(),
             Self::PackagesRepositoryRemove => "packages repository remove".to_string(),
             Self::PackagesRepositoryAdd => "packages repository add".to_string(),
+            Self::AccountsUserDelete => "accounts user delete".to_string(),
+            Self::AccountsGroupDelete => "accounts group delete".to_string(),
         }
     }
 
@@ -467,6 +481,7 @@ impl MutationKind {
             | Self::PackagesUpgrade
             | Self::PackagesRepositoryRemove
             | Self::PackagesRepositoryAdd => Capability::PackagesSet,
+            Self::AccountsUserDelete | Self::AccountsGroupDelete => Capability::SystemAccountsSet,
         }
     }
 
@@ -507,6 +522,8 @@ impl MutationKind {
             "packages upgrade" => Some(Self::PackagesUpgrade),
             "packages repository remove" => Some(Self::PackagesRepositoryRemove),
             "packages repository add" => Some(Self::PackagesRepositoryAdd),
+            "accounts user delete" => Some(Self::AccountsUserDelete),
+            "accounts group delete" => Some(Self::AccountsGroupDelete),
             _ => None,
         }
     }
@@ -956,6 +973,16 @@ impl App {
                 self.view = View::Detail;
                 return;
             }
+            // Account deletions
+            MutationKind::AccountsUserDelete => {
+                AccountsMutationBackend::new().plan_delete_user(DeleteUserParams {
+                    name: value,
+                    remove_home: false,
+                })
+            }
+            MutationKind::AccountsGroupDelete => {
+                AccountsMutationBackend::new().plan_delete_group(DeleteGroupParams { name: value })
+            }
         };
         match result {
             Ok(plan) => {
@@ -1207,6 +1234,20 @@ impl App {
                     "repository add requires the CLI for full parameter control",
                 ))
             }
+            MutationKind::AccountsUserDelete | MutationKind::AccountsGroupDelete => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    AccountsMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
         }
     }
 
@@ -1365,6 +1406,14 @@ impl App {
                     Some(MutationKind::PackagesRepositoryAdd) => (
                         "value",
                         "use the servctl CLI for repository add".to_string(),
+                    ),
+                    Some(MutationKind::AccountsUserDelete) => (
+                        "username",
+                        "accounts user delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::AccountsGroupDelete) => (
+                        "group",
+                        "accounts group delete — Enter for plan · Esc cancel".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
