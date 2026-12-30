@@ -2,6 +2,24 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 scope decided: quota only; plan and ADR-0017 proposed
+
+The owner decided the M4-S5 scope: **quota only** — Btrfs/ZFS subvolume
+operations remain deferred and absent/read-only pending a separate owner
+decision. The decision is recorded in [owner decisions](owner-decisions.md)
+and [plan.md](plan.md). The quota execution plan is proposed in
+[m4-s5-plan.md](m4-s5-plan.md): one narrow increment `storage.quota.set`
+for user quotas (block and inode, soft and hard) on mounted ext4/xfs
+filesystems through the native setquota tool with strict typed parameters,
+typed destructive confirmation, the default-closed apply gate, and
+disposable-VM evidence. The recovery policy is proposed as
+[ADR-0017](../adr/0017-quota-recovery.md): previous limits are captured as
+digest-verified recovery material before the first native mutation (with
+the ADR-0016 engine invariant that the material bytes hash to the plan
+precondition digest), automatic restore on failure with readback
+verification, and operator-driven linked recovery otherwise. Implementation
+awaits owner approval of the plan and the ADR.
+
 ## 2026-12-30 — M4-S4 complete: storage.partition.delete with disposable VM evidence (all three increments done)
 
 Completed the owner-approved M4-S4 partitioning/formatting scope with increment 3 (`248db22`, recovery-dispatch fix `89e49ae`): `storage.partition.delete` applies the same binding, confirmation, and recovery design as partition creation — the backend validates both partition operation types through a shared validated-plan enum, binds five typed parameters (device, partition number, disk size, table digest, dump digest) with `stale_plan` revalidation, deletes via a full sfdisk script preserving every other partition and the disk label ID, and the new core `assess_partition_delete_target` reuses the disk-level creation protections (root disk, holders, mounted or active-swap partitions) while additionally refusing missing partitions and holder-carrying targets (LVM/LUKS members); recovery re-inserts the deleted partition from the canonical table material. The CLI recovery registry now routes both partition operation types to the partition backend. Wired through the module descriptor, the authenticated HTTP API mutation, and CLI `servctl storage partition delete DEVICE --partition N [--dry-run] [--destructive-yes]`. `make check` passed **342 Rust tests**, **39 Python VM tests**, and **13 packaging tests**; CI green. Disposable VM run `1db528ff-5f1d-4afc-8c62-f2665115b395` passed the complete matrix on dedicated per-run virtio test disks: typed dry-run, all refusal paths including in-use (mounted) targets, confirmed deletion with exact readback, truthful replay refusal, injected post-write failure ending `recovery_required`, linked recovery restoring the deleted partition to `rolled_back` with `recovery_of` linkage, authenticated API deletion, and partition-table plus journal persistence across a reboot; two earlier attempts are preserved as failed runs. **M4-S4 is complete: `storage.format.set`, `storage.partition.create`, and `storage.partition.delete` are all implemented and VM-verified under ADR-0011 and ADR-0016.**
