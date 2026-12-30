@@ -197,8 +197,11 @@ enum StorageCommands {
 #[derive(Debug, Subcommand)]
 enum PartitionCommands {
     /// Create a partition in free space on a disk (M4-S4, ADR-0016:
-    /// recoverable via sfdisk-dump recovery material).
+    /// recoverable via canonical table file recovery).
     Create(mutation::StoragePartitionCreateArgs),
+    /// Delete a partition from a disk (M4-S4, ADR-0016: recoverable via
+    /// canonical table file recovery).
+    Delete(mutation::StoragePartitionDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -639,6 +642,9 @@ fn execute_storage(
         StorageCommands::Format(args) => mutation::execute_storage_format(args, json, context)?,
         StorageCommands::Partition(PartitionCommands::Create(args)) => {
             mutation::execute_storage_partition_create(args, json, context)?
+        }
+        StorageCommands::Partition(PartitionCommands::Delete(args)) => {
+            mutation::execute_storage_partition_delete(args, json, context)?
         }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?

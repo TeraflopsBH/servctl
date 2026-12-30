@@ -634,6 +634,68 @@ pub fn execute_storage_partition_create(
 }
 
 #[derive(Debug, Args)]
+pub struct StoragePartitionDeleteArgs {
+    /// Whole disk device path below /dev to delete the partition from.
+    device: String,
+    /// Partition number to delete (1-128).
+    #[arg(long)]
+    partition: u32,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive partition table mutation.
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M4-S4 partition deletion under the ADR-0011
+/// protected-target policy and the ADR-0016 canonical table recovery
+/// policy.
+pub fn execute_storage_partition_delete(
+    args: StoragePartitionDeleteArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StoragePartitionBackend::new().plan_delete(&args.device, args.partition)?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix()?;
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_partition_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
 pub struct StorageFstabAddArgs {
     /// Device path below /dev or UUID= identifier for the entry source.
     source: String,

@@ -141,6 +141,10 @@ pub enum MutationOperation {
         start_sector: Option<String>,
         partition_type: Option<String>,
     },
+    StoragePartitionDelete {
+        device: String,
+        partition: String,
+    },
     StorageFstabAdd {
         source: String,
         target: String,
@@ -342,6 +346,13 @@ fn parse_mutation_operation(
                 size_bytes: string_parameter(parameters, "size_bytes")?,
                 start_sector: optional_string_parameter(parameters, "start_sector")?,
                 partition_type: optional_string_parameter(parameters, "type")?,
+            }
+        }
+        "storage.partition.delete" => {
+            expect_parameter_keys(parameters, &["device", "partition"])?;
+            MutationOperation::StoragePartitionDelete {
+                device: string_parameter(parameters, "device")?,
+                partition: string_parameter(parameters, "partition")?,
             }
         }
         "storage.fstab.add" => {
@@ -818,6 +829,36 @@ impl Executor {
                     start_sector,
                     partition_type.as_deref(),
                 )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.partition_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StoragePartitionDelete { device, partition } => {
+                let partition: u32 = partition
+                    .parse()
+                    .map_err(|_| ServctlError::invalid_input("partition must be an integer"))?;
+                let plan = self
+                    .partition_engine
+                    .backend()
+                    .plan_delete(&device, partition)?;
                 let context = LocalReadContext::new(
                     ReadBackends {
                         system: &self.system,

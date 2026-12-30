@@ -420,6 +420,63 @@ pub fn assess_partition_create_target(
     }
 }
 
+/// Extract the partition number from a partition device name
+/// (`vdb1` -> 1, `nvme0n1p2` -> 2). Returns `None` when no numeric suffix
+/// follows the disk name.
+fn partition_number_of(name: &str) -> Option<u32> {
+    let disk = disk_name_of(name);
+    let suffix = name.strip_prefix(&disk)?;
+    let digits = suffix.strip_prefix('p').unwrap_or(suffix);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Evaluate whether a partition deletion may target partition `number` on
+/// `disk`. The disk-level protections are identical to partition creation
+/// (whole disk, never the root disk, no holders, and no partition on the
+/// disk mounted or active swap), and additionally the target partition
+/// must exist and carry no holder relationships (for example an LVM or
+/// LUKS member).
+pub fn assess_partition_delete_target(
+    snapshot: &StorageSafetySnapshot,
+    disk: &str,
+    number: u32,
+) -> TargetAssessment {
+    // Disk-level protections are identical to partition creation.
+    if let TargetAssessment::Refused(reasons) = assess_partition_create_target(snapshot, disk) {
+        return TargetAssessment::Refused(reasons);
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    let Some(device) = snapshot.devices.iter().find(|device| device.path == disk) else {
+        // A missing disk was already refused by the creation assessment.
+        return TargetAssessment::Allowed;
+    };
+    let Some(partition) = snapshot.devices.iter().find(|other| {
+        other.kind == "part"
+            && disk_name_of(&other.name) == device.name
+            && partition_number_of(&other.name) == Some(number)
+    }) else {
+        reasons.push(format!(
+            "partition {number} does not exist on target disk {disk}"
+        ));
+        return TargetAssessment::Refused(reasons);
+    };
+    if !partition.holders.is_empty() {
+        reasons.push(format!(
+            "target partition {} has holders ({}); in-use device relationships are protected",
+            partition.path,
+            partition.holders.join(", ")
+        ));
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -846,6 +903,72 @@ mod tests {
             .push(mount("/dev/not-in-inventory", "/"));
         assert!(matches!(
             assess_partition_create_target(&unknown_root, "/dev/vdb"),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn partition_delete_assessment_refuses_protected_and_in_use_partitions() {
+        let mut snap = snapshot();
+        for name in ["sda", "vdb"] {
+            snap.devices.push(DeviceIdentity {
+                name: name.to_string(),
+                path: format!("/dev/{name}"),
+                size_bytes: 1_073_741_824,
+                fs_uuid: None,
+                filesystem: None,
+                kind: "disk".to_string(),
+                holders: vec![],
+            });
+        }
+        // A clean unmounted partition on a non-root disk is allowed.
+        assert_eq!(
+            assess_partition_delete_target(&snap, "/dev/vdb", 1),
+            TargetAssessment::Allowed
+        );
+        // A partition number that does not exist is refused.
+        assert!(matches!(
+            assess_partition_delete_target(&snap, "/dev/vdb", 7),
+            TargetAssessment::Refused(_)
+        ));
+        // The root disk is refused.
+        assert!(matches!(
+            assess_partition_delete_target(&snap, "/dev/sda", 2),
+            TargetAssessment::Refused(_)
+        ));
+        // Unknown disks and partition targets are refused.
+        assert!(matches!(
+            assess_partition_delete_target(&snap, "/dev/missing", 1),
+            TargetAssessment::Refused(_)
+        ));
+        assert!(matches!(
+            assess_partition_delete_target(&snap, "/dev/vdb1", 1),
+            TargetAssessment::Refused(_)
+        ));
+        // A held target partition (for example an LVM or LUKS member) is
+        // refused even when nothing is mounted.
+        let mut held = snap.clone();
+        held.devices.iter_mut().for_each(|device| {
+            if device.path == "/dev/vdb1" {
+                device.holders = vec!["vg0-lv0".to_string()];
+            }
+        });
+        assert!(matches!(
+            assess_partition_delete_target(&held, "/dev/vdb", 1),
+            TargetAssessment::Refused(_)
+        ));
+        // A mounted or active-swap partition anywhere on the disk refuses
+        // the deletion like partition creation does.
+        let mut mounted = snap.clone();
+        mounted.mounts.push(mount("/dev/vdb1", "/mnt/data"));
+        assert!(matches!(
+            assess_partition_delete_target(&mounted, "/dev/vdb", 1),
+            TargetAssessment::Refused(_)
+        ));
+        let mut swap = snap.clone();
+        swap.swap_paths.push("/dev/vdb1".to_string());
+        assert!(matches!(
+            assess_partition_delete_target(&swap, "/dev/vdb", 1),
             TargetAssessment::Refused(_)
         ));
     }

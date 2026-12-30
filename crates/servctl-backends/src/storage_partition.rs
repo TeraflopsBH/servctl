@@ -29,6 +29,7 @@ use serde::Deserialize;
 
 use servctl_core::storage_policy::{
     StorageSafetySnapshot, TargetAssessment, assess_partition_create_target,
+    assess_partition_delete_target,
 };
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ErrorCode, ExecutionContext, MutationBackend,
@@ -156,6 +157,22 @@ fn malformed_partition_entry() -> ServctlError {
         ErrorCode::StateCorrupt,
         "recovery material contains a malformed partition entry",
     )
+}
+
+/// sfdisk script header preserving the disk label and disk ID; a blank
+/// disk gets a fresh DOS label. Shared by the create and delete scripts.
+fn script_header(table: &PartitionTable) -> String {
+    let mut script = String::new();
+    if table.label.is_empty() {
+        script.push_str("label: dos\n");
+    } else {
+        script.push_str(&format!("label: {}\n", table.label));
+    }
+    if let Some(disk_id) = &table.disk_id {
+        script.push_str(&format!("label-id: {disk_id}\n"));
+    }
+    script.push_str("unit: sectors\n");
+    script
 }
 
 /// Build the sfdisk script that restores the original partition set. The
@@ -298,6 +315,26 @@ struct ValidatedCreatePlan {
     type_id: String,
 }
 
+struct ValidatedDeletePlan {
+    device: String,
+    partition_number: u32,
+}
+
+/// A validated partition mutation plan: creation or deletion.
+enum ValidatedPartitionPlan {
+    Create(ValidatedCreatePlan),
+    Delete(ValidatedDeletePlan),
+}
+
+impl ValidatedPartitionPlan {
+    fn device(&self) -> &str {
+        match self {
+            ValidatedPartitionPlan::Create(validated) => &validated.device,
+            ValidatedPartitionPlan::Delete(validated) => &validated.device,
+        }
+    }
+}
+
 pub struct StoragePartitionBackend {
     /// Shared read-only snapshot, identity, and apply-gate helpers.
     snapshots: StorageMutationBackend,
@@ -322,8 +359,11 @@ impl StoragePartitionBackend {
         BackendDescriptor {
             id: "storage-partition-mutation",
             version: "0.1.0",
-            description: "ADR-0011 protected partition table mutations with sfdisk-dump file recovery",
-            operations: vec![STORAGE_PARTITION_CREATE_OPERATION],
+            description: "ADR-0011 protected partition table mutations with canonical table file recovery",
+            operations: vec![
+                STORAGE_PARTITION_CREATE_OPERATION,
+                STORAGE_PARTITION_DELETE_OPERATION,
+            ],
             resource_ownership: vec!["storage"],
             native_prerequisites: vec![
                 SFDISK_COMMAND,
@@ -332,7 +372,7 @@ impl StoragePartitionBackend {
                 "/sys/class/block",
             ],
             lock_scope: "host-wide-servctl-mutation",
-            recovery: "sfdisk-dump-file-recovery",
+            recovery: "canonical-table-file-recovery",
             interrupt_policy: "bounded-native-command; digest-verified-recovery-material",
         }
     }
@@ -550,14 +590,84 @@ impl StoragePartitionBackend {
         .bind()
     }
 
-    fn validate_plan(&self, plan: &OperationPlan) -> Result<ValidatedCreatePlan, ServctlError> {
-        plan.validate_mutation()?;
-        plan.verify_digest()?;
-        if plan.operation_type != STORAGE_PARTITION_CREATE_OPERATION {
+    /// Plan one M4-S4 partition deletion under the ADR-0011
+    /// protected-target policy and the ADR-0016 file recovery policy.
+    pub fn plan_delete(&self, device: &str, partition: u32) -> Result<OperationPlan, ServctlError> {
+        validate_device_path(device)?;
+        if !(1..=128).contains(&partition) {
             return Err(ServctlError::invalid_input(
-                "storage partition backend received a different operation type",
+                "partition number must be in the range 1-128",
             ));
         }
+        let snapshot = self.snapshots.safety_snapshot()?;
+        match assess_partition_delete_target(&snapshot, device, partition) {
+            TargetAssessment::Allowed => {}
+            TargetAssessment::Refused(reasons) => {
+                return Err(ServctlError::invalid_input(
+                    TargetAssessment::refusal_message(&reasons),
+                ));
+            }
+        }
+        let disk = snapshot
+            .devices
+            .iter()
+            .find(|entry| entry.path == device)
+            .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
+        let table = self.read_table(device, disk.size_bytes)?;
+        if !table
+            .partitions
+            .iter()
+            .any(|entry| entry.number == partition)
+        {
+            return Err(ServctlError::invalid_input(format!(
+                "partition {partition} does not exist on {device}"
+            )));
+        }
+        let mut desired = table.clone();
+        desired.partitions.retain(|entry| entry.number != partition);
+        let dump = self.read_dump(device)?;
+        let parameters = BTreeMap::from([
+            ("device".to_string(), device.to_string()),
+            ("partition".to_string(), partition.to_string()),
+            ("disk_size".to_string(), disk.size_bytes.to_string()),
+            ("table_digest".to_string(), table.digest()),
+            ("dump_digest".to_string(), digest_bytes(dump.as_bytes())),
+        ]);
+        let request_digest =
+            compute_request_digest(STORAGE_PARTITION_DELETE_OPERATION, &parameters)?;
+        OperationPlan {
+            schema_version: 1,
+            operation_id: servctl_core::OperationId::new(),
+            operation_type: STORAGE_PARTITION_DELETE_OPERATION.to_string(),
+            request_digest,
+            parameters,
+            recovery_of: None,
+            changes: vec![PlannedChange {
+                resource_key: device.to_string(),
+                action: "partition.delete".to_string(),
+                before_digest: table.digest(),
+                after_digest: desired.digest(),
+                summary: format!(
+                    "delete partition {partition} on {device} with explicit destructive confirmation; canonical table recovery restores the previous partition table on failure"
+                ),
+            }],
+            resource_keys: vec![device.to_string()],
+            preconditions: vec![table.fingerprint(device)],
+            capabilities: vec![Capability::StorageSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: servctl_core::RiskClass::Recoverable,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: servctl_core::ConfirmationPolicy::Destructive,
+            summary: format!("delete partition {partition} on {device}"),
+            plan_digest: String::new(),
+        }
+        .bind()
+    }
+
+    fn validate_plan(&self, plan: &OperationPlan) -> Result<ValidatedPartitionPlan, ServctlError> {
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
         let get = |key: &str| {
             plan.parameters.get(key).cloned().ok_or_else(|| {
                 ServctlError::invalid_input(format!(
@@ -567,29 +677,21 @@ impl StoragePartitionBackend {
         };
         let device = get("device")?;
         validate_device_path(&device)?;
-        let size_bytes: u64 = get("size_bytes")?.parse().map_err(|_| {
-            ServctlError::invalid_input("partition plan has an invalid size_bytes binding")
-        })?;
-        if size_bytes == 0 || size_bytes % 512 != 0 {
-            return Err(ServctlError::invalid_input(
-                "partition plan has an invalid size binding",
-            ));
-        }
-        let start: u64 = get("start_sector")?.parse().map_err(|_| {
-            ServctlError::invalid_input("partition plan has an invalid start_sector binding")
-        })?;
-        let type_id = get("type")?;
-        if !valid_partition_type(&type_id) {
-            return Err(ServctlError::invalid_input(
-                "partition plan has an invalid type binding",
-            ));
-        }
         let disk_size: u64 = get("disk_size")?.parse().map_err(|_| {
             ServctlError::invalid_input("partition plan has an invalid disk_size binding")
         })?;
         let table_digest = get("table_digest")?;
         let dump_digest = get("dump_digest")?;
-        if plan.parameters.len() != 7
+        let (expected_action, expected_parameters) = match plan.operation_type.as_str() {
+            STORAGE_PARTITION_CREATE_OPERATION => ("partition.create", 7),
+            STORAGE_PARTITION_DELETE_OPERATION => ("partition.delete", 5),
+            _ => {
+                return Err(ServctlError::invalid_input(
+                    "storage partition backend received a different operation type",
+                ));
+            }
+        };
+        if plan.parameters.len() != expected_parameters
             || plan.request_digest
                 != compute_request_digest(&plan.operation_type, &plan.parameters)?
         {
@@ -603,7 +705,7 @@ impl StoragePartitionBackend {
             || plan.preconditions[0].resource_key != device
             || plan.changes.len() != 1
             || plan.changes[0].resource_key != device
-            || plan.changes[0].action != "partition.create"
+            || plan.changes[0].action != expected_action
         {
             return Err(ServctlError::invalid_input(
                 "partition plan has unexpected resources or changes",
@@ -621,33 +723,72 @@ impl StoragePartitionBackend {
             ));
         }
         let _ = (disk_size, table_digest, dump_digest);
-        Ok(ValidatedCreatePlan {
-            device,
-            size_sectors: size_bytes / 512,
-            start,
-            type_id,
-        })
+        match plan.operation_type.as_str() {
+            STORAGE_PARTITION_CREATE_OPERATION => {
+                let size_bytes: u64 = get("size_bytes")?.parse().map_err(|_| {
+                    ServctlError::invalid_input("partition plan has an invalid size_bytes binding")
+                })?;
+                if size_bytes == 0 || size_bytes % 512 != 0 {
+                    return Err(ServctlError::invalid_input(
+                        "partition plan has an invalid size binding",
+                    ));
+                }
+                let start: u64 = get("start_sector")?.parse().map_err(|_| {
+                    ServctlError::invalid_input(
+                        "partition plan has an invalid start_sector binding",
+                    )
+                })?;
+                let type_id = get("type")?;
+                if !valid_partition_type(&type_id) {
+                    return Err(ServctlError::invalid_input(
+                        "partition plan has an invalid type binding",
+                    ));
+                }
+                Ok(ValidatedPartitionPlan::Create(ValidatedCreatePlan {
+                    device,
+                    size_sectors: size_bytes / 512,
+                    start,
+                    type_id,
+                }))
+            }
+            _ => {
+                let partition_number: u32 = get("partition")?.parse().map_err(|_| {
+                    ServctlError::invalid_input(
+                        "partition plan has an invalid partition number binding",
+                    )
+                })?;
+                if !(1..=128).contains(&partition_number) {
+                    return Err(ServctlError::invalid_input(
+                        "partition plan has an invalid partition number binding",
+                    ));
+                }
+                Ok(ValidatedPartitionPlan::Delete(ValidatedDeletePlan {
+                    device,
+                    partition_number,
+                }))
+            }
+        }
     }
 
     /// Revalidate the plan-time binding, the protected-target policy, and
-    /// the requested free range against a fresh native snapshot. Returns
-    /// the fresh partition table.
+    /// the requested change against a fresh native snapshot. Returns the
+    /// fresh partition table.
     fn revalidate(
         &self,
         plan: &OperationPlan,
-        validated: &ValidatedCreatePlan,
+        validated: &ValidatedPartitionPlan,
     ) -> Result<PartitionTable, ServctlError> {
         let snapshot: StorageSafetySnapshot = self.snapshots.safety_snapshot()?;
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| {
                 ServctlError::new(
                     ErrorCode::StalePlan,
                     format!(
                         "bound disk {} disappeared since plan time",
-                        validated.device
+                        validated.device()
                     ),
                 )
             })?;
@@ -659,53 +800,74 @@ impl StoragePartitionBackend {
                 ErrorCode::StalePlan,
                 format!(
                     "disk size of {} changed since plan time (was {expected_size}, now {})",
-                    validated.device, disk.size_bytes
+                    validated.device(),
+                    disk.size_bytes
                 ),
             ));
         }
-        match assess_partition_create_target(&snapshot, &validated.device) {
-            TargetAssessment::Allowed => {}
-            TargetAssessment::Refused(reasons) => {
-                return Err(ServctlError::invalid_input(
-                    TargetAssessment::refusal_message(&reasons),
-                ));
+        match validated {
+            ValidatedPartitionPlan::Create(create) => {
+                match assess_partition_create_target(&snapshot, &create.device) {
+                    TargetAssessment::Allowed => {}
+                    TargetAssessment::Refused(reasons) => {
+                        return Err(ServctlError::invalid_input(
+                            TargetAssessment::refusal_message(&reasons),
+                        ));
+                    }
+                }
+            }
+            ValidatedPartitionPlan::Delete(delete) => {
+                match assess_partition_delete_target(
+                    &snapshot,
+                    &delete.device,
+                    delete.partition_number,
+                ) {
+                    TargetAssessment::Allowed => {}
+                    TargetAssessment::Refused(reasons) => {
+                        return Err(ServctlError::invalid_input(
+                            TargetAssessment::refusal_message(&reasons),
+                        ));
+                    }
+                }
             }
         }
-        let table = self.read_table(&validated.device, disk.size_bytes)?;
+        let table = self.read_table(validated.device(), disk.size_bytes)?;
         let expected_digest = &plan.parameters["table_digest"];
         if table.digest() != *expected_digest {
             return Err(ServctlError::new(
                 ErrorCode::StalePlan,
                 format!(
                     "partition table of {} changed since plan time",
-                    validated.device
+                    validated.device()
                 ),
             ));
         }
         // Full-text drift (including the disk label ID) is covered by the
         // bound dump digest.
-        let dump = self.read_dump(&validated.device)?;
+        let dump = self.read_dump(validated.device())?;
         let expected_dump_digest = &plan.parameters["dump_digest"];
         if digest_bytes(dump.as_bytes()) != *expected_dump_digest {
             return Err(ServctlError::new(
                 ErrorCode::StalePlan,
                 format!(
                     "partition table dump of {} changed since plan time",
-                    validated.device
+                    validated.device()
                 ),
             ));
         }
-        if !identical_partition_exists(
-            &table,
-            validated.start,
-            validated.size_sectors,
-            &validated.type_id,
-        ) && !range_is_free(&table, validated.start, validated.size_sectors)
-        {
-            return Err(ServctlError::new(
-                ErrorCode::StalePlan,
-                "requested partition range is no longer free on the current partition table",
-            ));
+        if let ValidatedPartitionPlan::Create(create) = validated {
+            if !identical_partition_exists(
+                &table,
+                create.start,
+                create.size_sectors,
+                &create.type_id,
+            ) && !range_is_free(&table, create.start, create.size_sectors)
+            {
+                return Err(ServctlError::new(
+                    ErrorCode::StalePlan,
+                    "requested partition range is no longer free on the current partition table",
+                ));
+            }
         }
         Ok(table)
     }
@@ -713,16 +875,7 @@ impl StoragePartitionBackend {
     /// Build the sfdisk script that creates the planned partition while
     /// preserving every existing partition and the disk label ID.
     fn create_script(&self, validated: &ValidatedCreatePlan, table: &PartitionTable) -> String {
-        let mut script = String::new();
-        if table.label.is_empty() {
-            script.push_str("label: dos\n");
-        } else {
-            script.push_str(&format!("label: {}\n", table.label));
-        }
-        if let Some(disk_id) = &table.disk_id {
-            script.push_str(&format!("label-id: {disk_id}\n"));
-        }
-        script.push_str("unit: sectors\n");
+        let mut script = script_header(table);
         for partition in &table.partitions {
             script.push_str(&format!(
                 "{} : start={}, size={}, type={}\n",
@@ -735,6 +888,22 @@ impl StoragePartitionBackend {
             "{} : start={}, size={}, type={}\n",
             node, validated.start, validated.size_sectors, validated.type_id
         ));
+        script
+    }
+
+    /// Build the sfdisk script that deletes one partition while preserving
+    /// every other partition and the disk label ID.
+    fn delete_script(&self, table: &PartitionTable, partition_number: u32) -> String {
+        let mut script = script_header(table);
+        for partition in &table.partitions {
+            if partition.number == partition_number {
+                continue;
+            }
+            script.push_str(&format!(
+                "{} : start={}, size={}, type={}\n",
+                partition.node, partition.start, partition.size, partition.type_id
+            ));
+        }
         script
     }
 
@@ -803,10 +972,10 @@ impl MutationBackend for StoragePartitionBackend {
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
-        let table = self.read_table(&validated.device, disk.size_bytes)?;
-        Ok(vec![table.fingerprint(&validated.device)])
+        let table = self.read_table(validated.device(), disk.size_bytes)?;
+        Ok(vec![table.fingerprint(validated.device())])
     }
 
     fn recovery_material(
@@ -819,9 +988,9 @@ impl MutationBackend for StoragePartitionBackend {
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
-        let table = self.read_table(&validated.device, disk.size_bytes)?;
+        let table = self.read_table(validated.device(), disk.size_bytes)?;
         if table.digest() != plan.preconditions[0].digest {
             return Err(ServctlError::new(
                 ErrorCode::StalePlan,
@@ -856,7 +1025,7 @@ impl MutationBackend for StoragePartitionBackend {
         RecoveryMaterial::new(
             plan.operation_id.clone(),
             vec![RecoveryResource {
-                resource_key: validated.device,
+                resource_key: validated.device().to_string(),
                 native_reference,
                 content_digest,
             }],
@@ -869,7 +1038,7 @@ impl MutationBackend for StoragePartitionBackend {
         _context: &mut ExecutionContext,
     ) -> Result<ApplyOutcome, ServctlError> {
         let validated = self.validate_plan(plan)?;
-        self.snapshots.require_apply_gate(&validated.device)?;
+        self.snapshots.require_apply_gate(validated.device())?;
         // The engine has copied the recovery material into the journal by
         // now; the staging file is no longer needed.
         let _ = std::fs::remove_file(std::env::temp_dir().join(format!(
@@ -883,36 +1052,44 @@ impl MutationBackend for StoragePartitionBackend {
                 "current partition table does not match the approved plan preconditions",
             ));
         }
-        // An identical partition already present is a truthful no_change.
-        if identical_partition_exists(
-            &table,
-            validated.start,
-            validated.size_sectors,
-            &validated.type_id,
-        ) {
-            return Ok(ApplyOutcome::NoChange);
-        }
-        let script = self.create_script(&validated, &table);
-        let output = self.run_sfdisk(&[&validated.device], Some(script.as_bytes()))?;
+        let script = match &validated {
+            ValidatedPartitionPlan::Create(create) => {
+                // An identical partition already present is a truthful
+                // no_change.
+                if identical_partition_exists(
+                    &table,
+                    create.start,
+                    create.size_sectors,
+                    &create.type_id,
+                ) {
+                    return Ok(ApplyOutcome::NoChange);
+                }
+                self.create_script(create, &table)
+            }
+            ValidatedPartitionPlan::Delete(delete) => {
+                self.delete_script(&table, delete.partition_number)
+            }
+        };
+        let output = self.run_sfdisk(&[validated.device()], Some(script.as_bytes()))?;
         if !output.success() {
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
-                format!("native partition creation failed: {}", output.stderr.trim()),
+                format!("native partition mutation failed: {}", output.stderr.trim()),
             ));
         }
         let snapshot = self.snapshots.safety_snapshot()?;
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
-        let after = self.read_table(&validated.device, disk.size_bytes)?;
+        let after = self.read_table(validated.device(), disk.size_bytes)?;
         if after.digest() == plan.changes[0].after_digest {
             Ok(ApplyOutcome::Changed)
         } else {
             Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
-                "partition table readback does not match the requested creation",
+                "partition table readback does not match the requested mutation",
             ))
         }
     }
@@ -927,9 +1104,9 @@ impl MutationBackend for StoragePartitionBackend {
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
-        let table = self.read_table(&validated.device, disk.size_bytes)?;
+        let table = self.read_table(validated.device(), disk.size_bytes)?;
         let status = if table.digest() == plan.changes[0].after_digest {
             VerificationStatus::Matches
         } else {
@@ -937,7 +1114,7 @@ impl MutationBackend for StoragePartitionBackend {
         };
         Ok(Verification {
             status,
-            fingerprints: vec![table.fingerprint(&validated.device)],
+            fingerprints: vec![table.fingerprint(validated.device())],
         })
     }
 
@@ -947,7 +1124,7 @@ impl MutationBackend for StoragePartitionBackend {
         _context: &mut ExecutionContext,
     ) -> Result<RecoveryOutcome, ServctlError> {
         let validated = self.validate_plan(plan)?;
-        self.snapshots.require_apply_gate(&validated.device)?;
+        self.snapshots.require_apply_gate(validated.device())?;
         let material = self.read_recovery_material(plan)?;
         let original = PartitionTable::parse_canonical(&material)?;
         if original.partitions.is_empty() {
@@ -962,7 +1139,7 @@ impl MutationBackend for StoragePartitionBackend {
         let disk = snapshot
             .devices
             .iter()
-            .find(|device| device.path == validated.device)
+            .find(|device| device.path == validated.device())
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
         // Rebuild the restore script from the canonical partition set. The
         // current label and disk ID are carried over explicitly: partition
@@ -970,19 +1147,19 @@ impl MutationBackend for StoragePartitionBackend {
         // the original values, and omitting the directives would make
         // sfdisk generate a fresh disk identifier (verified against real
         // sfdisk in a Debian 13 container).
-        let current = self.read_table(&validated.device, disk.size_bytes)?;
+        let current = self.read_table(validated.device(), disk.size_bytes)?;
         let script = restore_script(&original, &current);
-        let output = self.run_sfdisk(&[&validated.device], Some(script.as_bytes()))?;
+        let output = self.run_sfdisk(&[validated.device()], Some(script.as_bytes()))?;
         if !output.success() {
             return Err(ServctlError::new(
                 ErrorCode::ExecutionFailed,
                 format!("partition table restore failed: {}", output.stderr.trim()),
             ));
         }
-        let restored = self.read_table(&validated.device, disk.size_bytes)?;
+        let restored = self.read_table(validated.device(), disk.size_bytes)?;
         if restored.digest() == plan.preconditions[0].digest {
             Ok(RecoveryOutcome::Restored(vec![
-                restored.fingerprint(&validated.device),
+                restored.fingerprint(validated.device()),
             ]))
         } else {
             Ok(RecoveryOutcome::Failed)
@@ -1545,7 +1722,10 @@ mod tests {
         let plan = backend
             .plan_create("/dev/vdb", 104_857_600, None, None)
             .unwrap();
-        let validated = backend.validate_plan(&plan).unwrap();
+        let ValidatedPartitionPlan::Create(validated) = backend.validate_plan(&plan).unwrap()
+        else {
+            panic!("expected a create plan");
+        };
         let snapshot = backend.snapshots.safety_snapshot().unwrap();
         let disk = snapshot
             .devices
@@ -1561,12 +1741,151 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_declares_the_create_operation() {
+    fn descriptor_declares_both_partition_operations() {
         let descriptor = StoragePartitionBackend::descriptor();
         assert_eq!(
             descriptor.operations,
-            vec![STORAGE_PARTITION_CREATE_OPERATION]
+            vec![
+                STORAGE_PARTITION_CREATE_OPERATION,
+                STORAGE_PARTITION_DELETE_OPERATION
+            ]
         );
         assert_eq!(descriptor.lock_scope, "host-wide-servctl-mutation");
+    }
+
+    #[test]
+    fn plan_delete_binds_parameters_and_refuses_protected_targets() {
+        let (_fixture, backend) = test_backend();
+        let plan = backend.plan_delete("/dev/vdb", 1).unwrap();
+        assert_eq!(plan.operation_type, STORAGE_PARTITION_DELETE_OPERATION);
+        assert_eq!(plan.risk, RiskClass::Recoverable);
+        assert_eq!(plan.confirmation, ConfirmationPolicy::Destructive);
+        assert_eq!(plan.recovery, RecoveryPolicy::RestorePreviousState);
+        assert_eq!(plan.changes[0].action, "partition.delete");
+        assert_eq!(plan.parameters.len(), 5);
+        assert_eq!(plan.parameters.get("device").unwrap(), "/dev/vdb");
+        assert_eq!(plan.parameters.get("partition").unwrap(), "1");
+        assert!(plan.parameters.contains_key("table_digest"));
+        assert!(plan.parameters.contains_key("dump_digest"));
+        assert_ne!(
+            plan.changes[0].before_digest, plan.changes[0].after_digest,
+            "deletion changes the partition table"
+        );
+        plan.verify_digest().unwrap();
+        // Root disk, partition target, and unknown disk are refused.
+        for (disk, part) in [("/dev/sda", 2), ("/dev/vdb1", 1), ("/dev/missing", 1)] {
+            assert!(backend.plan_delete(disk, part).is_err(), "{disk}");
+        }
+        // A partition number that does not exist is refused.
+        assert!(backend.plan_delete("/dev/vdb", 7).is_err());
+        // Out-of-range partition numbers are refused.
+        assert!(backend.plan_delete("/dev/vdb", 0).is_err());
+        assert!(backend.plan_delete("/dev/vdb", 129).is_err());
+    }
+
+    #[test]
+    fn plan_delete_refuses_a_disk_with_mounted_partitions() {
+        let (fixture, backend) = test_backend();
+        // Mount the existing vdb1 partition: the disk is then in use and
+        // table modification is refused like partition creation.
+        fs::write(
+            fixture.root.join("proc/self/mountinfo"),
+            "30 33 0:8 / / rw,relatime - ext4 /dev/sda2 rw\n31 33 0:8 / /mnt/data rw,relatime - ext4 /dev/vdb1 rw\n",
+        )
+        .unwrap();
+        let error = backend.plan_delete("/dev/vdb", 1).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn apply_delete_removes_partition_and_verifies() {
+        let (_fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let plan = backend.plan_delete("/dev/vdb", 1).unwrap();
+        assert_eq!(
+            backend.apply(&plan, &mut context).unwrap(),
+            ApplyOutcome::Changed
+        );
+        assert_eq!(
+            backend.verify(&plan, &NullContext).unwrap().status,
+            VerificationStatus::Matches
+        );
+    }
+
+    #[test]
+    fn delete_recovery_roundtrip_restores_the_partition() {
+        let (fixture, mut backend) = test_backend();
+        let mut context = execution_context();
+        let plan = backend.plan_delete("/dev/vdb", 1).unwrap();
+        let material = backend.recovery_material(&plan, &NullContext).unwrap();
+        let resource = &material.resources[0];
+        // Engine invariant: the material matches the plan preconditions.
+        assert_eq!(resource.resource_key, plan.preconditions[0].resource_key);
+        assert_eq!(resource.content_digest, plan.preconditions[0].digest);
+        // The engine copies the staged canonical bytes into the journal;
+        // simulate that copy at the durable recovery material path.
+        let material_bytes = fs::read(&resource.native_reference).unwrap();
+        let material_dir = fixture
+            .recovery_root
+            .join(plan.operation_id.as_str())
+            .join("recovery/material");
+        fs::create_dir_all(&material_dir).unwrap();
+        fs::write(material_dir.join("0000.bin"), &material_bytes).unwrap();
+        // Apply the deletion, then recover through a linked recovery plan
+        // (a new operation ID with recovery_of set).
+        backend.apply(&plan, &mut context).unwrap();
+        let mut recovery_plan = plan.clone();
+        recovery_plan.operation_id = servctl_core::OperationId::new();
+        recovery_plan.recovery_of = Some(plan.operation_id.clone());
+        recovery_plan.plan_digest = String::new();
+        recovery_plan = recovery_plan.bind().unwrap();
+        let outcome = backend.recover(&recovery_plan, &mut context).unwrap();
+        match outcome {
+            RecoveryOutcome::Restored(fingerprints) => {
+                assert_eq!(fingerprints[0].digest, plan.preconditions[0].digest);
+            }
+            other => panic!("expected Restored, got {other:?}"),
+        }
+        // The deleted partition is back: verification no longer matches
+        // the deletion's desired state.
+        assert_eq!(
+            backend.verify(&plan, &NullContext).unwrap().status,
+            VerificationStatus::Mismatch,
+            "after restore the table no longer matches the desired deletion"
+        );
+    }
+
+    #[test]
+    fn delete_script_preserves_label_id_and_full_device_nodes() {
+        let (_fixture, backend) = test_backend();
+        let table = PartitionTable {
+            label: "dos".to_string(),
+            disk_id: Some("0x12345678".to_string()),
+            sectors: 524288,
+            partitions: vec![
+                PartitionEntry {
+                    number: 1,
+                    node: "/dev/vdb1".to_string(),
+                    start: 2048,
+                    size: 100000,
+                    type_id: "83".to_string(),
+                },
+                PartitionEntry {
+                    number: 2,
+                    node: "/dev/vdb2".to_string(),
+                    start: 102048,
+                    size: 50000,
+                    type_id: "83".to_string(),
+                },
+            ],
+        };
+        let script = backend.delete_script(&table, 2);
+        assert!(script.contains("label: dos\n"));
+        assert!(script.contains("label-id: 0x12345678\n"));
+        assert!(script.contains("/dev/vdb1 : start=2048, size=100000, type=83\n"));
+        assert!(
+            !script.contains("/dev/vdb2"),
+            "the deleted partition must not appear in the script: {script}"
+        );
     }
 }
