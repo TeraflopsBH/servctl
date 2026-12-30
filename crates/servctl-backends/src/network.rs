@@ -534,7 +534,20 @@ impl NetworkReader for NetworkBackend {
 
     fn read_dns(&self) -> Result<DnsConfig, ServctlError> {
         let content = self.read_text("etc/resolv.conf")?;
-        Ok(parse_resolv_conf(&content))
+        let mut config = parse_resolv_conf(&content);
+        // Detect systemd-resolved stub (127.0.0.53) and also read the
+        // upstream resolv.conf which contains the actual upstream servers.
+        if config.nameservers.iter().any(|ns| ns == "127.0.0.53") {
+            if let Ok(upstream) = self.read_text("run/systemd/resolve/resolv.conf") {
+                let upstream_config = parse_resolv_conf(&upstream);
+                for ns in upstream_config.nameservers {
+                    if !config.nameservers.contains(&ns) {
+                        config.nameservers.push(ns);
+                    }
+                }
+            }
+        }
+        Ok(config)
     }
 
     fn read_firewall(&self) -> Result<Vec<FirewallTable>, ServctlError> {
