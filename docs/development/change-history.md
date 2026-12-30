@@ -2,6 +2,30 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 4b complete: Btrfs/ZFS subvolume and snapshot creation with ADR-0018 recover-by-inverse
+
+`storage.subvolume.create` and `storage.snapshot.create` are implemented at
+`614c37f` through a new `StorageSubvolumeBackend` using the engine's runtime
+recovery mode (ADR-0018): `capture_previous_state` journals the absent
+previous state as evidence, and `recover_runtime` verifies the evidence
+digest against the plan precondition before inverse-deleting the created
+object. The `ObjectState` canonical form binds the full object path (leaf
+name for Btrfs, full dataset/snapshot name for ZFS) so digests are stable
+across the volatile native subvolume ID. The apply gate resolves the
+mount's underlying device — Btrfs through the mountinfo source path, ZFS
+through the pool vdev from `zpool status` — because ZFS mount sources are
+dataset names without a `/sys/dev/block/` mapping. CLI (`storage subvolume
+create`, `storage snapshot create` with `--yes`), HTTP API, and TUI are
+wired. 22 backend fixture tests cover plan binding, refusals (unsafe name,
+protected target, non-btrfs/zfs filesystem, read-only mount, existing
+object), apply+verify for all four filesystem/operation combinations,
+evidence digest matching, and inverse recovery. VM-verified (run
+`9bad9226`) on dedicated Btrfs and ZFS virtio test disks: dry-run typed
+plans, confirmed create with readback, snapshot creation, existing-object
+refusal, authenticated API mutation, and reboot persistence of all created
+objects. The golden image backup is retained until increment 4c (delete
+with staged send-stream material) completes.
+
 ## 2026-12-30 — M4-S5 increment 4a complete: read-only subvolume inspection with disposable VM evidence
 
 `storage.subvolumes` is implemented at `3ccdd81` through the shared read

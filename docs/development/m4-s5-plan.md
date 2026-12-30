@@ -1,7 +1,11 @@
 # M4-S5 execution plan — quota and subvolume operations
 
-Status: increment 1 `storage.quota.set` implemented at `49c5e82` and
-VM-verified (run `ac8546fb`); increments 2-4 **approved by the owner
+Status: increments 1-4b implemented and VM-verified — `storage.quota.set`
+at `49c5e82` (run `ac8546fb`), quota read ops at `3a94a93` (run
+`50a02095`), group quotas at `e1e8f1d` (run `cba817bc`), subvolume read
+ops at `3ccdd81` (run `88b9c177`), and subvolume/snapshot creation at
+`614c37f` (run `9bad9226`). Increment 4c (delete with staged send-stream
+material) is the remaining item. The scope was **approved by the owner
 2026-12-30** together with [ADR-0018](../adr/0018-subvolume-recovery.md)
 after the owner expanded the scope to all three deferred items.
 Implementation proceeds increment by increment with fixture tests and
@@ -89,8 +93,16 @@ in [ADR-0017](../adr/0017-quota-recovery.md).
   test disks: exact entries with IDs, paths, and snapshot flags, target
   filtering, API read, and reboot persistence. See the implementation
   evidence section of [ADR-0018](../adr/0018-subvolume-recovery.md).
-- **4b:** create subvolume and create snapshot — inverse recovery
-  (destroy exactly the created object, verified by identity).
+- **4b (create) — DONE:** `storage.subvolume.create` and
+  `storage.snapshot.create` implemented at `614c37f` with the
+  `StorageSubvolumeBackend` in runtime recovery mode (ADR-0018
+  recover-by-inverse). VM-verified (run `9bad9226`) on dedicated Btrfs
+  and ZFS virtio test disks: dry-run typed plans, confirmed create with
+  readback, snapshot creation, existing-object refusal, authenticated
+  API mutation, and reboot persistence. 22 backend fixture tests cover
+  plan binding, refusals, apply+verify, evidence digest matching, and
+  inverse recovery. See the implementation evidence section of
+  [ADR-0018](../adr/0018-subvolume-recovery.md).
 - **4c:** delete subvolume/snapshot — only with the native send stream
   staged as digest-verified recovery material; recovery receives the
   stream back and verifies the recreated object. Delete without material

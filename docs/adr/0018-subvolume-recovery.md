@@ -111,3 +111,31 @@ flags; target filtering and empty results for non-Btrfs/ZFS mounts; exact
 ZFS dataset and snapshot entries with names and flags; text output; an
 authenticated HTTP API read; and subvolume plus snapshot persistence
 across a reboot. `make check` passed with the new parser unit tests.
+
+M4-S5 increment 4b (subvolume and snapshot creation with
+recover-by-inverse) is implemented at `614c37f`: the new
+`StorageSubvolumeBackend` uses the engine's runtime recovery mode —
+`capture_previous_state` journals the absent previous state as evidence
+before the first native mutation, and `recover_runtime` verifies the
+evidence (resource-key match, `state=absent`, reconstructed
+`ObjectState` digest equal to the plan precondition digest) before
+inverse-deleting exactly the created object and verifying its absence.
+The `ObjectState` canonical form binds the full object path: the leaf
+name for Btrfs (paths in `btrfs subvolume list -p` are relative to the
+target) and the full dataset or snapshot name for ZFS (for example
+`tank/data/newds` or `tank/data@snap1`), so digests are stable across
+the volatile native subvolume ID assigned at creation. The apply gate
+resolves the mount's underlying device — Btrfs through the mountinfo
+source path, ZFS through the pool vdev parsed from `zpool status -P` —
+because ZFS mount sources are dataset names whose major:minor is a
+virtual device without a `/sys/dev/block/` mapping. The `@` prefix is
+accepted in object names as the standard Btrfs subvolume naming
+convention. CLI (`storage subvolume create`, `storage snapshot create`
+with `--yes`), HTTP API, and TUI are wired; 22 backend fixture tests
+cover plan binding, all refusal paths, apply+verify for all four
+filesystem/operation combinations, evidence digest matching, tampered
+evidence refusal, and inverse recovery. Disposable VM run
+`9bad9226-e90b-4e74-9f22-a16c7c854d07` passed on dedicated Btrfs and
+ZFS virtio test disks: dry-run typed plans, confirmed create with
+readback, snapshot creation, existing-object refusal, authenticated API
+mutation, and reboot persistence of all created objects.
