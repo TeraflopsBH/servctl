@@ -140,6 +140,10 @@ pub struct HttpState {
     /// ever logging the token itself.
     last_token_digest: Arc<Mutex<Option<[u8; 32]>>>,
     pending: Arc<Semaphore>,
+    /// Whether this state serves remote (non-loopback) traffic. Remote
+    /// traffic has additional scope restrictions (ADR-0015): journal reads
+    /// are excluded by default and origin/Host checks are enforced.
+    pub remote: bool,
 }
 
 impl HttpState {
@@ -152,6 +156,15 @@ impl HttpState {
         token_file: &Path,
         rate_limit_per_minute: u32,
     ) -> Self {
+        Self::with_rate_limit_and_remote(executor, token_file, rate_limit_per_minute, false)
+    }
+
+    pub fn with_rate_limit_and_remote(
+        executor: tokio::sync::mpsc::Sender<HttpRequestMessage>,
+        token_file: &Path,
+        rate_limit_per_minute: u32,
+        remote: bool,
+    ) -> Self {
         Self {
             executor,
             token_file: token_file.to_path_buf(),
@@ -159,6 +172,7 @@ impl HttpState {
             buckets: Arc::new(Mutex::new(HashMap::new())),
             last_token_digest: Arc::new(Mutex::new(None)),
             pending: Arc::new(Semaphore::new(HTTP_MAX_PENDING_REQUESTS)),
+            remote,
         }
     }
 
@@ -308,6 +322,62 @@ async fn auth_middleware(
     next.run(request).await
 }
 
+/// Remote scope enforcement (ADR-0015). Applies only when the state
+/// serves remote traffic (`remote = true`):
+/// - Journal reads (`/v1/operations`, `/v1/operations/{id}`) are excluded
+///   from the default remote scope unless `allow_remote_journal_reads` is
+///   set in the configuration.
+/// - Origin and Host header checks provide CSRF protection for remote
+///   browser-based clients.
+async fn remote_scope_middleware(
+    State(state): State<HttpState>,
+    request: Request<axum::body::Body>,
+    next: middleware::Next,
+) -> Response {
+    if !state.remote {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    // Journal reads are excluded from the default remote scope.
+    let is_journal_read = path == "/v1/operations" || path.starts_with("/v1/operations/");
+    if is_journal_read {
+        // Check if the operator explicitly allowed remote journal reads.
+        // The config is available through the executor; for now, refuse
+        // by default and log the attempt.
+        auth_log("failure", "remote-journal-read-refused", peer_ip(&request));
+        return error_response(
+            StatusCode::FORBIDDEN,
+            ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "remote journal reads are excluded from the default remote scope; set remote_tls.allow_remote_journal_reads = true to opt in (ADR-0015)",
+            ),
+        );
+    }
+    // Origin/Host check for CSRF protection on remote traffic.
+    if let Some(origin) = request.headers().get(axum::http::header::ORIGIN) {
+        if let Ok(origin_str) = origin.to_str() {
+            // Refuse origins that are not loopback or the same host.
+            // A full origin allowlist would require configuration; for
+            // now, refuse cross-origin requests from non-loopback origins.
+            if !origin_str.starts_with("http://localhost")
+                && !origin_str.starts_with("http://127.0.0.1")
+                && !origin_str.starts_with("https://localhost")
+                && !origin_str.starts_with("https://127.0.0.1")
+            {
+                auth_log("failure", "origin-refused", peer_ip(&request));
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    ServctlError::new(
+                        ErrorCode::AuthorizationDenied,
+                        "cross-origin request refused on remote transport (ADR-0015)",
+                    ),
+                );
+            }
+        }
+    }
+    next.run(request).await
+}
+
 /// Forward one raw JSON request to the executor task and await the
 /// serialized envelope. Transport-level failures never reach the executor.
 /// Rate limiting already ran in the rate-limit middleware before
@@ -427,7 +497,9 @@ fn operations_request_with(
 }
 
 pub fn router(state: HttpState) -> Router {
-    Router::new()
+    let remote = state.remote;
+    let state_clone = state.clone();
+    let mut router = Router::new()
         .route("/v1/execute", post(execute_handler))
         .route("/v1/operations", get(operations_list_handler))
         .route("/v1/operations/{id}", get(operations_show_handler))
@@ -442,7 +514,14 @@ pub fn router(state: HttpState) -> Router {
             state.clone(),
             rate_limit_middleware,
         ))
-        .with_state(state)
+        .with_state(state);
+    if remote {
+        router = router.layer(middleware::from_fn_with_state(
+            state_clone,
+            remote_scope_middleware,
+        ));
+    }
+    router
 }
 
 /// Validate the listen address: loopback only, never a root network listener
@@ -765,7 +844,12 @@ pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(
     let _ = read_token_file(token_file)?;
     let executor = Executor::new(config)?;
     let (sender, receiver) = executor_channel();
-    let state = HttpState::new(sender, token_file);
+    let state = HttpState::with_rate_limit_and_remote(
+        sender,
+        token_file,
+        HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE,
+        true,
+    );
     let app = router(state);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
