@@ -116,3 +116,34 @@ records). Two earlier attempts are preserved as failed runs. `make check`
 passed **320 Rust tests**, **39 Python VM tests**, and **13 packaging
 tests**. Partition-table operations (increments 2 and 3) remain to be
 implemented under the sfdisk-dump recovery material policy above.
+
+M4-S4 increment 2 `storage.partition.create` is implemented at `f996715`
+with the script corrections `9cd2f33` (sector count derived from the bound
+device size — `sfdisk --json` carries no per-partition sector count) and
+`c7a4379` (full `/dev/` node paths in sfdisk scripts), the recovery-journal
+correction `030c686` (file-mode backends read recovery material from the
+original operation's directory through `recovery_of`), and the recovery
+material binding correction `e55deb2`: the engine requires recovery
+resources to match plan preconditions 1:1 by resource key and digest, so
+the backend stages the **canonical partition-table binding bytes** as the
+recovery material (its digest equals the precondition digest) instead of
+the raw `sfdisk --dump` text; recovery parses the canonical bytes back
+into the original partition set and rebuilds the restore script, carrying
+the current label and disk ID so sfdisk does not generate a fresh disk
+identifier (verified against real sfdisk in a Debian 13 container). The
+bound `dump_digest` parameter still covers full-text drift including the
+label ID during revalidation. Operation records and schema-1 journals now
+carry the optional `recovery_of` linkage (`806db5b`). Disposable VM run
+`d56d219b-ce3d-462d-abd5-96e2ba6f7454` passed the full matrix on dedicated
+per-run virtio test disks: typed dry-run with no records, confirmation
+refusal, protected-target and invalid-request refusals (root disk,
+partition target, unknown device, overlap, invalid size, unsafe type),
+confirmed creation with exact geometry readback, durable record, identical
+replay as a truthful `no_change`, injected post-write failure ending
+`recovery_required`, the linked recovery restoring the previous partition
+table to `rolled_back` with the `recovery_of` linkage visible in
+`operations list`, blank-disk creation, an authenticated HTTP API
+mutation, and partition-table plus journal persistence across a reboot.
+Four earlier attempts are preserved as failed runs. `make check` passed
+**335 Rust tests**, **39 Python VM tests**, and **13 packaging tests**.
+Increment 3 `storage.partition.delete` follows under the same policy.
