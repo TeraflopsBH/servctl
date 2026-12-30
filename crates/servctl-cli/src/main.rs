@@ -66,6 +66,15 @@ enum Commands {
     Api(ApiCommands),
     /// Run read-only diagnostics.
     Doctor,
+    /// Generate shell completions for bash, zsh, fish, or elvish.
+    Completions(CompletionsArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CompletionsArgs {
+    /// Shell to generate completions for.
+    #[arg(value_enum)]
+    shell: clap_complete::Shell,
 }
 
 #[derive(Debug, Subcommand)]
@@ -172,16 +181,22 @@ enum NetworkCommands {
     Interfaces,
     /// List routing table entries without changing them.
     Routes,
-    /// Show resolver nameservers from resolv.conf without changing them.
-    Dns,
+    /// Show resolver nameservers from resolv.conf, or plan a persistent DNS change.
+    Dns {
+        #[command(subcommand)]
+        action: Option<mutation::NetworkDnsCommands>,
+    },
     /// Run the persistent recovery unit for an original operation (internal).
     #[command(hide = true)]
     RecoveryRun { operation_id: String },
     /// Disarm recovery after a clean terminal readback.
     RecoveryDisarm { operation_id: String },
-    /// Plan persistent networkd changes; apply remains gated on M4-N5 evidence.
+    /// Plan a persistent networkd address change (live apply remains gated).
     #[command(subcommand)]
-    Mutate(mutation::NetworkMutationCommands),
+    Address(mutation::NetworkAddressCommands),
+    /// Plan a persistent networkd route change (live apply remains gated).
+    #[command(subcommand)]
+    Route(mutation::NetworkRouteCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -471,6 +486,11 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 print_doctor_report(&report);
             }
         }
+        Some(Commands::Completions(args)) => {
+            let mut cmd = Cli::command();
+            let bin_name = cmd.get_name().to_string();
+            clap_complete::generate(args.shell, &mut cmd, bin_name, &mut std::io::stdout());
+        }
         None => {
             return Err(ServctlError::invalid_input(
                 "a subcommand is required; use --help for usage",
@@ -583,8 +603,33 @@ fn execute_network(
         NetworkCommands::RecoveryDisarm { operation_id } => {
             return mutation::execute_network_recovery_disarm(&operation_id, json, context);
         }
-        NetworkCommands::Mutate(command) => {
-            return mutation::execute_network_mutation(command, json, context);
+        NetworkCommands::Address(command) => {
+            return mutation::execute_network_address(command, json, context);
+        }
+        NetworkCommands::Route(command) => {
+            return mutation::execute_network_route(command, json, context);
+        }
+        NetworkCommands::Dns { action } => {
+            if let Some(inner) = action {
+                return mutation::execute_network_dns(inner, json, context);
+            }
+            // No subcommand: list DNS (read-only).
+            let dns = match engine.execute(ReadOperation::NetworkDns, context)? {
+                ReadOutput::NetworkDns(dns) => dns,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network DNS output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(dns))?;
+            } else {
+                for nameserver in &dns.nameservers {
+                    println!("nameserver {nameserver}");
+                }
+            }
+            return Ok(());
         }
         NetworkCommands::Interfaces => {
             let interfaces = match engine.execute(ReadOperation::NetworkInterfaces, context)? {
@@ -637,23 +682,6 @@ fn execute_network(
                         route.gateway.as_deref().unwrap_or("-"),
                         route.interface.as_deref().unwrap_or("-")
                     );
-                }
-            }
-        }
-        NetworkCommands::Dns => {
-            let dns = match engine.execute(ReadOperation::NetworkDns, context)? {
-                ReadOutput::NetworkDns(dns) => dns,
-                _ => {
-                    return Err(ServctlError::internal(
-                        "read engine returned the wrong network dns output type",
-                    ));
-                }
-            };
-            if json {
-                print_json(&Envelope::ok(dns))?;
-            } else {
-                for nameserver in &dns.nameservers {
-                    println!("nameserver {nameserver}");
                 }
             }
         }

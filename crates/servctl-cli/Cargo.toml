@@ -28,5 +28,6 @@ servctl-backends = { path = "../servctl-backends" }
 servctl-modules = { path = "../servctl-modules" }
 libc.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true

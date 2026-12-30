@@ -42,13 +42,21 @@ pub struct HostnameSetArgs {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum NetworkMutationCommands {
+pub enum NetworkAddressCommands {
     /// Plan a persistent networkd address change (live apply remains gated).
-    Address(NetworkAddressArgs),
+    Set(NetworkAddressArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetworkRouteCommands {
     /// Plan a persistent networkd route change (live apply remains gated).
-    Route(NetworkRouteArgs),
+    Set(NetworkRouteArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NetworkDnsCommands {
     /// Plan a persistent networkd DNS change (live apply remains gated).
-    Dns(NetworkDnsArgs),
+    Set(NetworkDnsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1253,45 +1261,79 @@ fn network_apply_allowed(interface: &str) -> bool {
     false
 }
 
-pub fn execute_network_mutation(
-    command: NetworkMutationCommands,
+pub fn execute_network_address(
+    command: NetworkAddressCommands,
     json: bool,
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
-    let (dry_run, yes) = match &command {
-        NetworkMutationCommands::Address(args) => (args.dry_run, args.yes),
-        NetworkMutationCommands::Route(args) => (args.dry_run, args.yes),
-        NetworkMutationCommands::Dns(args) => (args.dry_run, args.yes),
-    };
-    let interface = match &command {
-        NetworkMutationCommands::Address(args) => args.interface.as_str(),
-        NetworkMutationCommands::Route(args) => args.interface.as_str(),
-        NetworkMutationCommands::Dns(args) => args.interface.as_str(),
-    };
-    if !dry_run && !network_apply_allowed(interface) {
+    let NetworkAddressCommands::Set(args) = command;
+    if !args.dry_run && !network_apply_allowed(&args.interface) {
         return Err(ServctlError::unsupported(
             "network apply is refused in this build; the approved release feature and platform scope are required",
         ));
     }
     let backend = NetworkMutationBackend::new();
-    let plan = match command {
-        NetworkMutationCommands::Address(args) => backend.plan_address(NetworkAddressParams {
-            interface: args.interface,
-            address: args.address,
-        })?,
-        NetworkMutationCommands::Route(args) => backend.plan_route(NetworkRouteParams {
-            interface: args.interface,
-            destination: args.destination,
-            gateway: args.gateway,
-        })?,
-        NetworkMutationCommands::Dns(args) => backend.plan_dns(NetworkDnsParams {
-            interface: args.interface,
-            nameserver: args.nameserver,
-        })?,
-    };
-    if dry_run {
+    let plan = backend.plan_address(NetworkAddressParams {
+        interface: args.interface,
+        address: args.address,
+    })?;
+    if args.dry_run {
         return emit_plan(&plan, json);
     }
+    execute_network_plan(plan, args.yes, json, context)
+}
+
+pub fn execute_network_route(
+    command: NetworkRouteCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let NetworkRouteCommands::Set(args) = command;
+    if !args.dry_run && !network_apply_allowed(&args.interface) {
+        return Err(ServctlError::unsupported(
+            "network apply is refused in this build; the approved release feature and platform scope are required",
+        ));
+    }
+    let backend = NetworkMutationBackend::new();
+    let plan = backend.plan_route(NetworkRouteParams {
+        interface: args.interface,
+        destination: args.destination,
+        gateway: args.gateway,
+    })?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+    execute_network_plan(plan, args.yes, json, context)
+}
+
+pub fn execute_network_dns(
+    command: NetworkDnsCommands,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let NetworkDnsCommands::Set(args) = command;
+    if !args.dry_run && !network_apply_allowed(&args.interface) {
+        return Err(ServctlError::unsupported(
+            "network apply is refused in this build; the approved release feature and platform scope are required",
+        ));
+    }
+    let backend = NetworkMutationBackend::new();
+    let plan = backend.plan_dns(NetworkDnsParams {
+        interface: args.interface,
+        nameserver: args.nameserver,
+    })?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+    execute_network_plan(plan, args.yes, json, context)
+}
+
+fn execute_network_plan(
+    plan: OperationPlan,
+    yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
@@ -2551,8 +2593,8 @@ mod tests {
         let cli = crate::Cli::try_parse_from([
             "servctl",
             "network",
-            "mutate",
             "address",
+            "set",
             "ens3",
             "192.0.2.20/24",
             "--dry-run",
@@ -2560,8 +2602,8 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Some(Commands::Network(crate::NetworkCommands::Mutate(
-                NetworkMutationCommands::Address(args),
+            Some(Commands::Network(crate::NetworkCommands::Address(
+                NetworkAddressCommands::Set(args),
             ))) => {
                 assert_eq!(args.interface, "ens3");
                 assert_eq!(args.address, "192.0.2.20/24");
