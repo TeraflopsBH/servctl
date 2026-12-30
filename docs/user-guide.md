@@ -208,10 +208,10 @@ servctl api serve-tls --listen 0.0.0.0:8443 --cert CERT.pem --key KEY.pem --ca C
 ### TUI
 
 ```sh
-servctl-tui
+servctl --tui
 ```
 
-Interactive terminal UI with plan → confirm → apply flow. Use arrow keys to navigate, Enter to confirm, Esc to cancel.
+Interactive terminal UI with plan → confirm → apply flow covering all CLI operations. Use arrow keys to navigate, Enter to confirm, Esc to cancel.
 
 ### Shell completions
 

@@ -74,10 +74,10 @@ servctl storage quota set /home 10G --dry-run
 ### Interactive TUI
 
 ```sh
-servctl-tui
+servctl --tui
 ```
 
-The TUI provides a plan → confirm → apply flow for common mutations.
+The TUI provides a plan → confirm → apply flow for all operations. Use arrow keys to navigate, Enter to confirm, Esc to cancel.
 
 ## Documentation
 
