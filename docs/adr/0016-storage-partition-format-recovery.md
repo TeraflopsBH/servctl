@@ -92,3 +92,27 @@ pattern:
 Owner approval of this ADR and the M4-S4 plan on 2026-12-30; fixture tests
 for every protected-target category and refusal path, plus disposable-VM
 evidence per ADR-0009 before any support claim.
+
+## Implementation evidence (2026-12-30)
+
+M4-S4 increment 1 `storage.format.set` is implemented at `e7c06bc` with the
+strict verification correction `693eebc`: verification requires both the
+requested filesystem type and a UUID change since plan time (every
+successful mkfs assigns a fresh UUID), so a failed mkfs on a device that
+already has the requested type truthfully verifies as Mismatch with
+unchanged preconditions — engine outcome `failed`, never a misleading
+`Matches`. The previous filesystem identity is journaled as ADR-0016
+evidence before the mutation; runtime recovery is refused and recovery is
+operator-driven only through a new linked operation. Disposable VM run
+`4e897b46-3df0-4dee-8c6f-0cdd590c4a11` passed on dedicated per-run virtio
+test disks: typed dry-run with no records, confirmation refusal with no
+records, protected-target refusals (root backing device, whole disk,
+unknown device, unsupported filesystem type, active swap, mounted
+target), confirmed format with a fresh UUID, truthful read-only mkfs
+failure ending `failed`, authenticated HTTP API format mutation, and
+operation journal + formatted filesystem persistence across a reboot
+(post-reboot run verified boot ID change, filesystem UUID, and journal
+records). Two earlier attempts are preserved as failed runs. `make check`
+passed **320 Rust tests**, **39 Python VM tests**, and **13 packaging
+tests**. Partition-table operations (increments 2 and 3) remain to be
+implemented under the sfdisk-dump recovery material policy above.
