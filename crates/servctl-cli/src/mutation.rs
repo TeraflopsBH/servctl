@@ -905,7 +905,7 @@ impl MutationFlavor {
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
             "storage.mount.set" | "storage.unmount.set" | "storage.format.set" => Ok(Self::Storage),
-            "storage.partition.create" => Ok(Self::StoragePartition),
+            "storage.partition.create" | "storage.partition.delete" => Ok(Self::StoragePartition),
             "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
             "packages.repository.add" | "packages.repository.remove" => {
                 Ok(Self::PackagesRepository)
@@ -2752,9 +2752,40 @@ mod tests {
             MutationFlavor::StoragePartition
         );
         assert_eq!(
+            MutationFlavor::from_operation_type("storage.partition.delete").unwrap(),
+            MutationFlavor::StoragePartition
+        );
+        assert_eq!(
             MutationFlavor::StoragePartition.capability(),
             Capability::StorageSet
         );
+    }
+
+    #[test]
+    fn parses_storage_partition_delete_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "storage",
+            "partition",
+            "delete",
+            "/dev/vdb",
+            "--partition",
+            "2",
+            "--dry-run",
+            "--destructive-yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Storage(crate::StorageCommands::Partition(
+                crate::PartitionCommands::Delete(args),
+            ))) => {
+                assert_eq!(args.device, "/dev/vdb");
+                assert_eq!(args.partition, 2);
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
