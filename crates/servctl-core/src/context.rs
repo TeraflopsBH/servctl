@@ -178,6 +178,12 @@ mod tests {
                 nameservers: Vec::new(),
             })
         }
+        fn read_firewall(&self) -> Result<Vec<crate::FirewallTable>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_virtual_devices(&self) -> Result<Vec<crate::VirtualDevice>, ServctlError> {
+            Ok(Vec::new())
+        }
     }
 
     impl SystemInfoReader for FakeSystem {

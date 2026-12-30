@@ -142,6 +142,43 @@ pub struct DnsConfig {
     pub nameservers: Vec<String>,
 }
 
+/// One nftables table with its chains (read-only firewall inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirewallTable {
+    pub name: String,
+    pub family: String,
+    pub chains: Vec<FirewallChain>,
+}
+
+/// One nftables chain within a table (read-only firewall inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirewallChain {
+    pub name: String,
+    pub hook: Option<String>,
+    pub priority: Option<i32>,
+    pub policy: Option<String>,
+    pub rules: Vec<FirewallRule>,
+}
+
+/// One nftables rule (read-only firewall inspection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirewallRule {
+    pub handle: Option<u64>,
+    pub description: String,
+}
+
+/// One network virtual device: bridge, VLAN, or bond (read-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VirtualDevice {
+    pub name: String,
+    pub kind: String,
+    pub mac: String,
+    pub mtu: u32,
+    pub operstate: String,
+    /// Kind-specific properties (e.g. VLAN id, bond slaves, bridge ports).
+    pub properties: std::collections::BTreeMap<String, String>,
+}
+
 /// One block device with filesystem and holder information (read-only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BlockDevice {

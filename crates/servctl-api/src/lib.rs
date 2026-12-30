@@ -675,6 +675,8 @@ impl Executor {
                     ReadOutput::NetworkInterfaces(interfaces) => serde_json::to_value(interfaces),
                     ReadOutput::NetworkRoutes(routes) => serde_json::to_value(routes),
                     ReadOutput::NetworkDns(dns) => serde_json::to_value(dns),
+                    ReadOutput::NetworkFirewall(tables) => serde_json::to_value(tables),
+                    ReadOutput::NetworkVirtualDevices(devices) => serde_json::to_value(devices),
                     ReadOutput::StorageBlockDevices(devices) => serde_json::to_value(devices),
                     ReadOutput::StorageMounts(mounts) => serde_json::to_value(mounts),
                     ReadOutput::StorageSwaps(swaps) => serde_json::to_value(swaps),

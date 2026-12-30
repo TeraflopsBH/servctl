@@ -314,6 +314,26 @@ impl NetworkModule {
                     capabilities: vec![Capability::SystemRead],
                 },
                 OperationDescriptor {
+                    id: "network.firewall",
+                    operation_type: "read",
+                    request_schema: "network.firewall.request.v1",
+                    plan_schema: "network.firewall.plan.v1",
+                    output_schema: "network.firewall.output.v1",
+                    resources: vec!["network"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
+                    id: "network.virtual_devices",
+                    operation_type: "read",
+                    request_schema: "network.virtual_devices.request.v1",
+                    plan_schema: "network.virtual_devices.plan.v1",
+                    output_schema: "network.virtual_devices.output.v1",
+                    resources: vec!["network"],
+                    risk: RiskClass::ReadOnly,
+                    capabilities: vec![Capability::SystemRead],
+                },
+                OperationDescriptor {
                     id: "network.networkd.address.set",
                     operation_type: "mutation",
                     request_schema: "network.networkd.address.set.request.v1",
@@ -649,13 +669,13 @@ mod tests {
     fn network_descriptor_separates_reads_from_recovery_gated_mutations() {
         let network = NetworkModule::descriptor();
         assert_eq!(network.id, "network");
-        assert_eq!(network.operations.len(), 6);
+        assert_eq!(network.operations.len(), 8);
         let reads: Vec<_> = network
             .operations
             .iter()
             .filter(|operation| operation.operation_type == "read")
             .collect();
-        assert_eq!(reads.len(), 3);
+        assert_eq!(reads.len(), 5);
         for operation in reads {
             assert_eq!(operation.risk, RiskClass::ReadOnly);
             assert_eq!(operation.capabilities, vec![Capability::SystemRead]);

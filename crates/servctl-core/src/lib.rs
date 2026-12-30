@@ -34,10 +34,10 @@ pub use error::{
 };
 pub use file_state::{FILE_STATE_SCHEMA_VERSION, FileOperationStore, FileStatePaths};
 pub use model::{
-    AccountsDirectory, BlockDevice, DnsConfig, DoctorCheck, DoctorReport, DoctorStatus, GroupEntry,
-    InterfaceManager, MountEntry, NetworkAddress, NetworkInterface, PackageStatus, QuotaEntry,
-    RepositoryEntry, RouteEntry, ServiceUnitStatus, SubvolumeEntry, SwapEntry, SystemInfo,
-    UserEntry,
+    AccountsDirectory, BlockDevice, DnsConfig, DoctorCheck, DoctorReport, DoctorStatus,
+    FirewallChain, FirewallRule, FirewallTable, GroupEntry, InterfaceManager, MountEntry,
+    NetworkAddress, NetworkInterface, PackageStatus, QuotaEntry, RepositoryEntry, RouteEntry,
+    ServiceUnitStatus, SubvolumeEntry, SwapEntry, SystemInfo, UserEntry, VirtualDevice,
 };
 pub use mutation::{
     ApplyOutcome, MutationBackend, MutationEngine, RecoveryMode, RecoveryOutcome, Verification,

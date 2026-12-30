@@ -186,6 +186,10 @@ enum NetworkCommands {
         #[command(subcommand)]
         action: Option<mutation::NetworkDnsCommands>,
     },
+    /// List nftables firewall tables, chains, and rules (read-only).
+    Firewall,
+    /// List network virtual devices: bridges, VLANs, bonds (read-only).
+    VirtualDevices,
     /// Run the persistent recovery unit for an original operation (internal).
     #[command(hide = true)]
     RecoveryRun { operation_id: String },
@@ -682,6 +686,60 @@ fn execute_network(
                         route.gateway.as_deref().unwrap_or("-"),
                         route.interface.as_deref().unwrap_or("-")
                     );
+                }
+            }
+        }
+        NetworkCommands::Firewall => {
+            let tables = match engine.execute(ReadOperation::NetworkFirewall, context)? {
+                ReadOutput::NetworkFirewall(tables) => tables,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network firewall output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(tables))?;
+            } else {
+                for table in &tables {
+                    println!("table {} {}", table.family, table.name);
+                    for chain in &table.chains {
+                        let hook = chain.hook.as_deref().unwrap_or("-");
+                        let policy = chain.policy.as_deref().unwrap_or("-");
+                        println!(
+                            "  chain {}\thook={}\tpolicy={}\trules={}",
+                            chain.name,
+                            hook,
+                            policy,
+                            chain.rules.len()
+                        );
+                        for rule in &chain.rules {
+                            println!("    {}", rule.description);
+                        }
+                    }
+                }
+            }
+        }
+        NetworkCommands::VirtualDevices => {
+            let devices = match engine.execute(ReadOperation::NetworkVirtualDevices, context)? {
+                ReadOutput::NetworkVirtualDevices(devices) => devices,
+                _ => {
+                    return Err(ServctlError::internal(
+                        "read engine returned the wrong network virtual devices output type",
+                    ));
+                }
+            };
+            if json {
+                print_json(&Envelope::ok(devices))?;
+            } else {
+                for device in &devices {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        device.name, device.kind, device.operstate, device.mtu, device.mac
+                    );
+                    for (key, value) in &device.properties {
+                        println!("  {key}={value}");
+                    }
                 }
             }
         }

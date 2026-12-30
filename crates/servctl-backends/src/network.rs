@@ -10,8 +10,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use servctl_core::{
-    BackendDescriptor, DnsConfig, ErrorCode, InterfaceManager, NetworkAddress, NetworkInterface,
-    NetworkReader, RouteEntry, ServctlError,
+    BackendDescriptor, DnsConfig, ErrorCode, FirewallChain, FirewallRule, FirewallTable,
+    InterfaceManager, NetworkAddress, NetworkInterface, NetworkReader, RouteEntry, ServctlError,
+    VirtualDevice,
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
@@ -45,10 +46,16 @@ impl NetworkBackend {
         BackendDescriptor {
             id: "network-native-read",
             version: "0.1.0",
-            description: "Read-only interface, route, and resolver inspection",
-            operations: vec!["network.interfaces", "network.routes", "network.dns"],
+            description: "Read-only interface, route, resolver, firewall, and virtual device inspection",
+            operations: vec![
+                "network.interfaces",
+                "network.routes",
+                "network.dns",
+                "network.firewall",
+                "network.virtual_devices",
+            ],
             resource_ownership: vec!["network"],
-            native_prerequisites: vec![IP_COMMAND, "/etc/resolv.conf"],
+            native_prerequisites: vec![IP_COMMAND, "/usr/sbin/nft", "/etc/resolv.conf"],
             lock_scope: "none-read-only",
             recovery: "not-applicable",
             interrupt_policy: "bounded-read",
@@ -212,6 +219,151 @@ fn parse_resolv_conf(content: &str) -> DnsConfig {
         }
     }
     DnsConfig { nameservers }
+}
+
+/// Parse `nft list ruleset` output into typed firewall tables, chains, and
+/// rules. The output format is line-based with indentation indicating
+/// nesting: table → chain → rule.
+fn parse_nft_ruleset(output: &str) -> Result<Vec<FirewallTable>, ServctlError> {
+    let mut tables: Vec<FirewallTable> = Vec::new();
+    let mut current_table: Option<usize> = None;
+    let mut current_chain: Option<usize> = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+
+        if trimmed.starts_with("table ") {
+            // table <family> <name>
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 3 {
+                tables.push(FirewallTable {
+                    family: parts[1].to_string(),
+                    name: parts[2].to_string(),
+                    chains: Vec::new(),
+                });
+                current_table = Some(tables.len() - 1);
+                current_chain = None;
+            }
+        } else if trimmed.starts_with("chain ") && current_table.is_some() {
+            // chain <name> { ... }
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let name = parts[1].trim_end_matches('{').to_string();
+                let mut chain = FirewallChain {
+                    name,
+                    hook: None,
+                    priority: None,
+                    policy: None,
+                    rules: Vec::new(),
+                };
+                // Parse chain properties from the same line or following lines.
+                if let Some(brace_pos) = trimmed.find('{') {
+                    let props = &trimmed[brace_pos + 1..];
+                    for prop in props.split(';') {
+                        let prop = prop.trim();
+                        if let Some(rest) = prop.strip_prefix("type ") {
+                            // type <hook> filter; policy ...; priority ...;
+                            let prop_parts: Vec<&str> = rest.split_whitespace().collect();
+                            if let Some(hook) = prop_parts.first() {
+                                chain.hook = Some(hook.to_string());
+                            }
+                        }
+                        if let Some(rest) = prop.strip_prefix("policy ") {
+                            chain.policy = Some(rest.trim_end_matches(';').to_string());
+                        }
+                        if let Some(rest) = prop.strip_prefix("priority ") {
+                            if let Ok(p) = rest.trim_end_matches(';').parse::<i32>() {
+                                chain.priority = Some(p);
+                            }
+                        }
+                    }
+                }
+                if let Some(table_idx) = current_table {
+                    tables[table_idx].chains.push(chain);
+                    current_chain = Some(tables[table_idx].chains.len() - 1);
+                }
+            }
+        } else if indent > 0 {
+            // A rule line (indented under a chain).
+            if let (Some(table_idx), Some(chain_idx)) = (current_table, current_chain) {
+                let handle = extract_handle(trimmed);
+                tables[table_idx].chains[chain_idx]
+                    .rules
+                    .push(FirewallRule {
+                        handle,
+                        description: trimmed.to_string(),
+                    });
+            }
+        }
+    }
+    Ok(tables)
+}
+
+/// Extract the handle from a rule line like `... # handle 5`.
+fn extract_handle(line: &str) -> Option<u64> {
+    if let Some(pos) = line.find("# handle ") {
+        let rest = &line[pos + 9..];
+        let num: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        num.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Parse `ip -json link show` output and filter to virtual devices
+/// (bridges, VLANs, bonds).
+fn parse_virtual_devices(json: &str) -> Result<Vec<VirtualDevice>, ServctlError> {
+    let entries = parse_json_array(json, "ip link")?;
+    let mut devices = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.get("ifname").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(linkinfo) = entry.get("linkinfo") else {
+            continue;
+        };
+        let Some(info_kind) = linkinfo.get("info_kind").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        // Only include virtual device types.
+        if !matches!(info_kind, "bridge" | "vlan" | "bond") {
+            continue;
+        }
+        let mut properties = std::collections::BTreeMap::new();
+        if let Some(info_data) = linkinfo.get("info_data") {
+            if let Some(obj) = info_data.as_object() {
+                for (key, value) in obj {
+                    if let Some(s) = value.as_str() {
+                        properties.insert(key.clone(), s.to_string());
+                    } else if let Some(n) = value.as_u64() {
+                        properties.insert(key.clone(), n.to_string());
+                    }
+                }
+            }
+        }
+        devices.push(VirtualDevice {
+            name: name.to_string(),
+            kind: info_kind.to_string(),
+            mac: entry
+                .get("address")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            mtu: entry.get("mtu").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            operstate: entry
+                .get("operstate")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string()
+                .to_lowercase(),
+            properties,
+        });
+    }
+    Ok(devices)
 }
 
 impl NetworkBackend {
@@ -383,6 +535,27 @@ impl NetworkReader for NetworkBackend {
     fn read_dns(&self) -> Result<DnsConfig, ServctlError> {
         let content = self.read_text("etc/resolv.conf")?;
         Ok(parse_resolv_conf(&content))
+    }
+
+    fn read_firewall(&self) -> Result<Vec<FirewallTable>, ServctlError> {
+        let output = self.runner.run(CommandRequest {
+            program: PathBuf::from("/usr/sbin/nft"),
+            args: vec!["list".to_string(), "ruleset".to_string()],
+            max_output_bytes: MAX_IP_OUTPUT_BYTES,
+            timeout_seconds: 30,
+        })?;
+        if !output.success() {
+            return Err(ServctlError::new(
+                ErrorCode::ExecutionFailed,
+                format!("nft command failed: {}", output.stderr.trim()),
+            ));
+        }
+        parse_nft_ruleset(&output.stdout)
+    }
+
+    fn read_virtual_devices(&self) -> Result<Vec<VirtualDevice>, ServctlError> {
+        let json = self.run_ip(&["-json", "link", "show"])?;
+        parse_virtual_devices(&json)
     }
 }
 
@@ -679,7 +852,13 @@ mod tests {
         assert_eq!(descriptor.id, "network-native-read");
         assert_eq!(
             descriptor.operations,
-            vec!["network.interfaces", "network.routes", "network.dns"]
+            vec![
+                "network.interfaces",
+                "network.routes",
+                "network.dns",
+                "network.firewall",
+                "network.virtual_devices"
+            ]
         );
         assert_eq!(descriptor.lock_scope, "none-read-only");
         assert_eq!(descriptor.recovery, "not-applicable");

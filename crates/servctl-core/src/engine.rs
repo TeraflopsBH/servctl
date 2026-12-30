@@ -68,6 +68,14 @@ impl ReadEngine {
                 .read_routes()
                 .map(ReadOutput::NetworkRoutes),
             ReadOperation::NetworkDns => context.network().read_dns().map(ReadOutput::NetworkDns),
+            ReadOperation::NetworkFirewall => context
+                .network()
+                .read_firewall()
+                .map(ReadOutput::NetworkFirewall),
+            ReadOperation::NetworkVirtualDevices => context
+                .network()
+                .read_virtual_devices()
+                .map(ReadOutput::NetworkVirtualDevices),
             ReadOperation::StorageBlockDevices => context
                 .storage()
                 .read_block_devices()
@@ -153,6 +161,12 @@ mod tests {
             Ok(crate::DnsConfig {
                 nameservers: vec!["192.0.2.1".to_string()],
             })
+        }
+        fn read_firewall(&self) -> Result<Vec<crate::FirewallTable>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_virtual_devices(&self) -> Result<Vec<crate::VirtualDevice>, ServctlError> {
+            Ok(Vec::new())
         }
     }
 

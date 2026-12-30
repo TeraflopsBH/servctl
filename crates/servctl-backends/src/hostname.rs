@@ -696,6 +696,12 @@ mod tests {
                 nameservers: Vec::new(),
             })
         }
+        fn read_firewall(&self) -> Result<Vec<servctl_core::FirewallTable>, ServctlError> {
+            Ok(Vec::new())
+        }
+        fn read_virtual_devices(&self) -> Result<Vec<servctl_core::VirtualDevice>, ServctlError> {
+            Ok(Vec::new())
+        }
     }
 
     impl AccountsReader for FakeAccounts {

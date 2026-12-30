@@ -32,6 +32,10 @@ pub trait NetworkReader {
     fn read_interfaces(&self) -> Result<Vec<crate::NetworkInterface>, ServctlError>;
     fn read_routes(&self) -> Result<Vec<crate::RouteEntry>, ServctlError>;
     fn read_dns(&self) -> Result<crate::DnsConfig, ServctlError>;
+    /// Nftables firewall ruleset (M4-N6 increment 1, read-only).
+    fn read_firewall(&self) -> Result<Vec<crate::FirewallTable>, ServctlError>;
+    /// Network virtual devices: bridges, VLANs, bonds (M4-N6 increment 1, read-only).
+    fn read_virtual_devices(&self) -> Result<Vec<crate::VirtualDevice>, ServctlError>;
 }
 
 /// Read-only storage discovery: block devices, mounts, and swap areas.
