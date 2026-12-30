@@ -1,9 +1,11 @@
 # M4-N6 execution plan — firewall and network virtual device operations
 
-Status: **approved by owner 2026-12-30** together with
+Status: **complete** — all 4 increments implemented and VM-verified —
+read-only inspection at `37d8dfb`, bridge/VLAN/bond CRUD at `3293e6c`,
+firewall rule management at `afcdc51`, and VM evidence matrix at run
+`7b0bac12` (14 tests passed including reboot persistence). Approved by
+the owner 2026-12-30 together with
 [ADR-0019](../adr/0019-firewall-virtual-device-management.md).
-Implementation proceeds increment by increment with fixture tests and
-disposable-VM evidence.
 
 ## 1. Owner-decided scope
 
