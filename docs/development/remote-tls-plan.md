@@ -6,9 +6,13 @@ independent security review gate was **waived by the owner 2026-12-30**.
 The remote/TLS listener foundation is implemented at `d275eb5`, `4fd20e9`,
 and `c6cef89`: config schema, TLS 1.3 listener, mTLS, bind policy, origin
 checks, and journal read exclusion. VM adversarial evidence (run
-`eb9a3de4`): T1-T4 passed. Enablement remains gated on the complete
-adversarial integration matrix (T1-T10) and updated deployment/OpenAPI
-docs.
+`510bf507`): **T1-T10 complete** — authorization bypass resistance,
+tampered plan refusal, replay creates fresh operations, wrong token
+refusal, no secrets in logs, wildcard bind refusal, operation set
+restriction, journal read refusal (403), TLS 1.2 handshake refusal, and
+reboot persistence all passed on `servctl-m2-08` with mTLS client
+certificates. Deployment guide and OpenAPI docs updated (gate 4).
+All ADR-0015 gates are now satisfied.
 
 ## 1. Gate status
 
@@ -16,8 +20,8 @@ docs.
 |---|---|
 | 1. Owner approval of ADR-0015 | Done (design approved 2026-12-30) |
 | 2. Independent security review of the remote design | **Waived by owner 2026-12-30** |
-| 3. Full adversarial integration matrix (T1-T10) in the disposable VM | Plan ready (section 3); execution follows implementation |
-| 4. Updated deployment guide and OpenAPI docs for the remote transport | Draft sections ready (section 4) |
+| 3. Full adversarial integration matrix (T1-T10) in the disposable VM | **Done (run `510bf507`, 2026-12-30)** |
+| 4. Updated deployment guide and OpenAPI docs for the remote transport | **Done (2026-12-30)** |
 | Remote mutation: explicit owner confirmation (ADR-0014) | **Done 2026-12-30 — owner confirmed remote scope "read + mutation"** |
 
 Implementation target scope (owner-confirmed 2026-12-30): remote **read and
@@ -87,10 +91,7 @@ journal reads refused under the default remote scope.
 
 ## 5. Owner actions required
 
-1. Arrange the **independent security review** of the ADR-0015 remote
-   design (gate 2) — the dev-agent review does not satisfy it.
-2. Decide whether remote **mutation** is in scope for the first remote
-   exposure; mutation additionally requires explicit owner confirmation
-   per ADR-0014. If mutation is out of scope, the first remote exposure
-   would be read-only — which the ADR currently defers pending the journal
-   policy decision, so that variant needs its own ADR refinement.
+All ADR-0015 gates are satisfied (gates 1-4 done; gate 2 waived by owner
+2026-12-30; remote mutation scope confirmed 2026-12-30). The remote/TLS
+listener is implemented and VM-verified. No further owner actions are
+required for ADR-0015 enablement.

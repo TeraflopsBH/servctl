@@ -1,10 +1,9 @@
-# servctl API deployment guide (M6, ADR-0014)
+# servctl API deployment guide (M6, ADR-0014 / ADR-0015)
 
 The servctl API is **optional** and is never enabled by default. Local
 installation and the CLI remain fully functional without it. This guide
-covers the two implemented transports; remote/TLS transports and remote
-mutation are **not implemented** and remain gated on independent security
-review.
+covers the three implemented transports: Unix socket, loopback HTTP, and
+the opt-in remote TLS listener (ADR-0015).
 
 ## Transports
 
@@ -12,9 +11,12 @@ review.
 | --- | --- | --- | --- |
 | Unix socket | `servctl api serve --socket /run/servctl/api.sock` | SO_PEERCRED peer credentials | Never (read-only + journal) |
 | Loopback HTTP | `servctl api serve-http --listen 127.0.0.1:8089 --token-file /etc/servctl/api.token` | Bearer token from a root-only file | Advertised set with explicit confirmation |
+| Remote TLS | `servctl api serve-https --token-file /etc/servctl/api.token` (with `[remote_tls]` config) | mTLS client certificates (preferred) or bearer token over TLS 1.3 | Advertised set with explicit confirmation |
 
-Both transports are local only. The HTTP transport refuses every non-loopback
-listen address; no root network listener is created.
+The Unix socket and loopback HTTP transports are local only. The HTTP
+transport refuses every non-loopback listen address. The remote TLS
+listener is **explicitly opt-in** through `[remote_tls]` configuration;
+see the remote transport section below.
 
 ## HTTP quick start
 
@@ -34,6 +36,62 @@ curl -s http://127.0.0.1:8089/v1/operations \
 
 The OpenAPI description of every endpoint, schema, and error status is in
 [openapi.yaml](openapi.yaml).
+
+## Remote TLS transport (ADR-0015, opt-in)
+
+The remote TLS listener exposes the same HTTP API over TLS 1.3 on a
+non-loopback address. It is **disabled by default** and requires explicit
+operator configuration in `[remote_tls]`:
+
+```toml
+[remote_tls]
+enabled = true
+bind_address = "192.168.1.10:8443"
+certificate_path = "/etc/servctl/tls/server-cert.pem"
+private_key_path = "/etc/servctl/tls/server-key.pem"
+client_ca_path = "/etc/servctl/tls/ca-cert.pem"
+# Optional overrides (both default to false):
+# allow_wildcard_bind = false
+# allow_remote_journal_reads = false
+```
+
+Start the listener:
+
+```sh
+servctl --config /etc/servctl/servctl.toml api serve-https \
+  --token-file /etc/servctl/api.token
+```
+
+### Configuration reference
+
+| Key | Required | Description |
+| --- | --- | --- |
+| `enabled` | Yes | Explicit opt-in. Default: `false`. |
+| `bind_address` | When enabled | Operator-supplied `IP:port`. Wildcard addresses (`0.0.0.0`, `[::]`) are **refused by default**; set `allow_wildcard_bind = true` for a documented override. |
+| `certificate_path` | When enabled | PEM server certificate chain (X.509v3). |
+| `private_key_path` | When enabled | PEM private key. |
+| `client_ca_path` | No | PEM CA bundle for mTLS client certificate verification. When set, client certificates are **required**; when absent, bearer tokens are the fallback over validated TLS. |
+| `allow_wildcard_bind` | No | Allow `0.0.0.0`/`[::]` bind. Default: `false` (refused). |
+| `allow_remote_journal_reads` | No | Include `operations.list`/`operations.show` in the default remote scope. Default: `false` (excluded; explicit opt-in required). |
+
+### Authentication
+
+- **mTLS (preferred):** when `client_ca_path` is configured, clients must
+  present a certificate signed by that CA. Provision client certificates
+  from the same CA.
+- **Bearer token (fallback):** when `client_ca_path` is absent, the
+  existing bearer token from `--token-file` is used over validated TLS.
+
+### Security properties (VM-verified, run `510bf507`)
+
+- TLS 1.3 minimum; TLS 1.2 handshakes are refused.
+- Wildcard bind addresses refused by default.
+- Remote journal reads (`/v1/operations`) refused (HTTP 403) unless
+  `allow_remote_journal_reads = true`.
+- Cross-origin requests refused on the remote transport (CSRF protection).
+- Wrong tokens refused (HTTP 401); tampered plans refused; replays create
+  fresh operations; nonexistent operations refused.
+- Bearer tokens never appear in logs.
 
 ## Mutation confirmation contract
 
@@ -122,6 +180,8 @@ systemctl start servctl-api-http.service   # or servctl-api-unix.service
 - **Disconnects and restarts:** in-flight operations complete under the
   existing journal/recovery contracts; clients reconnect with durable
   operation IDs. Operation records and intents survive server restarts.
-- **Remote access:** do not expose these listeners beyond loopback. Remote
-  TLS and remote mutation require the separate M6 gate: independent security
-  review plus the full adversarial integration matrix.
+- **Remote access:** the remote TLS listener (ADR-0015) is opt-in through
+  `[remote_tls]` configuration. See the remote transport section above for
+  configuration, authentication, and security properties. Remote mutation
+  uses the same advertised operation set and confirmation contract as the
+  loopback HTTP transport.
