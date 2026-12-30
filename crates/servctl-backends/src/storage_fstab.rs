@@ -549,9 +549,16 @@ impl StorageFstabBackend {
         index: usize,
     ) -> Result<Vec<u8>, ServctlError> {
         let expected = &plan.preconditions[0].digest;
+        // The engine passes the linked recovery plan (a new operation ID)
+        // to recover(); the material lives in the original operation's
+        // journal directory, referenced through recovery_of.
+        let owner = plan
+            .recovery_of
+            .clone()
+            .unwrap_or_else(|| plan.operation_id.clone());
         let path = self
             .recovery_root
-            .join(plan.operation_id.as_str())
+            .join(owner.as_str())
             .join("recovery/material")
             .join(format!("{index:04}.bin"));
         let bytes = std::fs::read(&path).map_err(|error| {
@@ -942,8 +949,16 @@ mod tests {
         fs::write(material_dir.join("0000.bin"), original.as_bytes()).unwrap();
         backend.apply(&add_plan, &mut context).unwrap();
         assert_ne!(fixture.fstab(), original);
-        // Recovery restores the exact previous bytes.
-        let outcome = backend.recover(&add_plan, &mut context).unwrap();
+        // Recovery restores the exact previous bytes. The engine passes the
+        // linked recovery plan (a new operation ID with recovery_of set) to
+        // recover(); the material must be read from the original operation's
+        // journal directory.
+        let mut recovery_plan = add_plan.clone();
+        recovery_plan.operation_id = servctl_core::OperationId::new();
+        recovery_plan.recovery_of = Some(add_plan.operation_id.clone());
+        recovery_plan.plan_digest = String::new();
+        recovery_plan = recovery_plan.bind().unwrap();
+        let outcome = backend.recover(&recovery_plan, &mut context).unwrap();
         match outcome {
             RecoveryOutcome::Restored(fingerprints) => {
                 assert_eq!(fingerprints[0].digest, add_plan.preconditions[0].digest);

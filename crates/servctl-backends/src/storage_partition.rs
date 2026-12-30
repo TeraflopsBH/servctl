@@ -671,14 +671,21 @@ impl StoragePartitionBackend {
     }
 
     /// Read the durable recovery material copy from the operation journal
-    /// and verify its digest against the bound dump digest.
+    /// and verify its digest against the bound dump digest. The engine
+    /// passes the linked recovery plan (a new operation ID) to recover(), so
+    /// the material is read from the original operation's journal directory
+    /// through the recovery_of reference.
     fn read_recovery_dump(&self, plan: &OperationPlan) -> Result<Vec<u8>, ServctlError> {
         let expected = plan.parameters.get("dump_digest").ok_or_else(|| {
             ServctlError::invalid_input("partition plan is missing the dump_digest binding")
         })?;
+        let owner = plan
+            .recovery_of
+            .clone()
+            .unwrap_or_else(|| plan.operation_id.clone());
         let path = self
             .recovery_root
-            .join(plan.operation_id.as_str())
+            .join(owner.as_str())
             .join("recovery/material/0000.bin");
         let bytes = std::fs::read(&path).map_err(|error| {
             ServctlError::new(
@@ -1328,7 +1335,15 @@ mod tests {
         fs::write(material_dir.join("0000.bin"), &dump_bytes).unwrap();
         // Apply the creation, then recover restores the original table.
         backend.apply(&plan, &mut context).unwrap();
-        let outcome = backend.recover(&plan, &mut context).unwrap();
+        // The engine passes the linked recovery plan (a new operation ID
+        // with recovery_of set) to recover(); the material must be read
+        // from the original operation's journal directory.
+        let mut recovery_plan = plan.clone();
+        recovery_plan.operation_id = servctl_core::OperationId::new();
+        recovery_plan.recovery_of = Some(plan.operation_id.clone());
+        recovery_plan.plan_digest = String::new();
+        recovery_plan = recovery_plan.bind().unwrap();
+        let outcome = backend.recover(&recovery_plan, &mut context).unwrap();
         match outcome {
             RecoveryOutcome::Restored(fingerprints) => {
                 assert_eq!(fingerprints[0].digest, plan.preconditions[0].digest);
