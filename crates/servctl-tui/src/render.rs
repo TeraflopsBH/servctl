@@ -270,6 +270,7 @@ mod tests {
             }),
             recovery_error: None,
             quarantined: true,
+            recovery_of: None,
         };
         let text = record_lines(&record).join("\n");
         assert!(
@@ -304,6 +305,7 @@ mod tests {
             original_error: None,
             recovery_error: None,
             quarantined: false,
+            recovery_of: None,
         };
         let text = record_lines(&record).join("\n");
         assert!(

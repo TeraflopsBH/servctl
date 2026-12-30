@@ -568,6 +568,7 @@ impl FileOperationStore {
             original_error: journal.original_error.clone(),
             recovery_error: journal.recovery_error.clone(),
             quarantined: journal.quarantined,
+            recovery_of: journal.recovery_of.clone(),
         }
     }
 
@@ -1352,6 +1353,10 @@ struct JournalFile {
     recovery_error: Option<ErrorRecord>,
     quarantined: bool,
     plan_digest: String,
+    /// ADR-0016 linked recovery reference; optional so schema-1 journals
+    /// written before this field remain readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_of: Option<OperationId>,
     updated_at_unix: u64,
 }
 
@@ -1366,6 +1371,7 @@ impl JournalFile {
             recovery_error: None,
             quarantined: false,
             plan_digest: plan.plan_digest.clone(),
+            recovery_of: plan.recovery_of.clone(),
             updated_at_unix: now_unix(),
         }
     }

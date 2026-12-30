@@ -96,6 +96,11 @@ pub struct OperationRecord {
     pub original_error: Option<ErrorRecord>,
     pub recovery_error: Option<ErrorRecord>,
     pub quarantined: bool,
+    /// ADR-0016 linked recovery: the original operation this record
+    /// recovers, when this is a recovery operation. Optional so schema-1
+    /// journals written before this field remain readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_of: Option<OperationId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1567,6 +1567,7 @@ mod tests {
                 original_error: None,
                 recovery_error: None,
                 quarantined: true,
+                recovery_of: None,
             })
         }
     }
@@ -1841,6 +1842,7 @@ mod tests {
                 original_error,
                 recovery_error: None,
                 quarantined: false,
+                recovery_of: None,
             }),
             intent: Some(plan.clone()),
             ..Default::default()
@@ -2161,6 +2163,7 @@ mod tests {
                 outcome: Some(OperationOutcome::Succeeded),
                 original_error: None,
                 recovery_error: None,
+                recovery_of: None,
                 quarantined: false,
             }),
             ..Default::default()
@@ -2182,6 +2185,7 @@ mod tests {
                 phase: OperationState::Verifying,
                 outcome: None,
                 original_error: Some(ServctlError::execution("interrupted").record()),
+                recovery_of: None,
                 recovery_error: None,
                 quarantined: false,
             }),
@@ -2207,6 +2211,7 @@ mod tests {
                 plan_digest: other_plan.plan_digest.clone(),
                 phase: OperationState::Succeeded,
                 outcome: Some(OperationOutcome::Succeeded),
+                recovery_of: None,
                 original_error: None,
                 recovery_error: None,
                 quarantined: false,
