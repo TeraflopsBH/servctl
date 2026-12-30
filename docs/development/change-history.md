@@ -2,6 +2,19 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 increment 4a complete: read-only subvolume inspection with disposable VM evidence
+
+`storage.subvolumes` is implemented at `3ccdd81` through the shared read
+engine (SubvolumeEntry model, StorageReader::read_subvolumes, engine
+dispatch, CLI `storage subvolumes list`, HTTP API, and TUI registration)
+and VM-verified (run `88b9c177`) on dedicated Btrfs and ZFS test disks:
+exact entries with IDs, paths, and snapshot flags, target filtering, API
+read, and reboot persistence. The golden image now provides btrfs-progs
+and zfsutils-linux (setup task; backup retained until the subvolume
+series completes). Native send/receive facts for the ADR-0018 delete
+recovery are recorded in the ADR's implementation evidence. Increment 4b
+(create subvolume and snapshot with inverse recovery) is next.
+
 ## 2026-12-30 — M4-S5 increment 3 complete: group quotas with disposable VM evidence
 
 `storage.quota.set --group` is implemented at `e1e8f1d` (PrincipalKind

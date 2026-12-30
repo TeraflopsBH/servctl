@@ -78,3 +78,36 @@ Owner approval of this ADR and the expanded M4-S5 plan was recorded on
 2026-12-30. Each increment follows the established evidence pattern:
 fixture tests for every refusal path plus disposable-VM evidence per
 ADR-0009 before any support claim.
+
+## Implementation evidence (2026-12-30)
+
+M4-S5 increment 4a (read-only subvolume inspection, `storage.subvolumes`)
+is implemented at `3ccdd81`: the shared read engine gains the
+`SubvolumeEntry` model and the `storage.subvolumes` read operation; the
+`StorageBackend` lists Btrfs subvolumes with `btrfs subvolume list -p`
+(snapshots marked through a second `list -s` listing) and maps each ZFS
+mount target to its dataset before listing the dataset tree with
+`zfs list -H -r`. The CLI gains `servctl storage subvolumes list
+[--target TARGET]`; the HTTP API and TUI register the operation.
+
+Native tool behavior verified in disposable containers and the VM:
+`btrfs subvolume list` exits 0 with empty output on an empty filesystem
+and exits 1 on non-Btrfs mounts; `btrfs send` requires a read-only
+source subvolume, and send streams carry the source name — so delete
+recovery staging toggles the original subvolume's `ro` property
+(`btrfs property set ro true` / send / `ro false`, all verified
+end-to-end in a Debian 13 container) so the stream carries the original
+name and `btrfs receive` recreates it; ZFS packages live in Debian
+contrib (the cloud image sources needed `contrib` enabled) and the DKMS
+module builds against the cloud kernel headers.
+
+The disposable VM golden image now provides `btrfs-progs` 6.14 and
+`zfsutils-linux` 2.3.9 (setup task per the approved plan; backup
+`golden-m4n5.qcow2.pre-subvol.bak` retained until the subvolume series
+completes). Disposable VM run `88b9c177-cfe2-44f7-848e-ddd7e7f4716e`
+passed the full matrix on two dedicated per-run virtio test disks: exact
+Btrfs subvolume and snapshot entries with IDs, paths, and snapshot
+flags; target filtering and empty results for non-Btrfs/ZFS mounts; exact
+ZFS dataset and snapshot entries with names and flags; text output; an
+authenticated HTTP API read; and subvolume plus snapshot persistence
+across a reboot. `make check` passed with the new parser unit tests.

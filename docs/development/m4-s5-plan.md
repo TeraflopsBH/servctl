@@ -84,8 +84,11 @@ in [ADR-0017](../adr/0017-quota-recovery.md).
 
 ### Increment 4 — Btrfs/ZFS subvolume operations (ADR-0018)
 
-- **4a (read-only):** list subvolumes/snapshots on a mounted btrfs/zfs
-  filesystem (`btrfs subvolume list`, `zfs list`); typed output.
+- **4a (read-only) — DONE:** `storage.subvolumes` implemented at
+  `3ccdd81` and VM-verified (run `88b9c177`) on dedicated Btrfs and ZFS
+  test disks: exact entries with IDs, paths, and snapshot flags, target
+  filtering, API read, and reboot persistence. See the implementation
+  evidence section of [ADR-0018](../adr/0018-subvolume-recovery.md).
 - **4b:** create subvolume and create snapshot — inverse recovery
   (destroy exactly the created object, verified by identity).
 - **4c:** delete subvolume/snapshot — only with the native send stream
