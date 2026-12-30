@@ -95,6 +95,91 @@ impl PartitionTable {
             digest: self.digest(),
         }
     }
+
+    /// Parse canonical binding bytes back into a partition table. Label and
+    /// disk ID are not part of the canonical identity and are left unknown;
+    /// the restore script carries the current label instead.
+    fn parse_canonical(bytes: &[u8]) -> Result<PartitionTable, ServctlError> {
+        let text = std::str::from_utf8(bytes).map_err(|_| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "recovery material is not valid UTF-8",
+            )
+        })?;
+        let mut lines = text.lines();
+        let sectors = lines
+            .next()
+            .and_then(|line| line.strip_prefix("sectors="))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "recovery material is missing the sector count",
+                )
+            })?;
+        let mut partitions = Vec::new();
+        for line in lines {
+            let mut fields = line.split(',');
+            let node = fields.next().unwrap_or_default().to_string();
+            let start = fields
+                .next()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(malformed_partition_entry)?;
+            let size = fields
+                .next()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(malformed_partition_entry)?;
+            let type_id = fields.next().unwrap_or_default().to_string();
+            if node.is_empty() || !valid_partition_type(&type_id) || fields.next().is_some() {
+                return Err(malformed_partition_entry());
+            }
+            partitions.push(PartitionEntry {
+                number: partition_number(&node).unwrap_or(0),
+                node,
+                start,
+                size,
+                type_id,
+            });
+        }
+        partitions.sort_by_key(|partition| partition.start);
+        Ok(PartitionTable {
+            label: String::new(),
+            disk_id: None,
+            sectors,
+            partitions,
+        })
+    }
+}
+
+fn malformed_partition_entry() -> ServctlError {
+    ServctlError::new(
+        ErrorCode::StateCorrupt,
+        "recovery material contains a malformed partition entry",
+    )
+}
+
+/// Build the sfdisk script that restores the original partition set. The
+/// label and disk ID come from the current table: partition creation
+/// preserves them on an existing table, so they still hold the original
+/// values and the restore is exact. A blank current label (the disk was
+/// wiped since the failed operation) omits the directives and lets sfdisk
+/// create a fresh label.
+fn restore_script(original: &PartitionTable, current: &PartitionTable) -> String {
+    let mut script = String::new();
+    if !current.label.is_empty() {
+        script.push_str(&format!("label: {}\n", current.label));
+        if let Some(disk_id) = &current.disk_id {
+            script.push_str(&format!("label-id: {disk_id}\n"));
+        }
+    }
+    script.push_str("unit: sectors\n");
+    for partition in &original.partitions {
+        script.push_str(&format!(
+            "{} : start={}, size={}, type={}\n",
+            partition.node, partition.start, partition.size, partition.type_id
+        ));
+    }
+    script
 }
 
 #[derive(Debug, Deserialize)]
@@ -671,13 +756,14 @@ impl StoragePartitionBackend {
     }
 
     /// Read the durable recovery material copy from the operation journal
-    /// and verify its digest against the bound dump digest. The engine
+    /// and verify its digest against the bound table digest. The material is
+    /// the canonical table binding bytes staged at plan time. The engine
     /// passes the linked recovery plan (a new operation ID) to recover(), so
     /// the material is read from the original operation's journal directory
     /// through the recovery_of reference.
-    fn read_recovery_dump(&self, plan: &OperationPlan) -> Result<Vec<u8>, ServctlError> {
-        let expected = plan.parameters.get("dump_digest").ok_or_else(|| {
-            ServctlError::invalid_input("partition plan is missing the dump_digest binding")
+    fn read_recovery_material(&self, plan: &OperationPlan) -> Result<Vec<u8>, ServctlError> {
+        let expected = plan.parameters.get("table_digest").ok_or_else(|| {
+            ServctlError::invalid_input("partition plan is missing the table_digest binding")
         })?;
         let owner = plan
             .recovery_of
@@ -742,34 +828,31 @@ impl MutationBackend for StoragePartitionBackend {
                 "current partition table does not match the approved plan preconditions",
             ));
         }
-        let dump = self.read_dump(&validated.device)?;
-        let content_digest = digest_bytes(dump.as_bytes());
-        let native_reference = if dump.is_empty() {
-            // A previously blank disk: the absent-file plus empty-digest
-            // schema-1 extension yields empty recovery material.
-            self.recovery_root
-                .join(plan.operation_id.as_str())
-                .join("absent-dump")
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            // Materialize the dump script as a temporary file for the
-            // engine to copy and digest into the operation journal; apply
-            // removes it once the copy exists.
-            let path = std::env::temp_dir().join(format!(
-                "servctl-partition-dump-{}.txt",
-                plan.operation_id.as_str()
-            ));
-            std::fs::write(&path, &dump).map_err(|error| {
-                ServctlError::execution(format!("unable to write dump staging file: {error}"))
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-            path.to_string_lossy().into_owned()
-        };
+        // Stage the canonical table binding bytes as the recovery material.
+        // Engine invariant (file_state validate_recovery_material): recovery
+        // resources must match the plan preconditions 1:1 by resource key and
+        // digest, so the staged content must hash to the precondition digest
+        // — the canonical bytes, not the sfdisk dump text (which also covers
+        // the label ID and can never equal the canonical digest).
+        let content = table.canonical_bytes();
+        let content_digest = digest_bytes(&content);
+        // Materialize the canonical bytes as a temporary file for the engine
+        // to copy and digest into the operation journal; apply removes it
+        // once the copy exists. A blank disk stages its empty partition set
+        // like any other table; recover() refuses an empty restore.
+        let path = std::env::temp_dir().join(format!(
+            "servctl-partition-table-{}.txt",
+            plan.operation_id.as_str()
+        ));
+        std::fs::write(&path, &content).map_err(|error| {
+            ServctlError::execution(format!("unable to write recovery staging file: {error}"))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        let native_reference = path.to_string_lossy().into_owned();
         RecoveryMaterial::new(
             plan.operation_id.clone(),
             vec![RecoveryResource {
@@ -788,9 +871,9 @@ impl MutationBackend for StoragePartitionBackend {
         let validated = self.validate_plan(plan)?;
         self.snapshots.require_apply_gate(&validated.device)?;
         // The engine has copied the recovery material into the journal by
-        // now; the staging dump file is no longer needed.
+        // now; the staging file is no longer needed.
         let _ = std::fs::remove_file(std::env::temp_dir().join(format!(
-            "servctl-partition-dump-{}.txt",
+            "servctl-partition-table-{}.txt",
             plan.operation_id.as_str()
         )));
         let table = self.revalidate(plan, &validated)?;
@@ -865,19 +948,14 @@ impl MutationBackend for StoragePartitionBackend {
     ) -> Result<RecoveryOutcome, ServctlError> {
         let validated = self.validate_plan(plan)?;
         self.snapshots.require_apply_gate(&validated.device)?;
-        let material = self.read_recovery_dump(plan)?;
-        if material.is_empty() {
-            // A previously blank disk cannot be automatically restored to
-            // "no partition table"; recovery is operator-driven.
+        let material = self.read_recovery_material(plan)?;
+        let original = PartitionTable::parse_canonical(&material)?;
+        if original.partitions.is_empty() {
+            // Restoring an empty partition set does not remove the label a
+            // creation wrote onto a previously blank disk; recovery of a
+            // blank original is operator-driven.
             return Err(ServctlError::unsupported(
-                "automatic restore of a blank partition table is not supported; recovery is operator-driven",
-            ));
-        }
-        let output = self.run_sfdisk(&[&validated.device], Some(&material))?;
-        if !output.success() {
-            return Err(ServctlError::new(
-                ErrorCode::ExecutionFailed,
-                format!("partition table restore failed: {}", output.stderr.trim()),
+                "automatic restore of an empty partition table is not supported; recovery is operator-driven",
             ));
         }
         let snapshot = self.snapshots.safety_snapshot()?;
@@ -886,6 +964,21 @@ impl MutationBackend for StoragePartitionBackend {
             .iter()
             .find(|device| device.path == validated.device)
             .ok_or_else(|| ServctlError::invalid_input("target disk is not present"))?;
+        // Rebuild the restore script from the canonical partition set. The
+        // current label and disk ID are carried over explicitly: partition
+        // creation preserves them on an existing table, so they still hold
+        // the original values, and omitting the directives would make
+        // sfdisk generate a fresh disk identifier (verified against real
+        // sfdisk in a Debian 13 container).
+        let current = self.read_table(&validated.device, disk.size_bytes)?;
+        let script = restore_script(&original, &current);
+        let output = self.run_sfdisk(&[&validated.device], Some(script.as_bytes()))?;
+        if !output.success() {
+            return Err(ServctlError::new(
+                ErrorCode::ExecutionFailed,
+                format!("partition table restore failed: {}", output.stderr.trim()),
+            ));
+        }
         let restored = self.read_table(&validated.device, disk.size_bytes)?;
         if restored.digest() == plan.preconditions[0].digest {
             Ok(RecoveryOutcome::Restored(vec![
@@ -1323,16 +1416,21 @@ mod tests {
         assert_eq!(material.resources.len(), 1);
         let resource = &material.resources[0];
         assert_eq!(resource.resource_key, "/dev/vdb");
-        // The engine copies the staged dump into the journal; simulate that
-        // copy at the durable recovery material path.
-        let dump_bytes = fs::read(&resource.native_reference).unwrap();
-        assert_eq!(digest_bytes(&dump_bytes), resource.content_digest);
+        // Engine invariant (file_state validate_recovery_material): the
+        // recovery resource must match the plan precondition 1:1 by resource
+        // key and digest.
+        assert_eq!(resource.resource_key, plan.preconditions[0].resource_key);
+        assert_eq!(resource.content_digest, plan.preconditions[0].digest);
+        // The engine copies the staged canonical bytes into the journal;
+        // simulate that copy at the durable recovery material path.
+        let material_bytes = fs::read(&resource.native_reference).unwrap();
+        assert_eq!(digest_bytes(&material_bytes), resource.content_digest);
         let material_dir = fixture
             .recovery_root
             .join(plan.operation_id.as_str())
             .join("recovery/material");
         fs::create_dir_all(&material_dir).unwrap();
-        fs::write(material_dir.join("0000.bin"), &dump_bytes).unwrap();
+        fs::write(material_dir.join("0000.bin"), &material_bytes).unwrap();
         // Apply the creation, then recover restores the original table.
         backend.apply(&plan, &mut context).unwrap();
         // The engine passes the linked recovery plan (a new operation ID
@@ -1365,22 +1463,77 @@ mod tests {
             .plan_create("/dev/vdc", 104_857_600, None, None)
             .unwrap();
         let material = backend.recovery_material(&plan, &NullContext).unwrap();
-        assert!(
-            material.resources[0]
-                .native_reference
-                .contains("absent-dump"),
-            "a blank disk uses the absent-file empty-digest material"
-        );
-        // Simulate the engine's empty material copy.
+        // A blank disk still stages its canonical (empty partition set)
+        // bytes so the engine invariant holds: the resource digest equals
+        // the precondition digest.
+        let resource = &material.resources[0];
+        assert_eq!(resource.resource_key, plan.preconditions[0].resource_key);
+        assert_eq!(resource.content_digest, plan.preconditions[0].digest);
+        // Simulate the engine's material copy with the staged bytes.
+        let material_bytes = fs::read(&resource.native_reference).unwrap();
         let material_dir = fixture
             .recovery_root
             .join(plan.operation_id.as_str())
             .join("recovery/material");
         fs::create_dir_all(&material_dir).unwrap();
-        fs::write(material_dir.join("0000.bin"), b"").unwrap();
+        fs::write(material_dir.join("0000.bin"), &material_bytes).unwrap();
         backend.apply(&plan, &mut context).unwrap();
         let error = backend.recover(&plan, &mut context).unwrap_err();
         assert_eq!(error.code, ErrorCode::UnsupportedBackend);
+    }
+
+    #[test]
+    fn canonical_bytes_roundtrip_through_parse() {
+        let (_fixture, backend) = test_backend();
+        let snapshot = backend.snapshots.safety_snapshot().unwrap();
+        let disk = snapshot
+            .devices
+            .iter()
+            .find(|entry| entry.path == "/dev/vdb")
+            .unwrap();
+        let table = backend.read_table("/dev/vdb", disk.size_bytes).unwrap();
+        let parsed = PartitionTable::parse_canonical(&table.canonical_bytes()).unwrap();
+        assert_eq!(parsed.sectors, table.sectors);
+        assert_eq!(parsed.partitions, table.partitions);
+        assert_eq!(parsed.digest(), table.digest());
+        // A blank disk roundtrips to an empty partition set.
+        let blank = backend.read_table("/dev/vdc", disk.size_bytes).unwrap();
+        let parsed_blank = PartitionTable::parse_canonical(&blank.canonical_bytes()).unwrap();
+        assert!(parsed_blank.partitions.is_empty());
+        assert_eq!(parsed_blank.digest(), blank.digest());
+        // Malformed material is refused as state corruption.
+        assert!(PartitionTable::parse_canonical(b"sectors=abc\n").is_err());
+        assert!(PartitionTable::parse_canonical(b"sectors=10\n/dev/vdb1,xyz,5,83\n").is_err());
+        assert!(PartitionTable::parse_canonical(b"sectors=10\n/dev/vdb1,1,5,83; rm\n").is_err());
+    }
+
+    #[test]
+    fn restore_script_restores_partitions_and_preserves_label_id() {
+        let (_fixture, backend) = test_backend();
+        let snapshot = backend.snapshots.safety_snapshot().unwrap();
+        let disk = snapshot
+            .devices
+            .iter()
+            .find(|entry| entry.path == "/dev/vdb")
+            .unwrap();
+        let original = backend.read_table("/dev/vdb", disk.size_bytes).unwrap();
+        let current = backend.read_table("/dev/vdb", disk.size_bytes).unwrap();
+        let script = restore_script(&original, &current);
+        // Label and disk ID are carried over so sfdisk does not generate a
+        // fresh disk identifier; partition lines use full /dev/ node paths.
+        assert!(script.contains("label: dos\n"));
+        assert!(script.contains("label-id: 0x12345678\n"));
+        assert!(script.contains("/dev/vdb1 : start=2048, size=100000, type=83\n"));
+        // A blank current table omits the label directives.
+        let blank_current = PartitionTable {
+            label: String::new(),
+            disk_id: None,
+            sectors: original.sectors,
+            partitions: Vec::new(),
+        };
+        let script = restore_script(&original, &blank_current);
+        assert!(!script.contains("label"));
+        assert!(script.contains("/dev/vdb1 : start=2048, size=100000, type=83\n"));
     }
 
     #[test]
