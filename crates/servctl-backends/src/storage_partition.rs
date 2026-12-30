@@ -106,7 +106,7 @@ struct SfdiskDump {
 struct SfdiskTableJson {
     label: String,
     id: Option<String>,
-    sectors: u64,
+    sectorsize: Option<u64>,
     partitions: Option<Vec<SfdiskPartitionJson>>,
 }
 
@@ -298,6 +298,15 @@ impl StoragePartitionBackend {
                 )
             })?;
         let table = dump.partitiontable;
+        // sfdisk's JSON dump carries the sector size but not the disk
+        // sector count; the count comes from the bound device size.
+        let sector_size = table.sectorsize.unwrap_or(512);
+        if sector_size == 0 || disk_size_bytes % sector_size != 0 {
+            return Err(ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "device size is not a multiple of the disk sector size",
+            ));
+        }
         let mut partitions: Vec<PartitionEntry> = table
             .partitions
             .unwrap_or_default()
@@ -314,7 +323,7 @@ impl StoragePartitionBackend {
         Ok(PartitionTable {
             label: table.label,
             disk_id: table.id,
-            sectors: table.sectors,
+            sectors: disk_size_bytes / sector_size,
             partitions,
         })
     }
