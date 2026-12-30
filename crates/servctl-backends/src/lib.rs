@@ -47,8 +47,8 @@ pub use storage_quota::{
     PrincipalKind, QuotaLimits, STORAGE_QUOTA_SET_OPERATION, StorageQuotaBackend,
 };
 pub use storage_subvolume::{
-    SNAPSHOT_CREATE_OPERATION, SUBVOLUME_CREATE_OPERATION, SUBVOLUME_MUTATION_OPERATIONS,
-    StorageSubvolumeBackend,
+    SNAPSHOT_CREATE_OPERATION, SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION,
+    SUBVOLUME_DELETE_OPERATION, SUBVOLUME_MUTATION_OPERATIONS, StorageSubvolumeBackend,
 };
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;

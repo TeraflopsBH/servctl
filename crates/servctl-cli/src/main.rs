@@ -259,12 +259,18 @@ enum SubvolumeCommands {
 enum SubvolumeMutationCommands {
     /// Create a Btrfs/ZFS subvolume with ADR-0018 inverse recovery.
     Create(mutation::StorageSubvolumeCreateArgs),
+    /// Delete a Btrfs/ZFS subvolume with ADR-0018 staged send-stream
+    /// recovery material.
+    Delete(mutation::StorageSubvolumeDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
 enum SnapshotMutationCommands {
     /// Create a Btrfs/ZFS snapshot with ADR-0018 inverse recovery.
     Create(mutation::StorageSnapshotCreateArgs),
+    /// Delete a Btrfs/ZFS snapshot with ADR-0018 staged send-stream
+    /// recovery material.
+    Delete(mutation::StorageSnapshotDeleteArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -805,8 +811,14 @@ fn execute_storage(
         StorageCommands::Subvolume(SubvolumeMutationCommands::Create(args)) => {
             mutation::execute_storage_subvolume_create(args, json, context)?
         }
+        StorageCommands::Subvolume(SubvolumeMutationCommands::Delete(args)) => {
+            mutation::execute_storage_subvolume_delete(args, json, context)?
+        }
         StorageCommands::Snapshot(SnapshotMutationCommands::Create(args)) => {
             mutation::execute_storage_snapshot_create(args, json, context)?
+        }
+        StorageCommands::Snapshot(SnapshotMutationCommands::Delete(args)) => {
+            mutation::execute_storage_snapshot_delete(args, json, context)?
         }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?

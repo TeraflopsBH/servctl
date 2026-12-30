@@ -27,9 +27,10 @@ use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
     PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind, QuotaLimits,
-    SNAPSHOT_CREATE_OPERATION, SUBVOLUME_CREATE_OPERATION, StorageBackend, StorageFstabBackend,
-    StorageMutationBackend, StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    SNAPSHOT_CREATE_OPERATION, SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION,
+    SUBVOLUME_DELETE_OPERATION, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -162,6 +163,15 @@ pub enum MutationOperation {
         name: String,
     },
     StorageSnapshotCreate {
+        target: String,
+        source: String,
+        name: String,
+    },
+    StorageSubvolumeDelete {
+        target: String,
+        name: String,
+    },
+    StorageSnapshotDelete {
         target: String,
         source: String,
         name: String,
@@ -424,6 +434,21 @@ fn parse_mutation_operation(
         "storage.snapshot.create" => {
             expect_parameter_keys(parameters, &["target", "source", "name"])?;
             MutationOperation::StorageSnapshotCreate {
+                target: string_parameter(parameters, "target")?,
+                source: string_parameter(parameters, "source")?,
+                name: string_parameter(parameters, "name")?,
+            }
+        }
+        "storage.subvolume.delete" => {
+            expect_parameter_keys(parameters, &["target", "name"])?;
+            MutationOperation::StorageSubvolumeDelete {
+                target: string_parameter(parameters, "target")?,
+                name: string_parameter(parameters, "name")?,
+            }
+        }
+        "storage.snapshot.delete" => {
+            expect_parameter_keys(parameters, &["target", "source", "name"])?;
+            MutationOperation::StorageSnapshotDelete {
                 target: string_parameter(parameters, "target")?,
                 source: string_parameter(parameters, "source")?,
                 name: string_parameter(parameters, "name")?,
@@ -1053,6 +1078,70 @@ impl Executor {
                     &target,
                     &name,
                     Some(&source),
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.subvolume_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageSubvolumeDelete { target, name } => {
+                let plan = self.subvolume_engine.backend().plan_delete(
+                    SUBVOLUME_DELETE_OPERATION,
+                    &target,
+                    &name,
+                    None,
+                    true,
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.subvolume_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StorageSnapshotDelete {
+                target,
+                source,
+                name,
+            } => {
+                let plan = self.subvolume_engine.backend().plan_delete(
+                    SNAPSHOT_DELETE_OPERATION,
+                    &target,
+                    &name,
+                    Some(&source),
+                    true,
                 )?;
                 let context = LocalReadContext::new(
                     ReadBackends {

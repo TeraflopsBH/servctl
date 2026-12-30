@@ -148,6 +148,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         id: "storage snapshot create",
         summary: "create with ADR-0018 inverse recovery (root required)",
     },
+    OperationItem {
+        id: "storage subvolume delete",
+        summary: "delete with ADR-0018 staged send-stream recovery (root required)",
+    },
+    OperationItem {
+        id: "storage snapshot delete",
+        summary: "delete with ADR-0018 staged send-stream recovery (root required)",
+    },
 ];
 
 /// Map a read-only operation list index to its shared read-engine operation.

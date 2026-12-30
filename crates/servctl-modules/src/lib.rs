@@ -505,6 +505,28 @@ impl StorageModule {
                     risk: RiskClass::Recoverable,
                     capabilities: vec![Capability::StorageSet],
                 },
+                // M4-S5 increment 4c (ADR-0018 delete with staged
+                // send-stream recovery material).
+                OperationDescriptor {
+                    id: "storage.subvolume.delete",
+                    operation_type: "mutation",
+                    request_schema: "storage.subvolume.delete.request.v1",
+                    plan_schema: "storage.subvolume.delete.plan.v1",
+                    output_schema: "storage.subvolume.delete.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::StorageSet],
+                },
+                OperationDescriptor {
+                    id: "storage.snapshot.delete",
+                    operation_type: "mutation",
+                    request_schema: "storage.snapshot.delete.request.v1",
+                    plan_schema: "storage.snapshot.delete.plan.v1",
+                    output_schema: "storage.snapshot.delete.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::StorageSet],
+                },
                 // M4-S2 increment 3 (ADR-0011 protected-target policy,
                 // exact-previous-file recovery for fstab edits).
                 OperationDescriptor {
@@ -654,7 +676,7 @@ mod tests {
     fn storage_descriptor_separates_reads_from_mutations() {
         let storage = StorageModule::descriptor();
         assert_eq!(storage.id, "storage");
-        assert_eq!(storage.operations.len(), 15);
+        assert_eq!(storage.operations.len(), 17);
         let reads: Vec<_> = storage
             .operations
             .iter()
@@ -671,7 +693,7 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 10);
+        assert_eq!(mutations.len(), 12);
         assert_eq!(mutations[0].id, "storage.mount.set");
         assert_eq!(mutations[0].risk, RiskClass::Recoverable);
         assert_eq!(mutations[0].capabilities, vec![Capability::StorageSet]);
@@ -695,11 +717,17 @@ mod tests {
         assert_eq!(mutations[7].id, "storage.snapshot.create");
         assert_eq!(mutations[7].risk, RiskClass::Recoverable);
         assert_eq!(mutations[7].capabilities, vec![Capability::StorageSet]);
-        assert_eq!(mutations[8].id, "storage.fstab.add");
+        assert_eq!(mutations[8].id, "storage.subvolume.delete");
         assert_eq!(mutations[8].risk, RiskClass::Recoverable);
         assert_eq!(mutations[8].capabilities, vec![Capability::StorageSet]);
-        assert_eq!(mutations[9].id, "storage.fstab.remove");
+        assert_eq!(mutations[9].id, "storage.snapshot.delete");
         assert_eq!(mutations[9].risk, RiskClass::Recoverable);
+        assert_eq!(mutations[9].capabilities, vec![Capability::StorageSet]);
+        assert_eq!(mutations[10].id, "storage.fstab.add");
+        assert_eq!(mutations[10].risk, RiskClass::Recoverable);
+        assert_eq!(mutations[10].capabilities, vec![Capability::StorageSet]);
+        assert_eq!(mutations[11].id, "storage.fstab.remove");
+        assert_eq!(mutations[11].risk, RiskClass::Recoverable);
     }
 
     #[test]

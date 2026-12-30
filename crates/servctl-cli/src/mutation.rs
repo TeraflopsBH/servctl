@@ -10,9 +10,10 @@ use servctl_backends::{
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
     PackagesRepositoryBackend, PrincipalKind, QuotaLimits, SNAPSHOT_CREATE_OPERATION,
-    SUBVOLUME_CREATE_OPERATION, StorageBackend, StorageFstabBackend, StorageMutationBackend,
-    StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend,
-    SystemdBackend, SystemdMutationBackend,
+    SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION, SUBVOLUME_DELETE_OPERATION,
+    StorageBackend, StorageFstabBackend, StorageMutationBackend, StoragePartitionBackend,
+    StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -829,6 +830,40 @@ pub struct StorageSnapshotCreateArgs {
     yes: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct StorageSubvolumeDeleteArgs {
+    /// Absolute mount target of the btrfs/zfs filesystem.
+    target: String,
+    /// Name of the subvolume to delete.
+    #[arg(long)]
+    name: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StorageSnapshotDeleteArgs {
+    /// Absolute mount target of the btrfs/zfs filesystem.
+    target: String,
+    /// Source subvolume name (btrfs, relative to the target) or source
+    /// dataset name (zfs, the bound parent or one of its descendants).
+    #[arg(long)]
+    source: String,
+    /// Name of the snapshot to delete.
+    #[arg(long)]
+    name: String,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge an ordinary reviewed reversible plan.
+    #[arg(long)]
+    yes: bool,
+}
+
 /// Plan or apply one Btrfs/ZFS subvolume creation under the ADR-0011
 /// protected-target policy and the ADR-0018 recover-by-inverse policy.
 pub fn execute_storage_subvolume_create(
@@ -857,6 +892,42 @@ pub fn execute_storage_snapshot_create(
         &args.target,
         &args.name,
         Some(&args.source),
+    )?;
+    execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
+}
+
+/// Plan or apply one Btrfs/ZFS subvolume deletion under the ADR-0011
+/// protected-target policy and the ADR-0018 staged send-stream recovery
+/// material policy. Dry-run plans skip stream staging for a fast preview.
+pub fn execute_storage_subvolume_delete(
+    args: StorageSubvolumeDeleteArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageSubvolumeBackend::new().plan_delete(
+        SUBVOLUME_DELETE_OPERATION,
+        &args.target,
+        &args.name,
+        None,
+        !args.dry_run,
+    )?;
+    execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
+}
+
+/// Plan or apply one Btrfs/ZFS snapshot deletion under the ADR-0011
+/// protected-target policy and the ADR-0018 staged send-stream recovery
+/// material policy. Dry-run plans skip stream staging for a fast preview.
+pub fn execute_storage_snapshot_delete(
+    args: StorageSnapshotDeleteArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StorageSubvolumeBackend::new().plan_delete(
+        SNAPSHOT_DELETE_OPERATION,
+        &args.target,
+        &args.name,
+        Some(&args.source),
+        !args.dry_run,
     )?;
     execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
 }
