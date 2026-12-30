@@ -369,22 +369,15 @@ fn main() {
         if json {
             exit_with_error(
                 ServctlError::invalid_input(
-                    "interactive TUI is not implemented; specify a read-only subcommand or --help",
+                    "interactive TUI requires a terminal; specify a subcommand or use --help",
                 ),
                 true,
             );
         }
 
-        let mut command = Cli::command();
-        if let Err(error) = command.print_help() {
-            exit_with_error(
-                ServctlError::internal(format!("unable to display help: {error}")),
-                false,
-            );
-        }
-        println!();
-        eprintln!("Interactive TUI is not implemented yet; use --help or a read-only subcommand.");
-        process::exit(ErrorCode::InvalidInput.exit_code());
+        // No subcommand: launch the interactive TUI.
+        let exit_code = servctl_tui::run();
+        process::exit(exit_code as i32);
     }
 
     if let Err(error) = execute(cli) {

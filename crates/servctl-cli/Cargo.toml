@@ -26,6 +26,7 @@ servctl-core = { path = "../servctl-core" }
 servctl-api = { path = "../servctl-api" }
 servctl-backends = { path = "../servctl-backends" }
 servctl-modules = { path = "../servctl-modules" }
+servctl-tui = { path = "../servctl-tui" }
 libc.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
