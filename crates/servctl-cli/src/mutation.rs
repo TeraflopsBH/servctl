@@ -3150,7 +3150,7 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Commands::Accounts(crate::AccountsCommands::Users(
-                crate::UserCommands::List
+                crate::UserCommands::List { .. }
             )))
         ));
     }

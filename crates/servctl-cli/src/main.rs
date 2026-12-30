@@ -165,7 +165,11 @@ enum SystemCommands {
 #[derive(Debug, Subcommand)]
 enum ServicesCommands {
     /// List systemd service units without changing them.
-    List,
+    List {
+        /// Only show the unit with this name (e.g. ssh.service).
+        #[arg(long)]
+        unit: Option<String>,
+    },
     /// Show one systemd service unit by name.
     Status { name: String },
     /// Start a service unit with journaled inverse recovery.
@@ -193,7 +197,11 @@ enum AccountsCommands {
 #[derive(Debug, Subcommand)]
 enum UserCommands {
     /// List local user accounts from passwd without changing them.
-    List,
+    List {
+        /// Only show the user with this name.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Create a local user and primary group with durable recovery.
     Create(mutation::AccountUserCreateArgs),
     /// Modify gecos, home, or shell of an existing user with durable recovery.
@@ -215,9 +223,17 @@ enum GroupCommands {
 #[derive(Debug, Subcommand)]
 enum NetworkCommands {
     /// List network interfaces and their addresses without changing them.
-    Interfaces,
+    Interfaces {
+        /// Only show the interface with this name.
+        #[arg(long)]
+        ifname: Option<String>,
+    },
     /// List routing table entries without changing them.
-    Routes,
+    Routes {
+        /// Only show routes matching this destination.
+        #[arg(long)]
+        destination: Option<String>,
+    },
     /// Show resolver nameservers from resolv.conf, or plan a persistent DNS change.
     Dns {
         /// Only show the systemd-resolved stub nameserver (127.0.0.53).
@@ -261,9 +277,17 @@ enum NetworkCommands {
 #[derive(Debug, Subcommand)]
 enum StorageCommands {
     /// List block devices with filesystem, mount, and holder information.
-    BlockDevices,
+    BlockDevices {
+        /// Only show the device with this name (e.g. sda, nvme0n1).
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// List mount entries from procfs without changing them.
-    Mounts,
+    Mounts {
+        /// Only show mounts at this target path.
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// List swap areas from procfs without changing them.
     Swaps,
     /// Mount a block device at a target with destructive confirmation.
@@ -745,7 +769,7 @@ fn execute_network(
             }
             return Ok(());
         }
-        NetworkCommands::Interfaces => {
+        NetworkCommands::Interfaces { ifname } => {
             let interfaces = match engine.execute(ReadOperation::NetworkInterfaces, context)? {
                 ReadOutput::NetworkInterfaces(interfaces) => interfaces,
                 _ => {
@@ -753,6 +777,11 @@ fn execute_network(
                         "read engine returned the wrong network interfaces output type",
                     ));
                 }
+            };
+            let interfaces: Vec<_> = if let Some(name) = ifname {
+                interfaces.into_iter().filter(|i| i.name == name).collect()
+            } else {
+                interfaces
             };
             if json {
                 print_json(&Envelope::ok(interfaces))?;
@@ -777,7 +806,7 @@ fn execute_network(
                 }
             }
         }
-        NetworkCommands::Routes => {
+        NetworkCommands::Routes { destination } => {
             let routes = match engine.execute(ReadOperation::NetworkRoutes, context)? {
                 ReadOutput::NetworkRoutes(routes) => routes,
                 _ => {
@@ -785,6 +814,14 @@ fn execute_network(
                         "read engine returned the wrong network routes output type",
                     ));
                 }
+            };
+            let routes: Vec<_> = if let Some(dest) = destination {
+                routes
+                    .into_iter()
+                    .filter(|r| r.destination == dest)
+                    .collect()
+            } else {
+                routes
             };
             if json {
                 print_json(&Envelope::ok(routes))?;
@@ -869,7 +906,7 @@ fn execute_storage(
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
     match command {
-        StorageCommands::BlockDevices => {
+        StorageCommands::BlockDevices { device } => {
             let devices = match engine.execute(ReadOperation::StorageBlockDevices, context)? {
                 ReadOutput::StorageBlockDevices(devices) => devices,
                 _ => {
@@ -877,6 +914,11 @@ fn execute_storage(
                         "read engine returned the wrong storage block devices output type",
                     ));
                 }
+            };
+            let devices: Vec<_> = if let Some(name) = device {
+                devices.into_iter().filter(|d| d.name == name).collect()
+            } else {
+                devices
             };
             if json {
                 print_json(&Envelope::ok(devices))?;
@@ -893,7 +935,7 @@ fn execute_storage(
                 }
             }
         }
-        StorageCommands::Mounts => {
+        StorageCommands::Mounts { target } => {
             let mounts = match engine.execute(ReadOperation::StorageMounts, context)? {
                 ReadOutput::StorageMounts(mounts) => mounts,
                 _ => {
@@ -901,6 +943,11 @@ fn execute_storage(
                         "read engine returned the wrong storage mounts output type",
                     ));
                 }
+            };
+            let mounts: Vec<_> = if let Some(tgt) = target {
+                mounts.into_iter().filter(|m| m.target == tgt).collect()
+            } else {
+                mounts
             };
             if json {
                 print_json(&Envelope::ok(mounts))?;
@@ -1054,12 +1101,21 @@ fn execute_accounts(
     context: &dyn ReadContext,
 ) -> Result<(), ServctlError> {
     match command {
-        AccountsCommands::Users(UserCommands::List) => {
+        AccountsCommands::Users(UserCommands::List { name }) => {
             let directory = read_accounts(engine, context)?;
-            if json {
-                print_json(&Envelope::ok(directory.users))?;
+            let users: Vec<_> = if let Some(n) = name {
+                directory
+                    .users
+                    .into_iter()
+                    .filter(|u| u.name == n)
+                    .collect()
             } else {
-                for user in &directory.users {
+                directory.users
+            };
+            if json {
+                print_json(&Envelope::ok(users))?;
+            } else {
+                for user in &users {
                     println!(
                         "{}\t{}\t{}\t{}\t{}",
                         user.name, user.uid, user.gid, user.home, user.shell
@@ -1123,7 +1179,12 @@ fn execute_services(
     }
     let units = read_services(engine, context)?;
     match command {
-        ServicesCommands::List => {
+        ServicesCommands::List { unit } => {
+            let units: Vec<_> = if let Some(name) = unit {
+                units.into_iter().filter(|u| u.name == name).collect()
+            } else {
+                units
+            };
             if json {
                 print_json(&Envelope::ok(units))?;
             } else {
