@@ -1,7 +1,8 @@
 # M4-S5 execution plan — quota operations (owner-decided scope: quota only)
 
-Status: proposed 2026-12-30; awaits owner approval together with
-[ADR-0017](../adr/0017-quota-recovery.md) before implementation.
+Status: **approved by the owner 2026-12-30** together with
+[ADR-0017](../adr/0017-quota-recovery.md); implementation of increment 1
+proceeds with fixture tests and disposable-VM evidence.
 
 ## 1. Owner-decided scope
 

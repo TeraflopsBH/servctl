@@ -1,6 +1,6 @@
 # ADR-0017: quota mutation recovery policy
 
-Status: proposed 2026-12-30; awaits owner approval together with
+Status: **approved by the owner 2026-12-30** together with
 [m4-s5-plan.md](../development/m4-s5-plan.md).
 
 ## Context
@@ -46,6 +46,6 @@ ADR-0016, refined by its implementation evidence:
 
 ## Verification
 
-Owner approval of this ADR and the M4-S5 plan is required before
-implementation; fixture tests for every refusal path plus disposable-VM
+Owner approval of this ADR and the M4-S5 plan was recorded on
+2026-12-30; fixture tests for every refusal path plus disposable-VM
 evidence per ADR-0009 are required before any support claim.

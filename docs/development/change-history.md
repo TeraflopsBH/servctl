@@ -2,6 +2,17 @@
 
 This document records documentation and decision changes to the servctl repository. Source code changes are tracked in Git commits.
 
+## 2026-12-30 — M4-S5 plan and ADR-0017 approved by the owner
+
+The owner approved the [M4-S5 quota execution plan](m4-s5-plan.md) and
+recovery policy [ADR-0017](../adr/0017-quota-recovery.md) on 2026-12-30.
+Increment 1 `storage.quota.set` (user quotas: block and inode, soft and
+hard, on mounted ext4/xfs filesystems through the native setquota tool)
+proceeds with strict typed parameters, typed destructive confirmation,
+the default-closed apply gate, previous-limits digest-verified recovery
+material with automatic restore on failure, and disposable-VM evidence.
+Btrfs/ZFS remains deferred and absent/read-only.
+
 ## 2026-12-30 — M4-S5 scope decided: quota only; plan and ADR-0017 proposed
 
 The owner decided the M4-S5 scope: **quota only** — Btrfs/ZFS subvolume
