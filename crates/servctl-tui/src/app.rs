@@ -109,6 +109,14 @@ pub const OPERATIONS: &[OperationItem] = &[
         summary: "read-only Btrfs/ZFS subvolume and snapshot inspection",
     },
     OperationItem {
+        id: "network firewall",
+        summary: "read-only nftables firewall inspection",
+    },
+    OperationItem {
+        id: "network virtual-devices",
+        summary: "read-only bridge/VLAN/bond inspection",
+    },
+    OperationItem {
         id: "system services start",
         summary: "apply (root required)",
     },
