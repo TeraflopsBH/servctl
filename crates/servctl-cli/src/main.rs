@@ -102,6 +102,25 @@ enum ApiCommands {
     /// address and TLS certificate. TLS 1.3 minimum; mTLS when a client
     /// CA is configured, bearer token fallback otherwise.
     ServeHttps(ApiServeHttpsArgs),
+    /// Manage API socket activation units (enable/disable/status).
+    #[command(subcommand)]
+    Socket(ApiSocketCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum ApiSocketCommands {
+    /// Enable and start an API socket unit (http or unix).
+    Enable(ApiSocketArgs),
+    /// Disable and stop an API socket unit (http or unix).
+    Disable(ApiSocketArgs),
+    /// Show status of API socket units.
+    Status,
+}
+
+#[derive(Debug, clap::Args)]
+struct ApiSocketArgs {
+    /// Socket unit to manage: "http" or "unix".
+    socket: String,
 }
 
 #[derive(Debug, clap::Args)]
@@ -538,6 +557,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
         }
         Some(Commands::Api(ApiCommands::ServeHttps(args))) => {
             servctl_api::http::serve_https("", &args.token_file, config)?;
+        }
+        Some(Commands::Api(ApiCommands::Socket(command))) => {
+            execute_api_socket(command, cli.json)?;
         }
         Some(Commands::Doctor) => {
             let report = doctor(&engine, &context);
@@ -1163,6 +1185,91 @@ fn print_quota_entry(entry: &servctl_core::QuotaEntry) {
         entry.inode_soft,
         entry.inode_hard
     );
+}
+
+fn execute_api_socket(command: ApiSocketCommands, json: bool) -> Result<(), ServctlError> {
+    use std::process::Command;
+
+    let run_systemctl = |args: &[&str]| -> Result<String, ServctlError> {
+        let output = Command::new("/usr/bin/systemctl")
+            .args(args)
+            .output()
+            .map_err(|e| ServctlError::execution(format!("failed to run systemctl: {e}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        if !output.status.success() {
+            return Err(ServctlError::execution(format!(
+                "systemctl {} failed: {}",
+                args.join(" "),
+                stderr.trim()
+            )));
+        }
+        Ok(stdout)
+    };
+
+    match command {
+        ApiSocketCommands::Enable(args) => {
+            let unit = match args.socket.as_str() {
+                "http" => "servctl-api-http.socket",
+                "unix" => "servctl-api-unix.socket",
+                other => {
+                    return Err(ServctlError::invalid_input(format!(
+                        "unknown socket: {other}. Use 'http' or 'unix'."
+                    )));
+                }
+            };
+            let output = run_systemctl(&["enable", "--now", unit])?;
+            if json {
+                print_json(&Envelope::ok(serde_json::json!({
+                    "action": "enable",
+                    "unit": unit,
+                    "output": output,
+                })))?;
+            } else {
+                println!("Enabled and started {unit}");
+            }
+        }
+        ApiSocketCommands::Disable(args) => {
+            let unit = match args.socket.as_str() {
+                "http" => "servctl-api-http.socket",
+                "unix" => "servctl-api-unix.socket",
+                other => {
+                    return Err(ServctlError::invalid_input(format!(
+                        "unknown socket: {other}. Use 'http' or 'unix'."
+                    )));
+                }
+            };
+            let output = run_systemctl(&["disable", "--now", unit])?;
+            if json {
+                print_json(&Envelope::ok(serde_json::json!({
+                    "action": "disable",
+                    "unit": unit,
+                    "output": output,
+                })))?;
+            } else {
+                println!("Disabled and stopped {unit}");
+            }
+        }
+        ApiSocketCommands::Status => {
+            let http = run_systemctl(&["status", "servctl-api-http.socket", "--no-pager"])
+                .unwrap_or_else(|e| e.to_string());
+            let unix = run_systemctl(&["status", "servctl-api-unix.socket", "--no-pager"])
+                .unwrap_or_else(|e| e.to_string());
+            if json {
+                print_json(&Envelope::ok(serde_json::json!({
+                    "http": http,
+                    "unix": unix,
+                })))?;
+            } else {
+                println!("=== servctl-api-http.socket ===");
+                println!("{http}");
+                println!();
+                println!("=== servctl-api-unix.socket ===");
+                println!("{unix}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute_describe(
