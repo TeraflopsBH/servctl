@@ -232,7 +232,7 @@ pub struct PackagesRefreshArgs {
     yes: bool,
 }
 
-/// Plan or apply an APT package list refresh (M3-04 increment 1).
+/// Plan or apply an APT package list refresh.
 pub fn execute_packages_refresh(
     args: PackagesRefreshArgs,
     json: bool,
@@ -291,7 +291,7 @@ pub struct PackagesMutationArgs {
     destructive_yes: bool,
 }
 
-/// Plan or apply one M3-04 package mutation (install or upgrade). Both are
+/// Plan or apply one package mutation (install or upgrade). Both are
 /// destructive plans: they require `--destructive-yes` (or an interactive
 /// destructive confirmation) and have no automatic rollback.
 pub fn execute_packages_mutation(
@@ -382,7 +382,7 @@ pub struct PackagesRepositoryRemoveArgs {
     destructive_yes: bool,
 }
 
-/// Plan or apply one M3-04 repository source addition under exact file
+/// Plan or apply one repository source addition under exact file
 /// recovery (the previous state is an absent file).
 pub fn execute_packages_repository_add(
     args: PackagesRepositoryAddArgs,
@@ -435,7 +435,7 @@ pub fn execute_packages_repository_add(
     emit_report(report, &plan, correlation_id, json)
 }
 
-/// Plan or apply one M3-04 repository source removal under exact file
+/// Plan or apply one repository source removal under exact file
 /// recovery (the previous bytes are restored).
 pub fn execute_packages_repository_remove(
     args: PackagesRepositoryRemoveArgs,
@@ -490,7 +490,7 @@ pub struct StorageMountArgs {
     /// Print the plan without writing state or acquiring the mutation lock.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    /// Explicitly confirm the destructive storage mutation.
     #[arg(long)]
     destructive_yes: bool,
 }
@@ -502,12 +502,12 @@ pub struct StorageUnmountArgs {
     /// Print the plan without writing state or acquiring the mutation lock.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    /// Explicitly confirm the destructive storage mutation.
     #[arg(long)]
     destructive_yes: bool,
 }
 
-/// Plan or apply one M4-S2 storage unmount mutation under the ADR-0011
+/// Plan or apply one storage unmount mutation
 /// protected-target policy and stable binding. Recovery remounts the
 /// previous source.
 pub fn execute_storage_unmount(
@@ -554,7 +554,7 @@ pub fn execute_storage_unmount(
     emit_report(report, &plan, correlation_id, json)
 }
 
-/// Plan or apply one M4-S2 storage mount mutation under the ADR-0011
+/// Plan or apply one storage mount mutation
 /// protected-target policy and stable target binding. Apply is
 /// default-closed to the disposable test VM with virtio/loop media.
 pub fn execute_storage_mount(
@@ -611,13 +611,13 @@ pub struct StorageFormatArgs {
     /// Print the plan without writing state or acquiring the mutation lock.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly confirm the irreversible format (ADR-0016).
+    /// Explicitly confirm the irreversible format.
     #[arg(long)]
     destructive_yes: bool,
 }
 
-/// Plan or apply one M4-S4 filesystem format under the ADR-0011
-/// protected-target policy and the ADR-0016 irreversible recovery policy.
+/// Plan or apply one filesystem format
+///protected-target policy.
 /// Formatting never rolls back automatically; recovery is operator-driven
 /// through a new linked operation with the recorded previous filesystem.
 pub fn execute_storage_format(
@@ -685,8 +685,8 @@ pub struct StoragePartitionCreateArgs {
     destructive_yes: bool,
 }
 
-/// Plan or apply one M4-S4 partition creation under the ADR-0011
-/// protected-target policy and the ADR-0016 sfdisk-dump recovery policy.
+/// Plan or apply one partition creation
+///protected-target policy.
 pub fn execute_storage_partition_create(
     args: StoragePartitionCreateArgs,
     json: bool,
@@ -751,7 +751,7 @@ pub struct StoragePartitionDeleteArgs {
     destructive_yes: bool,
 }
 
-/// Plan or apply one M4-S4 partition deletion under the ADR-0011
+/// Plan or apply one M4-S4 partition deletion
 /// protected-target policy and the ADR-0016 canonical table recovery
 /// policy.
 pub fn execute_storage_partition_delete(
@@ -805,7 +805,7 @@ pub struct StorageQuotaSetArgs {
     /// Local user name whose quota limits are set.
     #[arg(long, required_unless_present = "group", conflicts_with = "group")]
     user: Option<String>,
-    /// Local group name whose quota limits are set (M4-S5 increment 3).
+    /// Local group name whose quota limits are set.
     #[arg(long, required_unless_present = "user", conflicts_with = "user")]
     group: Option<String>,
     /// Soft block limit in 1K-blocks (0 = unlimited).
@@ -962,7 +962,7 @@ pub struct StorageSnapshotDeleteArgs {
     yes: bool,
 }
 
-/// Plan or apply one Btrfs/ZFS subvolume creation under the ADR-0011
+/// Plan or apply one Btrfs/ZFS subvolume creation
 /// protected-target policy and the ADR-0018 recover-by-inverse policy.
 pub fn execute_storage_subvolume_create(
     args: StorageSubvolumeCreateArgs,
@@ -978,7 +978,7 @@ pub fn execute_storage_subvolume_create(
     execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
 }
 
-/// Plan or apply one Btrfs/ZFS snapshot creation under the ADR-0011
+/// Plan or apply one Btrfs/ZFS snapshot creation
 /// protected-target policy and the ADR-0018 recover-by-inverse policy.
 pub fn execute_storage_snapshot_create(
     args: StorageSnapshotCreateArgs,
@@ -994,7 +994,7 @@ pub fn execute_storage_snapshot_create(
     execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
 }
 
-/// Plan or apply one Btrfs/ZFS subvolume deletion under the ADR-0011
+/// Plan or apply one Btrfs/ZFS subvolume deletion
 /// protected-target policy and the ADR-0018 staged send-stream recovery
 /// material policy. Dry-run plans skip stream staging for a fast preview.
 pub fn execute_storage_subvolume_delete(
@@ -1012,7 +1012,7 @@ pub fn execute_storage_subvolume_delete(
     execute_subvolume_plan(plan, args.dry_run, args.yes, json, context)
 }
 
-/// Plan or apply one Btrfs/ZFS snapshot deletion under the ADR-0011
+/// Plan or apply one Btrfs/ZFS snapshot deletion
 /// protected-target policy and the ADR-0018 staged send-stream recovery
 /// material policy. Dry-run plans skip stream staging for a fast preview.
 pub fn execute_storage_snapshot_delete(
@@ -1082,7 +1082,7 @@ pub struct StorageFstabAddArgs {
     /// Print the plan without writing state or acquiring the mutation lock.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    /// Explicitly confirm the destructive storage mutation.
     #[arg(long)]
     destructive_yes: bool,
 }
@@ -1094,7 +1094,7 @@ pub struct StorageFstabRemoveArgs {
     /// Print the plan without writing state or acquiring the mutation lock.
     #[arg(long)]
     dry_run: bool,
-    /// Explicitly confirm the destructive storage mutation (ADR-0011).
+    /// Explicitly confirm the destructive storage mutation.
     #[arg(long)]
     destructive_yes: bool,
 }
@@ -1122,7 +1122,7 @@ fn fstab_mutation_context<'a>(
     .with_config(context.config().clone())
 }
 
-/// Plan or apply one M4-S2 fstab entry addition under the ADR-0011
+/// Plan or apply one M4-S2 fstab entry addition
 /// protected-target policy. Recovery restores the exact previous fstab bytes.
 pub fn execute_storage_fstab_add(
     args: StorageFstabAddArgs,
@@ -1159,7 +1159,7 @@ pub fn execute_storage_fstab_add(
     emit_report(report, &plan, correlation_id, json)
 }
 
-/// Plan or apply one M4-S2 fstab entry removal under the ADR-0011
+/// Plan or apply one M4-S2 fstab entry removal
 /// protected-target policy. Recovery restores the exact previous fstab bytes.
 pub fn execute_storage_fstab_remove(
     args: StorageFstabRemoveArgs,
@@ -2974,7 +2974,9 @@ mod tests {
         .unwrap();
         assert!(cli.json);
         match cli.command {
-            Some(Commands::System(SystemCommands::Hostname(HostnameCommands::Set(args)))) => {
+            Some(Commands::System(SystemCommands::Hostname {
+                action: Some(HostnameCommands::Set(args)),
+            })) => {
                 assert_eq!(args.hostname, "servctl-test");
                 assert!(args.dry_run);
                 assert!(args.yes);

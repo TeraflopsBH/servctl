@@ -1,4 +1,4 @@
-//! Interactive TUI application state and rendering for servctl-tui (M3-01/02).
+//! Interactive TUI application state and rendering for servctl-tui.
 //!
 //! The TUI is a composition layer over the schema-1 core types: it renders the
 //! same typed plans, errors, phases, and outcomes as the CLI. Hostname and
@@ -102,31 +102,31 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "storage quotas",
-        summary: "read-only quota record inspection (M4-S5)",
+        summary: "read-only quota record inspection",
     },
     OperationItem {
         id: "storage subvolumes",
-        summary: "read-only Btrfs/ZFS subvolume and snapshot inspection (M4-S5)",
+        summary: "read-only Btrfs/ZFS subvolume and snapshot inspection",
     },
     OperationItem {
         id: "system services start",
-        summary: "apply with ADR-0013 inverse recovery (root required)",
+        summary: "apply (root required)",
     },
     OperationItem {
         id: "system services stop",
-        summary: "apply with ADR-0013 inverse recovery (root required)",
+        summary: "apply (root required)",
     },
     OperationItem {
         id: "system services restart",
-        summary: "apply with ADR-0013 inverse recovery (root required)",
+        summary: "apply (root required)",
     },
     OperationItem {
         id: "system services enable",
-        summary: "apply with ADR-0013 inverse recovery (root required)",
+        summary: "apply (root required)",
     },
     OperationItem {
         id: "system services disable",
-        summary: "apply with ADR-0013 inverse recovery (root required)",
+        summary: "apply (root required)",
     },
     OperationItem {
         id: "accounts user create",
@@ -142,19 +142,19 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "storage subvolume create",
-        summary: "create with ADR-0018 inverse recovery (root required)",
+        summary: "create (root required)",
     },
     OperationItem {
         id: "storage snapshot create",
-        summary: "create with ADR-0018 inverse recovery (root required)",
+        summary: "create (root required)",
     },
     OperationItem {
         id: "storage subvolume delete",
-        summary: "delete with ADR-0018 staged send-stream recovery (root required)",
+        summary: "delete (root required)",
     },
     OperationItem {
         id: "storage snapshot delete",
-        summary: "delete with ADR-0018 staged send-stream recovery (root required)",
+        summary: "delete (root required)",
     },
 ];
 

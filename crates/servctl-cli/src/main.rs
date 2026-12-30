@@ -61,7 +61,7 @@ enum Commands {
     /// Inspect and recover durable operations.
     #[command(subcommand)]
     Operations(mutation::OperationsCommands),
-    /// Optional local API transport (ADR-0014, M6).
+    /// Optional local API transport.
     #[command(subcommand)]
     Api(ApiCommands),
     /// Run read-only diagnostics.
@@ -82,10 +82,10 @@ enum ApiCommands {
     /// Serve the local Unix-socket API (read-only operation set and journal
     /// status; every mutation is refused in this increment).
     Serve(ApiServeArgs),
-    /// Serve authenticated loopback HTTP (ADR-0014 increment 2). Loopback
+    /// Serve authenticated loopback HTTP. Loopback
     /// addresses only; every mutation is refused in this increment.
     ServeHttp(ApiServeHttpArgs),
-    /// Serve the API over TLS on a remote address (ADR-0015). Requires an
+    /// Serve the API over TLS on a remote address. Requires an
     /// explicit `remote_tls` opt-in in the configuration with a bind
     /// address and TLS certificate. TLS 1.3 minimum; mTLS when a client
     /// CA is configured, bearer token fallback otherwise.
@@ -137,15 +137,15 @@ enum ServicesCommands {
     List,
     /// Show one systemd service unit by name.
     Status { name: String },
-    /// Start a service unit with journaled inverse recovery (M3-03).
+    /// Start a service unit with journaled inverse recovery.
     Start(mutation::ServiceMutationArgs),
-    /// Stop a service unit with journaled inverse recovery (M3-03).
+    /// Stop a service unit with journaled inverse recovery.
     Stop(mutation::ServiceMutationArgs),
-    /// Restart a service unit with journaled inverse recovery (M3-03).
+    /// Restart a service unit with journaled inverse recovery.
     Restart(mutation::ServiceMutationArgs),
-    /// Enable a service unit at boot with journaled inverse recovery (M3-03).
+    /// Enable a service unit at boot with journaled inverse recovery.
     Enable(mutation::ServiceMutationArgs),
-    /// Disable a service unit at boot with journaled inverse recovery (M3-03).
+    /// Disable a service unit at boot with journaled inverse recovery.
     Disable(mutation::ServiceMutationArgs),
 }
 
@@ -210,13 +210,13 @@ enum NetworkCommands {
     /// Plan a persistent networkd route change (live apply remains gated).
     #[command(subcommand)]
     Route(mutation::NetworkRouteCommands),
-    /// Manage bridge virtual devices (create/delete .netdev files).
+    /// Manage bridge virtual devices (create/delete.netdev files).
     #[command(subcommand)]
     Bridge(mutation::VirtualDeviceCommands),
-    /// Manage VLAN virtual devices (create/delete .netdev files).
+    /// Manage VLAN virtual devices (create/delete.netdev files).
     #[command(subcommand)]
     Vlan(mutation::VirtualDeviceCommands),
-    /// Manage bond virtual devices (create/delete .netdev files).
+    /// Manage bond virtual devices (create/delete.netdev files).
     #[command(subcommand)]
     Bond(mutation::VirtualDeviceCommands),
 }
@@ -229,53 +229,53 @@ enum StorageCommands {
     Mounts,
     /// List swap areas from procfs without changing them.
     Swaps,
-    /// Mount a block device at a target with destructive confirmation (M4-S2).
+    /// Mount a block device at a target with destructive confirmation.
     Mount(mutation::StorageMountArgs),
-    /// Unmount a target with destructive confirmation (M4-S2).
+    /// Unmount a target with destructive confirmation.
     Unmount(mutation::StorageUnmountArgs),
-    /// Format a partition with a supported filesystem (M4-S4, ADR-0016:
-    /// irreversible, operator-driven recovery only).
+    /// Format a partition with a supported filesystem
+    ///.
     Format(mutation::StorageFormatArgs),
-    /// Manage partition tables on disposable disks (M4-S4).
+    /// Manage partition tables on disposable disks.
     #[command(subcommand)]
     Partition(PartitionCommands),
-    /// Manage filesystem quota limits (M4-S5).
+    /// Manage filesystem quota limits.
     #[command(subcommand)]
     Quota(QuotaCommands),
-    /// Inspect Btrfs/ZFS subvolumes and snapshots (M4-S5).
+    /// Inspect Btrfs/ZFS subvolumes and snapshots.
     #[command(subcommand)]
     Subvolumes(SubvolumeCommands),
-    /// Manage Btrfs/ZFS subvolume creation (M4-S5, ADR-0018 inverse recovery).
+    /// Manage Btrfs/ZFS subvolume creation.
     #[command(subcommand)]
     Subvolume(SubvolumeMutationCommands),
-    /// Manage Btrfs/ZFS snapshot creation (M4-S5, ADR-0018 inverse recovery).
+    /// Manage Btrfs/ZFS snapshot creation.
     #[command(subcommand)]
     Snapshot(SnapshotMutationCommands),
-    /// Manage persistent fstab entries with destructive confirmation (M4-S2).
+    /// Manage persistent fstab entries with destructive confirmation.
     #[command(subcommand)]
     Fstab(FstabCommands),
 }
 
 #[derive(Debug, Subcommand)]
 enum PartitionCommands {
-    /// Create a partition in free space on a disk (M4-S4, ADR-0016:
-    /// recoverable via canonical table file recovery).
+    /// Create a partition in free space on a disk
+    ///.
     Create(mutation::StoragePartitionCreateArgs),
-    /// Delete a partition from a disk (M4-S4, ADR-0016: recoverable via
-    /// canonical table file recovery).
+    /// Delete a partition from a disk
+    ///.
     Delete(mutation::StoragePartitionDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
 enum QuotaCommands {
-    /// Set user quota limits on a mounted ext4/xfs filesystem (M4-S5,
-    /// ADR-0017: recoverable via previous-limits file recovery).
+    /// Set user quota limits on a mounted ext4/xfs filesystem
+    ///.
     Set(mutation::StorageQuotaSetArgs),
     /// List quota records for all filesystems with quotas enabled
-    /// (M4-S5 increment 2, read-only).
+    ///.
     List(QuotaListArgs),
     /// Show one quota record by mount target and principal
-    /// (M4-S5 increment 2, read-only).
+    ///.
     Get(QuotaGetArgs),
 }
 
@@ -300,26 +300,26 @@ struct QuotaGetArgs {
 
 #[derive(Debug, Subcommand)]
 enum SubvolumeCommands {
-    /// List subvolumes and snapshots on Btrfs/ZFS mounts (M4-S5
-    /// increment 4a, read-only).
+    /// List subvolumes and snapshots on Btrfs/ZFS mounts
+    ///.
     List(SubvolumeListArgs),
 }
 
 #[derive(Debug, Subcommand)]
 enum SubvolumeMutationCommands {
-    /// Create a Btrfs/ZFS subvolume with ADR-0018 inverse recovery.
+    /// Create a Btrfs/ZFS subvolume.
     Create(mutation::StorageSubvolumeCreateArgs),
-    /// Delete a Btrfs/ZFS subvolume with ADR-0018 staged send-stream
-    /// recovery material.
+    /// Delete a Btrfs/ZFS subvolume
+    ///.
     Delete(mutation::StorageSubvolumeDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
 enum SnapshotMutationCommands {
-    /// Create a Btrfs/ZFS snapshot with ADR-0018 inverse recovery.
+    /// Create a Btrfs/ZFS snapshot.
     Create(mutation::StorageSnapshotCreateArgs),
-    /// Delete a Btrfs/ZFS snapshot with ADR-0018 staged send-stream
-    /// recovery material.
+    /// Delete a Btrfs/ZFS snapshot
+    ///.
     Delete(mutation::StorageSnapshotDeleteArgs),
 }
 
@@ -332,9 +332,9 @@ struct SubvolumeListArgs {
 
 #[derive(Debug, Subcommand)]
 enum FstabCommands {
-    /// Add a persistent fstab entry with destructive confirmation (M4-S2).
+    /// Add a persistent fstab entry with destructive confirmation.
     Add(mutation::StorageFstabAddArgs),
-    /// Remove a persistent fstab entry with destructive confirmation (M4-S2).
+    /// Remove a persistent fstab entry with destructive confirmation.
     Remove(mutation::StorageFstabRemoveArgs),
 }
 
@@ -342,15 +342,15 @@ enum FstabCommands {
 enum PackagesCommands {
     /// Summarize the local dpkg status database.
     Status,
-    /// Refresh APT package lists from the configured sources (M3-04).
+    /// Refresh APT package lists from the configured sources.
     Refresh(mutation::PackagesRefreshArgs),
-    /// Install a package with explicit destructive confirmation (M3-04).
+    /// Install a package with explicit destructive confirmation.
     Install(mutation::PackagesMutationArgs),
-    /// Upgrade an installed package with explicit destructive confirmation (M3-04).
+    /// Upgrade an installed package with explicit destructive confirmation.
     Upgrade(mutation::PackagesMutationArgs),
-    /// List configured APT repository sources (read-only, M3-04).
+    /// List configured APT repository sources (read-only).
     Repositories,
-    /// Manage servctl-managed APT repository sources (M3-04).
+    /// Manage servctl-managed APT repository sources.
     #[command(subcommand)]
     Repository(RepositoryCommands),
 }
@@ -431,7 +431,7 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 None => {
                     // No subcommand: show current hostname
                     let backend = HostnameBackend::new();
-                    let state = backend.read_hostname().map_err(|e| e)?;
+                    let state = backend.read_hostname()?;
                     if cli.json {
                         print_json(&Envelope::ok(state))?;
                     } else {
