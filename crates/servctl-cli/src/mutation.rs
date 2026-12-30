@@ -7,14 +7,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use servctl_backends::{
-    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams, HostnameBackend,
-    ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
-    NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
-    PackagesRepositoryBackend, PrincipalKind, QuotaLimits, SNAPSHOT_CREATE_OPERATION,
-    SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION, SUBVOLUME_DELETE_OPERATION,
-    StorageBackend, StorageFstabBackend, StorageMutationBackend, StoragePartitionBackend,
-    StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend,
+    AccountsBackend, AccountsMutationBackend, CreateGroupParams, CreateUserParams,
+    DeleteGroupParams, DeleteUserParams, HostnameBackend, ModifyUserParams, NetworkAddressParams,
+    NetworkBackend, NetworkDnsParams, NetworkMutationBackend, NetworkRouteParams,
+    PackageStatusBackend, PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind,
+    QuotaLimits, SNAPSHOT_CREATE_OPERATION, SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION,
+    SUBVOLUME_DELETE_OPERATION, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -1276,6 +1276,7 @@ impl MutationFlavor {
             "accounts.user.create" | "accounts.user.modify" | "accounts.group.create" => {
                 Ok(Self::Accounts)
             }
+            "accounts.user.delete" | "accounts.group.delete" => Ok(Self::Accounts),
             "network.networkd.address.set"
             | "network.networkd.route.set"
             | "network.networkd.dns.set" => Ok(Self::Network),
@@ -2753,6 +2754,33 @@ pub struct AccountGroupCreateArgs {
     yes: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct AccountUserDeleteArgs {
+    /// Existing login name to delete.
+    name: String,
+    /// Also remove the user's home directory.
+    #[arg(long)]
+    remove_home: bool,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a destructive plan.
+    #[arg(long = "destructive-yes")]
+    destructive_yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AccountGroupDeleteArgs {
+    /// Existing group name to delete.
+    name: String,
+    /// Print the plan without writing state.
+    #[arg(long)]
+    dry_run: bool,
+    /// Acknowledge a destructive plan.
+    #[arg(long = "destructive-yes")]
+    destructive_yes: bool,
+}
+
 type AccountsEngine = MutationEngine<FileOperationStore, AccountsMutationBackend>;
 
 pub fn execute_account_user_create(
@@ -2795,6 +2823,73 @@ pub fn execute_account_group_create(
         gid: args.gid,
     })?;
     execute_account_mutation(plan, args.dry_run, args.yes, json, context)
+}
+
+pub fn execute_account_user_delete(
+    args: AccountUserDeleteArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = AccountsMutationBackend::new().plan_delete_user(DeleteUserParams {
+        name: args.name,
+        remove_home: args.remove_home,
+    })?;
+    execute_account_delete(plan, args.dry_run, args.destructive_yes, json, context)
+}
+
+pub fn execute_account_group_delete(
+    args: AccountGroupDeleteArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan =
+        AccountsMutationBackend::new().plan_delete_group(DeleteGroupParams { name: args.name })?;
+    execute_account_delete(plan, args.dry_run, args.destructive_yes, json, context)
+}
+
+fn execute_account_delete(
+    plan: OperationPlan,
+    dry_run: bool,
+    destructive_yes: bool,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    if dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::SystemAccountsSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::SystemAccountsSet])?;
+    let now = now_unix()?;
+    let mut token = mutation_confirmation_token(&plan, &principal, false, destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let mut engine = new_accounts_engine();
+    let report = engine.execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
 }
 
 fn execute_account_mutation(

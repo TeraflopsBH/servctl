@@ -267,6 +267,26 @@ impl AccountsModule {
                     risk: RiskClass::Reversible,
                     capabilities: vec![Capability::SystemAccountsSet],
                 },
+                OperationDescriptor {
+                    id: "accounts.user.delete",
+                    operation_type: "mutation",
+                    request_schema: "accounts.user.delete.request.v1",
+                    plan_schema: "accounts.user.delete.plan.v1",
+                    output_schema: "accounts.user.delete.output.v1",
+                    resources: vec!["etc/passwd", "etc/group"],
+                    risk: RiskClass::Irreversible,
+                    capabilities: vec![Capability::SystemAccountsSet],
+                },
+                OperationDescriptor {
+                    id: "accounts.group.delete",
+                    operation_type: "mutation",
+                    request_schema: "accounts.group.delete.request.v1",
+                    plan_schema: "accounts.group.delete.plan.v1",
+                    output_schema: "accounts.group.delete.output.v1",
+                    resources: vec!["etc/passwd", "etc/group"],
+                    risk: RiskClass::Irreversible,
+                    capabilities: vec![Capability::SystemAccountsSet],
+                },
             ],
         }
     }
@@ -658,9 +678,21 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 3);
-        for operation in mutations {
-            assert_eq!(operation.risk, RiskClass::Reversible);
+        assert_eq!(mutations.len(), 5);
+        let reversible: Vec<_> = mutations
+            .iter()
+            .filter(|op| op.risk == RiskClass::Reversible)
+            .collect();
+        assert_eq!(reversible.len(), 3);
+        for operation in &reversible {
+            assert_eq!(operation.capabilities, vec![Capability::SystemAccountsSet]);
+        }
+        let irreversible: Vec<_> = mutations
+            .iter()
+            .filter(|op| op.risk == RiskClass::Irreversible)
+            .collect();
+        assert_eq!(irreversible.len(), 2);
+        for operation in &irreversible {
             assert_eq!(operation.capabilities, vec![Capability::SystemAccountsSet]);
         }
     }

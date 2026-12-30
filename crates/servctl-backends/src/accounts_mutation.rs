@@ -35,17 +35,21 @@ use crate::native_file::{
 
 pub const USER_CREATE_OPERATION: &str = "accounts.user.create";
 pub const USER_MODIFY_OPERATION: &str = "accounts.user.modify";
+pub const USER_DELETE_OPERATION: &str = "accounts.user.delete";
 pub const GROUP_CREATE_OPERATION: &str = "accounts.group.create";
+pub const GROUP_DELETE_OPERATION: &str = "accounts.group.delete";
 pub const PASSWD_RESOURCE: &str = "etc/passwd";
 pub const GROUP_RESOURCE: &str = "etc/group";
 const RESOURCES: [&str; 2] = [PASSWD_RESOURCE, GROUP_RESOURCE];
 const MAX_NATIVE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const FIRST_NORMAL_ID: u32 = 1000;
 const MAX_NORMAL_ID: u32 = 60000;
-const OPERATIONS: [&str; 3] = [
+const OPERATIONS: [&str; 5] = [
     USER_CREATE_OPERATION,
     USER_MODIFY_OPERATION,
+    USER_DELETE_OPERATION,
     GROUP_CREATE_OPERATION,
+    GROUP_DELETE_OPERATION,
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +76,18 @@ pub struct CreateGroupParams {
     pub gid: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DeleteUserParams {
+    pub name: String,
+    /// Remove the user's home directory after deletion.
+    pub remove_home: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DeleteGroupParams {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AccountRequest {
     CreateUser {
@@ -91,6 +107,13 @@ enum AccountRequest {
     CreateGroup {
         name: String,
         gid: u32,
+    },
+    DeleteUser {
+        name: String,
+        remove_home: bool,
+    },
+    DeleteGroup {
+        name: String,
     },
 }
 
@@ -114,6 +137,7 @@ struct PasswdRow {
 }
 
 struct GroupRow {
+    line_index: usize,
     fields: Vec<String>,
 }
 
@@ -400,6 +424,174 @@ impl AccountsMutationBackend {
         )
     }
 
+    pub fn plan_delete_user(
+        &self,
+        params: DeleteUserParams,
+    ) -> Result<OperationPlan, ServctlError> {
+        validate_account_name(&params.name)?;
+        let state = self.read_state()?;
+        let passwd_text = state_text(&state.passwd, PASSWD_RESOURCE)?;
+        let passwd_rows = parse_passwd_strict(passwd_text)?;
+        let matching: Vec<&PasswdRow> = passwd_rows
+            .iter()
+            .filter(|row| row.fields[0] == params.name)
+            .collect();
+        if matching.len() != 1 {
+            return Err(ServctlError::invalid_input(format!(
+                "user not found or ambiguous: {}",
+                params.name
+            )));
+        }
+        let row = matching[0];
+        let uid: u32 = row.fields[2].parse().map_err(|_| {
+            ServctlError::new(ErrorCode::StateCorrupt, "user entry has an invalid uid")
+        })?;
+        let home = row.fields[5].clone();
+
+        let passwd_after = remove_line_by_index(&state.passwd, row.line_index)?;
+
+        let mut parameters = BTreeMap::from([
+            ("name".to_string(), params.name.clone()),
+            ("uid".to_string(), uid.to_string()),
+            ("home".to_string(), home.clone()),
+        ]);
+        if params.remove_home {
+            parameters.insert("remove_home".to_string(), "true".to_string());
+        }
+        let request_digest = compute_request_digest(USER_DELETE_OPERATION, &parameters)?;
+
+        let summary = if params.remove_home {
+            format!(
+                "delete user {} (uid {uid}) and remove home directory {home}",
+                params.name
+            )
+        } else {
+            format!(
+                "delete user {} (uid {uid}); home directory {home} preserved",
+                params.name
+            )
+        };
+
+        OperationPlan {
+            schema_version: PLAN_SCHEMA_VERSION,
+            operation_id: OperationId::new(),
+            operation_type: USER_DELETE_OPERATION.to_string(),
+            request_digest,
+            parameters,
+            recovery_of: None,
+            changes: vec![
+                PlannedChange {
+                    resource_key: PASSWD_RESOURCE.to_string(),
+                    action: "delete_user".to_string(),
+                    before_digest: digest(&state.passwd),
+                    after_digest: digest(&passwd_after),
+                    summary: format!("remove user entry for {}", params.name),
+                },
+                PlannedChange {
+                    resource_key: GROUP_RESOURCE.to_string(),
+                    action: "preserve".to_string(),
+                    before_digest: digest(&state.group),
+                    after_digest: digest(&state.group),
+                    summary: "preserve /etc/group".to_string(),
+                },
+            ],
+            resource_keys: RESOURCES.iter().map(|r| r.to_string()).collect(),
+            preconditions: state.fingerprints(),
+            capabilities: vec![Capability::SystemAccountsSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Irreversible,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Destructive,
+            summary,
+            plan_digest: String::new(),
+        }
+        .bind()
+    }
+
+    pub fn plan_delete_group(
+        &self,
+        params: DeleteGroupParams,
+    ) -> Result<OperationPlan, ServctlError> {
+        validate_account_name(&params.name)?;
+        let state = self.read_state()?;
+        let group_text = state_text(&state.group, GROUP_RESOURCE)?;
+        let group_rows = parse_group_strict(group_text)?;
+        let matching: Vec<&GroupRow> = group_rows
+            .iter()
+            .filter(|row| row.fields[0] == params.name)
+            .collect();
+        if matching.len() != 1 {
+            return Err(ServctlError::invalid_input(format!(
+                "group not found or ambiguous: {}",
+                params.name
+            )));
+        }
+        let row = matching[0];
+        let gid: u32 = row.fields[2].parse().map_err(|_| {
+            ServctlError::new(ErrorCode::StateCorrupt, "group entry has an invalid gid")
+        })?;
+
+        // Refuse to delete the primary group of any user.
+        let passwd_text = state_text(&state.passwd, PASSWD_RESOURCE)?;
+        let passwd_rows = parse_passwd_strict(passwd_text)?;
+        if passwd_rows
+            .iter()
+            .any(|row| row.fields[3].parse::<u32>() == Ok(gid))
+        {
+            return Err(ServctlError::invalid_input(format!(
+                "group {} is the primary group of at least one user; refusing deletion",
+                params.name
+            )));
+        }
+
+        let group_after = remove_line_by_index(&state.group, row.line_index)?;
+
+        let parameters = BTreeMap::from([
+            ("name".to_string(), params.name.clone()),
+            ("gid".to_string(), gid.to_string()),
+        ]);
+        let request_digest = compute_request_digest(GROUP_DELETE_OPERATION, &parameters)?;
+
+        let summary = format!("delete group {} (gid {gid})", params.name);
+
+        OperationPlan {
+            schema_version: PLAN_SCHEMA_VERSION,
+            operation_id: OperationId::new(),
+            operation_type: GROUP_DELETE_OPERATION.to_string(),
+            request_digest,
+            parameters,
+            recovery_of: None,
+            changes: vec![
+                PlannedChange {
+                    resource_key: PASSWD_RESOURCE.to_string(),
+                    action: "preserve".to_string(),
+                    before_digest: digest(&state.passwd),
+                    after_digest: digest(&state.passwd),
+                    summary: "preserve /etc/passwd".to_string(),
+                },
+                PlannedChange {
+                    resource_key: GROUP_RESOURCE.to_string(),
+                    action: "delete_group".to_string(),
+                    before_digest: digest(&state.group),
+                    after_digest: digest(&group_after),
+                    summary: format!("remove group entry for {}", params.name),
+                },
+            ],
+            resource_keys: RESOURCES.iter().map(|r| r.to_string()).collect(),
+            preconditions: state.fingerprints(),
+            capabilities: vec![Capability::SystemAccountsSet],
+            required_privileges: PrivilegeLevel::RootOrSudo,
+            risk: RiskClass::Irreversible,
+            verification: VerificationPolicy::NativeReadback,
+            recovery: RecoveryPolicy::RestorePreviousState,
+            confirmation: ConfirmationPolicy::Destructive,
+            summary,
+            plan_digest: String::new(),
+        }
+        .bind()
+    }
+
     fn default_shell(&self) -> String {
         for candidate in ["/bin/bash", "/bin/sh"] {
             if self.root.join(candidate.trim_start_matches('/')).is_file() {
@@ -496,9 +688,25 @@ impl AccountsMutationBackend {
         }
         if plan.capabilities != vec![Capability::SystemAccountsSet]
             || plan.required_privileges != PrivilegeLevel::RootOrSudo
-            || plan.risk != RiskClass::Reversible
             || plan.verification != VerificationPolicy::NativeReadback
             || plan.recovery != RecoveryPolicy::RestorePreviousState
+        {
+            return Err(ServctlError::invalid_input(
+                "accounts plan has unsupported safety or recovery policy",
+            ));
+        }
+        // Allow both Reversible/Standard and Destructive/Destructive policies.
+        let is_delete = plan.operation_type == USER_DELETE_OPERATION
+            || plan.operation_type == GROUP_DELETE_OPERATION;
+        if is_delete {
+            if plan.risk != RiskClass::Irreversible
+                || plan.confirmation != ConfirmationPolicy::Destructive
+            {
+                return Err(ServctlError::invalid_input(
+                    "delete operations require Irreversible risk and Destructive confirmation",
+                ));
+            }
+        } else if plan.risk != RiskClass::Reversible
             || plan.confirmation != ConfirmationPolicy::Standard
         {
             return Err(ServctlError::invalid_input(
@@ -531,14 +739,20 @@ impl AccountsMutationBackend {
             }
             let preserve = change.action == "preserve";
             let set = change.action == "set";
-            if !preserve && !set {
+            let delete = change.action == "delete_user" || change.action == "delete_group";
+            if !preserve && !set && !delete {
                 return Err(ServctlError::invalid_input(
                     "accounts plan has an unsupported change action",
                 ));
             }
             if preserve != (change.before_digest == change.after_digest) {
                 return Err(ServctlError::invalid_input(
-                    "accounts plan preserve/set actions must match digest equality",
+                    "accounts plan preserve actions must match digest equality",
+                ));
+            }
+            if delete && change.before_digest == change.after_digest {
+                return Err(ServctlError::invalid_input(
+                    "accounts plan delete actions must change the digest",
                 ));
             }
         }
@@ -642,6 +856,44 @@ impl AccountsMutationBackend {
                 }
                 let group_line = format!("{name}:x:{gid}:\n");
                 (state.passwd.clone(), append_line(&state.group, &group_line))
+            }
+            AccountRequest::DeleteUser { name, .. } => {
+                let passwd_text = state_text(&state.passwd, PASSWD_RESOURCE)?;
+                let passwd_rows = parse_passwd_strict(passwd_text)?;
+                let matching: Vec<&PasswdRow> = passwd_rows
+                    .iter()
+                    .filter(|row| row.fields[0] == *name)
+                    .collect();
+                if matching.len() != 1 {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "user not found or ambiguous in current native state",
+                    ));
+                }
+                let row = matching[0];
+                (
+                    remove_line_by_index(&state.passwd, row.line_index)?,
+                    state.group.clone(),
+                )
+            }
+            AccountRequest::DeleteGroup { name } => {
+                let group_text = state_text(&state.group, GROUP_RESOURCE)?;
+                let group_rows = parse_group_strict(group_text)?;
+                let matching: Vec<&GroupRow> = group_rows
+                    .iter()
+                    .filter(|row| row.fields[0] == *name)
+                    .collect();
+                if matching.len() != 1 {
+                    return Err(ServctlError::new(
+                        ErrorCode::StalePlan,
+                        "group not found or ambiguous in current native state",
+                    ));
+                }
+                let row = matching[0];
+                (
+                    state.passwd.clone(),
+                    remove_line_by_index(&state.group, row.line_index)?,
+                )
             }
         };
         for (resource, after) in [
@@ -944,7 +1196,7 @@ fn parse_passwd_strict(text: &str) -> Result<Vec<PasswdRow>, ServctlError> {
 
 fn parse_group_strict(text: &str) -> Result<Vec<GroupRow>, ServctlError> {
     let mut rows = Vec::new();
-    for line in text.split('\n') {
+    for (line_index, line) in text.split('\n').enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -955,7 +1207,7 @@ fn parse_group_strict(text: &str) -> Result<Vec<GroupRow>, ServctlError> {
                 "etc/group contains a malformed line; refusing ambiguous account state",
             ));
         }
-        rows.push(GroupRow { fields });
+        rows.push(GroupRow { line_index, fields });
     }
     Ok(rows)
 }
@@ -975,6 +1227,20 @@ fn replace_line(text: &str, line_index: usize, replacement: &str) -> Result<Vec<
         ));
     }
     lines[line_index] = replacement;
+    Ok(lines.join("\n").into_bytes())
+}
+
+fn remove_line_by_index(bytes: &[u8], line_index: usize) -> Result<Vec<u8>, ServctlError> {
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|_| ServctlError::new(ErrorCode::StateCorrupt, "file is not valid UTF-8"))?;
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if line_index >= lines.len() {
+        return Err(ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "line index is out of range",
+        ));
+    }
+    lines.remove(line_index);
     Ok(lines.join("\n").into_bytes())
 }
 
@@ -1161,6 +1427,40 @@ fn parse_request(plan: &OperationPlan) -> Result<AccountRequest, ServctlError> {
                 gid: parse_id("gid")?,
             };
             if let AccountRequest::CreateGroup { name, .. } = &request {
+                validate_account_name(name)?;
+            }
+            Ok(request)
+        }
+        USER_DELETE_OPERATION => {
+            if parameters.len() < 2
+                || parameters.len() > 4
+                || parameters
+                    .keys()
+                    .any(|key| !["name", "uid", "home", "remove_home"].contains(&key.as_str()))
+            {
+                return Err(ServctlError::invalid_input(
+                    "user delete plan has unexpected typed parameters",
+                ));
+            }
+            let request = AccountRequest::DeleteUser {
+                name: required("name")?,
+                remove_home: optional("remove_home").as_deref() == Some("true"),
+            };
+            if let AccountRequest::DeleteUser { name, .. } = &request {
+                validate_account_name(name)?;
+            }
+            Ok(request)
+        }
+        GROUP_DELETE_OPERATION => {
+            if parameters.len() != 2 {
+                return Err(ServctlError::invalid_input(
+                    "group delete plan must contain exactly two typed parameters",
+                ));
+            }
+            let request = AccountRequest::DeleteGroup {
+                name: required("name")?,
+            };
+            if let AccountRequest::DeleteGroup { name } = &request {
                 validate_account_name(name)?;
             }
             Ok(request)
@@ -1682,5 +1982,142 @@ mod tests {
             descriptor.recovery,
             "restore-exact-previous-passwd-and-group"
         );
+    }
+
+    #[test]
+    fn delete_user_plan_removes_passwd_entry_and_preserves_group() {
+        let fixture = Fixture::new();
+        let plan = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_delete_user(DeleteUserParams {
+                name: "alice".to_string(),
+                remove_home: false,
+            })
+            .unwrap();
+        assert_eq!(plan.operation_type, USER_DELETE_OPERATION);
+        assert_eq!(plan.risk, RiskClass::Irreversible);
+        assert_eq!(plan.confirmation, ConfirmationPolicy::Destructive);
+        assert_eq!(plan.parameters["name"], "alice");
+        assert_eq!(plan.parameters["uid"], "1000");
+        assert_eq!(plan.parameters["home"], "/home/alice");
+        let passwd_change = plan
+            .changes
+            .iter()
+            .find(|c| c.resource_key == PASSWD_RESOURCE)
+            .unwrap();
+        assert_eq!(passwd_change.action, "delete_user");
+        let group_change = plan
+            .changes
+            .iter()
+            .find(|c| c.resource_key == GROUP_RESOURCE)
+            .unwrap();
+        assert_eq!(group_change.action, "preserve");
+    }
+
+    #[test]
+    fn delete_user_refuses_nonexistent_user() {
+        let fixture = Fixture::new();
+        let error = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_delete_user(DeleteUserParams {
+                name: "nonexistent".to_string(),
+                remove_home: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn delete_group_plan_removes_group_entry() {
+        let fixture = Fixture::new();
+        // Add a secondary group that is not any user's primary group
+        fs::write(
+            fixture.root.join(GROUP_RESOURCE),
+            "root:x:0:\nalice:x:1000:alice\nstaff:x:50:\n",
+        )
+        .unwrap();
+        let plan = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_delete_group(DeleteGroupParams {
+                name: "staff".to_string(),
+            })
+            .unwrap();
+        assert_eq!(plan.operation_type, GROUP_DELETE_OPERATION);
+        assert_eq!(plan.risk, RiskClass::Irreversible);
+        assert_eq!(plan.confirmation, ConfirmationPolicy::Destructive);
+        assert_eq!(plan.parameters["name"], "staff");
+        assert_eq!(plan.parameters["gid"], "50");
+        let group_change = plan
+            .changes
+            .iter()
+            .find(|c| c.resource_key == GROUP_RESOURCE)
+            .unwrap();
+        assert_eq!(group_change.action, "delete_group");
+        let passwd_change = plan
+            .changes
+            .iter()
+            .find(|c| c.resource_key == PASSWD_RESOURCE)
+            .unwrap();
+        assert_eq!(passwd_change.action, "preserve");
+    }
+
+    #[test]
+    fn delete_group_refuses_nonexistent_group() {
+        let fixture = Fixture::new();
+        let error = fixture
+            .backend
+            .as_ref()
+            .unwrap()
+            .plan_delete_group(DeleteGroupParams {
+                name: "nonexistent".to_string(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn parse_request_handles_delete_user_and_delete_group() {
+        let fixture = Fixture::new();
+        // Add a secondary group that is not any user's primary group
+        fs::write(
+            fixture.root.join(GROUP_RESOURCE),
+            "root:x:0:\nalice:x:1000:alice\nstaff:x:50:\n",
+        )
+        .unwrap();
+        let backend = fixture.backend.as_ref().unwrap();
+
+        let user_plan = backend
+            .plan_delete_user(DeleteUserParams {
+                name: "alice".to_string(),
+                remove_home: false,
+            })
+            .unwrap();
+        let user_request = parse_request(&user_plan).unwrap();
+        match user_request {
+            AccountRequest::DeleteUser { name, remove_home } => {
+                assert_eq!(name, "alice");
+                assert!(!remove_home);
+            }
+            other => panic!("expected DeleteUser, got {:?}", other),
+        }
+
+        let group_plan = backend
+            .plan_delete_group(DeleteGroupParams {
+                name: "staff".to_string(),
+            })
+            .unwrap();
+        let group_request = parse_request(&group_plan).unwrap();
+        match group_request {
+            AccountRequest::DeleteGroup { name } => {
+                assert_eq!(name, "staff");
+            }
+            other => panic!("expected DeleteGroup, got {:?}", other),
+        }
     }
 }

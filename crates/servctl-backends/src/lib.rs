@@ -23,7 +23,8 @@ mod virtual_device_mutation;
 
 pub use accounts::AccountsBackend;
 pub use accounts_mutation::{
-    AccountsMutationBackend, CreateGroupParams, CreateUserParams, ModifyUserParams,
+    AccountsMutationBackend, CreateGroupParams, CreateUserParams, DeleteGroupParams,
+    DeleteUserParams, ModifyUserParams,
 };
 pub use firewall_mutation::{
     FIREWALL_RULE_ADD_OPERATION, FIREWALL_RULE_REMOVE_OPERATION, FirewallMutationBackend,

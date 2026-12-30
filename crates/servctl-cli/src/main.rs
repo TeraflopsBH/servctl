@@ -165,6 +165,8 @@ enum UserCommands {
     Create(mutation::AccountUserCreateArgs),
     /// Modify gecos, home, or shell of an existing user with durable recovery.
     Modify(mutation::AccountUserModifyArgs),
+    /// Delete a local user with destructive confirmation.
+    Delete(mutation::AccountUserDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -173,6 +175,8 @@ enum GroupCommands {
     List,
     /// Create a local group with durable recovery.
     Create(mutation::AccountGroupCreateArgs),
+    /// Delete a local group with destructive confirmation.
+    Delete(mutation::AccountGroupDeleteArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -998,6 +1002,12 @@ fn execute_accounts(
         }
         AccountsCommands::Groups(GroupCommands::Create(args)) => {
             mutation::execute_account_group_create(args, json, context)
+        }
+        AccountsCommands::Users(UserCommands::Delete(args)) => {
+            mutation::execute_account_user_delete(args, json, context)
+        }
+        AccountsCommands::Groups(GroupCommands::Delete(args)) => {
+            mutation::execute_account_group_delete(args, json, context)
         }
     }
 }
