@@ -121,9 +121,11 @@ struct ApiServeHttpsArgs {
 enum SystemCommands {
     /// Show OS, kernel, hostname, and architecture information.
     Info,
-    /// Inspect or mutate the system hostname.
-    #[command(subcommand)]
-    Hostname(mutation::HostnameCommands),
+    /// Inspect or mutate the system hostname. Without a subcommand, shows the current hostname.
+    Hostname {
+        #[command(subcommand)]
+        action: Option<mutation::HostnameCommands>,
+    },
     /// Read-only systemd service inspection.
     #[command(subcommand)]
     Services(ServicesCommands),
@@ -421,8 +423,23 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 print_system_info(&info);
             }
         }
-        Some(Commands::System(SystemCommands::Hostname(command))) => {
-            mutation::execute_hostname(command, cli.json, &context)?;
+        Some(Commands::System(SystemCommands::Hostname { action })) => {
+            match action {
+                Some(command) => {
+                    mutation::execute_hostname(command, cli.json, &context)?;
+                }
+                None => {
+                    // No subcommand: show current hostname
+                    let backend = HostnameBackend::new();
+                    let state = backend.read_hostname().map_err(|e| e)?;
+                    if cli.json {
+                        print_json(&Envelope::ok(state))?;
+                    } else {
+                        println!("Static hostname:  {}", state.static_hostname);
+                        println!("Kernel hostname:  {}", state.kernel_hostname);
+                    }
+                }
+            }
         }
         Some(Commands::System(SystemCommands::Services(command))) => {
             execute_services(command, cli.json, &engine, &context)?;
