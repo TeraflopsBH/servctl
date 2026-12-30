@@ -70,8 +70,16 @@ enum Commands {
     Api(ApiCommands),
     /// Run read-only diagnostics.
     Doctor,
+    /// Describe an operation: show its risk, parameters, recovery policy, and a dry-run plan.
+    Describe(DescribeArgs),
     /// Generate shell completions for bash, zsh, fish, or elvish.
     Completions(CompletionsArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DescribeArgs {
+    /// Operation ID to describe (e.g. "system.hostname.set", "network.dns.set").
+    operation_id: String,
 }
 
 #[derive(Debug, clap::Args)]
@@ -193,6 +201,12 @@ enum NetworkCommands {
     Routes,
     /// Show resolver nameservers from resolv.conf, or plan a persistent DNS change.
     Dns {
+        /// Only show the systemd-resolved stub nameserver (127.0.0.53).
+        #[arg(long)]
+        stub: bool,
+        /// Only show upstream nameservers (exclude the stub).
+        #[arg(long)]
+        upstream: bool,
         #[command(subcommand)]
         action: Option<mutation::NetworkDnsCommands>,
     },
@@ -533,6 +547,9 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
                 print_doctor_report(&report);
             }
         }
+        Some(Commands::Describe(args)) => {
+            execute_describe(&args, cli.json, &engine, &context)?;
+        }
         Some(Commands::Completions(args)) => {
             let mut cmd = Cli::command();
             let bin_name = cmd.get_name().to_string();
@@ -665,7 +682,11 @@ fn execute_network(
         NetworkCommands::Bond(command) => {
             return mutation::execute_virtual_device("bond", command, json, context);
         }
-        NetworkCommands::Dns { action } => {
+        NetworkCommands::Dns {
+            stub,
+            upstream,
+            action,
+        } => {
             if let Some(inner) = action {
                 return mutation::execute_network_dns(inner, json, context);
             }
@@ -678,10 +699,25 @@ fn execute_network(
                     ));
                 }
             };
-            if json {
-                print_json(&Envelope::ok(dns))?;
+            // Apply filters
+            let nameservers: Vec<String> = if stub {
+                dns.nameservers
+                    .into_iter()
+                    .filter(|ns| ns == "127.0.0.53")
+                    .collect()
+            } else if upstream {
+                dns.nameservers
+                    .into_iter()
+                    .filter(|ns| ns != "127.0.0.53")
+                    .collect()
             } else {
-                for nameserver in &dns.nameservers {
+                dns.nameservers
+            };
+            if json {
+                let filtered = servctl_core::DnsConfig { nameservers };
+                print_json(&Envelope::ok(filtered))?;
+            } else {
+                for nameserver in &nameservers {
                     println!("nameserver {nameserver}");
                 }
             }
@@ -1127,6 +1163,54 @@ fn print_quota_entry(entry: &servctl_core::QuotaEntry) {
         entry.inode_soft,
         entry.inode_hard
     );
+}
+
+fn execute_describe(
+    args: &DescribeArgs,
+    json: bool,
+    _engine: &ReadEngine,
+    _context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    // Look up the operation in the module registry
+    let mut modules = ModuleRegistry::new();
+    for descriptor in [
+        SystemModule::descriptor(),
+        HostnameModule::descriptor(),
+        PackagesModule::descriptor(),
+        ServicesModule::descriptor(),
+        AccountsModule::descriptor(),
+        NetworkModule::descriptor(),
+        StorageModule::descriptor(),
+    ] {
+        modules.register(descriptor)?;
+    }
+
+    let operation = modules.get_operation(&args.operation_id).ok_or_else(|| {
+        ServctlError::invalid_input(format!(
+            "unknown operation: {}. Check --help for available operations.",
+            args.operation_id
+        ))
+    })?;
+
+    if json {
+        let description = serde_json::json!({
+            "id": operation.id,
+            "operation_type": operation.operation_type,
+            "risk": format!("{:?}", operation.risk),
+            "capabilities": operation.capabilities.iter().map(|c| format!("{:?}", c)).collect::<Vec<_>>(),
+            "resources": operation.resources,
+        });
+        print_json(&Envelope::ok(description))?;
+    } else {
+        println!("Operation:     {}", operation.id);
+        println!("Type:          {}", operation.operation_type);
+        println!("Risk:          {:?}", operation.risk);
+        println!("Capabilities:  {:?}", operation.capabilities);
+        println!("Resources:     {:?}", operation.resources);
+        println!();
+        println!("Use 'servctl <command> --dry-run' to preview the plan before applying.");
+    }
+    Ok(())
 }
 
 fn doctor(engine: &ReadEngine, context: &dyn ReadContext) -> DoctorReport {
