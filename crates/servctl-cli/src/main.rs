@@ -186,9 +186,19 @@ enum StorageCommands {
     /// Format a partition with a supported filesystem (M4-S4, ADR-0016:
     /// irreversible, operator-driven recovery only).
     Format(mutation::StorageFormatArgs),
+    /// Manage partition tables on disposable disks (M4-S4).
+    #[command(subcommand)]
+    Partition(PartitionCommands),
     /// Manage persistent fstab entries with destructive confirmation (M4-S2).
     #[command(subcommand)]
     Fstab(FstabCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum PartitionCommands {
+    /// Create a partition in free space on a disk (M4-S4, ADR-0016:
+    /// recoverable via sfdisk-dump recovery material).
+    Create(mutation::StoragePartitionCreateArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -627,6 +637,9 @@ fn execute_storage(
         StorageCommands::Mount(args) => mutation::execute_storage_mount(args, json, context)?,
         StorageCommands::Unmount(args) => mutation::execute_storage_unmount(args, json, context)?,
         StorageCommands::Format(args) => mutation::execute_storage_format(args, json, context)?,
+        StorageCommands::Partition(PartitionCommands::Create(args)) => {
+            mutation::execute_storage_partition_create(args, json, context)?
+        }
         StorageCommands::Fstab(FstabCommands::Add(args)) => {
             mutation::execute_storage_fstab_add(args, json, context)?
         }

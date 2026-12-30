@@ -10,7 +10,7 @@ use servctl_backends::{
     ModifyUserParams, NetworkAddressParams, NetworkBackend, NetworkDnsParams,
     NetworkMutationBackend, NetworkRouteParams, PackageStatusBackend, PackagesMutationBackend,
     PackagesRepositoryBackend, StorageBackend, StorageFstabBackend, StorageMutationBackend,
-    SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    StoragePartitionBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
 };
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
@@ -116,6 +116,7 @@ type ServicesEngine = MutationEngine<FileOperationStore, SystemdMutationBackend>
 type PackagesEngine = MutationEngine<FileOperationStore, PackagesMutationBackend>;
 type StorageEngine = MutationEngine<FileOperationStore, StorageMutationBackend>;
 type FstabEngine = MutationEngine<FileOperationStore, StorageFstabBackend>;
+type PartitionEngine = MutationEngine<FileOperationStore, StoragePartitionBackend>;
 type RepositoryEngine = MutationEngine<FileOperationStore, PackagesRepositoryBackend>;
 
 #[derive(Debug, Args)]
@@ -561,6 +562,78 @@ pub fn execute_storage_format(
 }
 
 #[derive(Debug, Args)]
+pub struct StoragePartitionCreateArgs {
+    /// Whole disk device path below /dev to create the partition on.
+    device: String,
+    /// Partition size in bytes (a positive multiple of 512).
+    #[arg(long)]
+    size_bytes: u64,
+    /// Start sector; defaults to the first free range that fits.
+    #[arg(long)]
+    start_sector: Option<u64>,
+    /// Partition type identifier (default 83, Linux).
+    #[arg(long)]
+    partition_type: Option<String>,
+    /// Print the plan without writing state or acquiring the mutation lock.
+    #[arg(long)]
+    dry_run: bool,
+    /// Explicitly confirm the destructive partition table mutation.
+    #[arg(long)]
+    destructive_yes: bool,
+}
+
+/// Plan or apply one M4-S4 partition creation under the ADR-0011
+/// protected-target policy and the ADR-0016 sfdisk-dump recovery policy.
+pub fn execute_storage_partition_create(
+    args: StoragePartitionCreateArgs,
+    json: bool,
+    context: &dyn ReadContext,
+) -> Result<(), ServctlError> {
+    let plan = StoragePartitionBackend::new().plan_create(
+        &args.device,
+        args.size_bytes,
+        args.start_sector,
+        args.partition_type.as_deref(),
+    )?;
+    if args.dry_run {
+        return emit_plan(&plan, json);
+    }
+
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let mutation_context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::StorageSet],
+    )
+    .with_config(context.config().clone());
+    let principal = current_principal_with_capabilities([Capability::StorageSet])?;
+    let now = now_unix()?;
+    let mut token =
+        mutation_confirmation_token(&plan, &principal, false, args.destructive_yes, now)?;
+    let correlation_id = CorrelationId::new();
+    let report = new_partition_engine().execute(
+        plan.clone(),
+        &mutation_context,
+        &principal,
+        &mut token,
+        now.saturating_add(1),
+        correlation_id.clone(),
+    )?;
+    emit_report(report, &plan, correlation_id, json)
+}
+
+#[derive(Debug, Args)]
 pub struct StorageFstabAddArgs {
     /// Device path below /dev or UUID= identifier for the entry source.
     source: String,
@@ -749,6 +822,7 @@ enum MutationFlavor {
     Packages,
     Storage,
     StorageFstab,
+    StoragePartition,
     PackagesRepository,
 }
 
@@ -769,6 +843,7 @@ impl MutationFlavor {
             | "system.services.disable" => Ok(Self::Services),
             "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
             "storage.mount.set" | "storage.unmount.set" | "storage.format.set" => Ok(Self::Storage),
+            "storage.partition.create" => Ok(Self::StoragePartition),
             "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
             "packages.repository.add" | "packages.repository.remove" => {
                 Ok(Self::PackagesRepository)
@@ -788,6 +863,7 @@ impl MutationFlavor {
             Self::Packages => Capability::PackagesSet,
             Self::Storage => Capability::StorageSet,
             Self::StorageFstab => Capability::StorageSet,
+            Self::StoragePartition => Capability::StorageSet,
             Self::PackagesRepository => Capability::PackagesSet,
         }
     }
@@ -1202,6 +1278,7 @@ fn execute_recover(
         MutationFlavor::Packages => new_packages_engine().recovery_plan(&operation_id)?,
         MutationFlavor::Storage => new_storage_engine().recovery_plan(&operation_id)?,
         MutationFlavor::StorageFstab => new_fstab_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::StoragePartition => new_partition_engine().recovery_plan(&operation_id)?,
         MutationFlavor::PackagesRepository => {
             new_repository_engine().recovery_plan(&operation_id)?
         }
@@ -1284,6 +1361,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::StorageFstab => new_fstab_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::StoragePartition => new_partition_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -1379,6 +1464,11 @@ fn execute_reconcile(
             &mutation_context,
             correlation_id.clone(),
         ),
+        MutationFlavor::StoragePartition => new_partition_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
         MutationFlavor::PackagesRepository => new_repository_engine().reconcile_with_correlation(
             &operation_id,
             &mutation_context,
@@ -1428,6 +1518,13 @@ fn new_fstab_engine() -> FstabEngine {
     MutationEngine::new(
         FileOperationStore::new(FileStatePaths::default()),
         StorageFstabBackend::new(),
+    )
+}
+
+fn new_partition_engine() -> PartitionEngine {
+    MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        StoragePartitionBackend::new(),
     )
 }
 
@@ -2554,6 +2651,47 @@ mod tests {
         assert_eq!(
             MutationFlavor::from_operation_type("storage.format.set").unwrap(),
             MutationFlavor::Storage
+        );
+    }
+
+    #[test]
+    fn parses_storage_partition_create_command() {
+        let cli = crate::Cli::try_parse_from([
+            "servctl",
+            "storage",
+            "partition",
+            "create",
+            "/dev/vdb",
+            "--size-bytes",
+            "104857600",
+            "--start-sector",
+            "102048",
+            "--partition-type",
+            "83",
+            "--dry-run",
+            "--destructive-yes",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Storage(crate::StorageCommands::Partition(
+                crate::PartitionCommands::Create(args),
+            ))) => {
+                assert_eq!(args.device, "/dev/vdb");
+                assert_eq!(args.size_bytes, 104_857_600);
+                assert_eq!(args.start_sector, Some(102048));
+                assert_eq!(args.partition_type.as_deref(), Some("83"));
+                assert!(args.dry_run);
+                assert!(args.destructive_yes);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert_eq!(
+            MutationFlavor::from_operation_type("storage.partition.create").unwrap(),
+            MutationFlavor::StoragePartition
+        );
+        assert_eq!(
+            MutationFlavor::StoragePartition.capability(),
+            Capability::StorageSet
         );
     }
 

@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use servctl_backends::{
     AccountsBackend, HostnameBackend, NetworkBackend, PackageStatusBackend,
     PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend, StorageFstabBackend,
-    StorageMutationBackend, SystemInfoBackend, SystemdBackend, SystemdMutationBackend,
+    StorageMutationBackend, StoragePartitionBackend, SystemInfoBackend, SystemdBackend,
+    SystemdMutationBackend,
 };
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
@@ -133,6 +134,12 @@ pub enum MutationOperation {
     StorageFormat {
         source: String,
         filesystem: String,
+    },
+    StoragePartitionCreate {
+        device: String,
+        size_bytes: String,
+        start_sector: Option<String>,
+        partition_type: Option<String>,
     },
     StorageFstabAdd {
         source: String,
@@ -245,6 +252,19 @@ fn string_parameter(
     }
 }
 
+fn optional_string_parameter(
+    parameters: &BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, ServctlError> {
+    match parameters.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+        _ => Err(ServctlError::invalid_input(format!(
+            "parameter {key} must be a string"
+        ))),
+    }
+}
+
 /// Parse the advertised mutation set with strict per-operation parameters.
 /// Returns `Ok(None)` for non-mutation operation IDs.
 fn parse_mutation_operation(
@@ -303,6 +323,25 @@ fn parse_mutation_operation(
             MutationOperation::StorageFormat {
                 source: string_parameter(parameters, "source")?,
                 filesystem: string_parameter(parameters, "filesystem")?,
+            }
+        }
+        "storage.partition.create" => {
+            let allowed = ["device", "size_bytes", "start_sector", "type"];
+            if parameters
+                .keys()
+                .any(|key| !allowed.contains(&key.as_str()))
+                || !parameters.contains_key("device")
+                || !parameters.contains_key("size_bytes")
+            {
+                return Err(ServctlError::invalid_input(
+                    "expected parameters: device, size_bytes, and optional start_sector, type",
+                ));
+            }
+            MutationOperation::StoragePartitionCreate {
+                device: string_parameter(parameters, "device")?,
+                size_bytes: string_parameter(parameters, "size_bytes")?,
+                start_sector: optional_string_parameter(parameters, "start_sector")?,
+                partition_type: optional_string_parameter(parameters, "type")?,
             }
         }
         "storage.fstab.add" => {
@@ -387,6 +426,7 @@ pub struct Executor {
     packages_engine: MutationEngine<FileOperationStore, PackagesMutationBackend>,
     storage_engine: MutationEngine<FileOperationStore, StorageMutationBackend>,
     fstab_engine: MutationEngine<FileOperationStore, StorageFstabBackend>,
+    partition_engine: MutationEngine<FileOperationStore, StoragePartitionBackend>,
     repository_engine: MutationEngine<FileOperationStore, PackagesRepositoryBackend>,
 }
 
@@ -436,6 +476,10 @@ impl Executor {
             fstab_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
                 StorageFstabBackend::new(),
+            ),
+            partition_engine: MutationEngine::new(
+                FileOperationStore::new(FileStatePaths::default()),
+                StoragePartitionBackend::new(),
             ),
             repository_engine: MutationEngine::new(
                 FileOperationStore::new(FileStatePaths::default()),
@@ -744,6 +788,50 @@ impl Executor {
                 .with_config(self.config.clone());
                 execute_with_engine(
                     &mut self.storage_engine,
+                    plan,
+                    confirmation,
+                    principal,
+                    correlation_id,
+                    now,
+                    &context,
+                )
+            }
+            MutationOperation::StoragePartitionCreate {
+                device,
+                size_bytes,
+                start_sector,
+                partition_type,
+            } => {
+                let size_bytes: u64 = size_bytes
+                    .parse()
+                    .map_err(|_| ServctlError::invalid_input("size_bytes must be an integer"))?;
+                let start_sector = start_sector
+                    .map(|value| {
+                        value.parse::<u64>().map_err(|_| {
+                            ServctlError::invalid_input("start_sector must be an integer")
+                        })
+                    })
+                    .transpose()?;
+                let plan = self.partition_engine.backend().plan_create(
+                    &device,
+                    size_bytes,
+                    start_sector,
+                    partition_type.as_deref(),
+                )?;
+                let context = LocalReadContext::new(
+                    ReadBackends {
+                        system: &self.system,
+                        packages: &self.packages,
+                        services: &self.services,
+                        accounts: &self.accounts,
+                        network: &self.network,
+                        storage: &self.storage,
+                    },
+                    plan.capabilities.iter().copied(),
+                )
+                .with_config(self.config.clone());
+                execute_with_engine(
+                    &mut self.partition_engine,
                     plan,
                     confirmation,
                     principal,

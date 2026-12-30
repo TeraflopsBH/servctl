@@ -424,6 +424,18 @@ impl StorageModule {
                     risk: RiskClass::Irreversible,
                     capabilities: vec![Capability::StorageSet],
                 },
+                // M4-S4 increment 2 (ADR-0011 protected-target policy;
+                // ADR-0016 recoverable via sfdisk-dump file recovery).
+                OperationDescriptor {
+                    id: "storage.partition.create",
+                    operation_type: "mutation",
+                    request_schema: "storage.partition.create.request.v1",
+                    plan_schema: "storage.partition.create.plan.v1",
+                    output_schema: "storage.partition.create.output.v1",
+                    resources: vec!["storage"],
+                    risk: RiskClass::Recoverable,
+                    capabilities: vec![Capability::StorageSet],
+                },
                 // M4-S2 increment 3 (ADR-0011 protected-target policy,
                 // exact-previous-file recovery for fstab edits).
                 OperationDescriptor {
@@ -573,7 +585,7 @@ mod tests {
     fn storage_descriptor_separates_reads_from_mutations() {
         let storage = StorageModule::descriptor();
         assert_eq!(storage.id, "storage");
-        assert_eq!(storage.operations.len(), 8);
+        assert_eq!(storage.operations.len(), 9);
         let reads: Vec<_> = storage
             .operations
             .iter()
@@ -588,7 +600,7 @@ mod tests {
             .iter()
             .filter(|operation| operation.operation_type == "mutation")
             .collect();
-        assert_eq!(mutations.len(), 5);
+        assert_eq!(mutations.len(), 6);
         assert_eq!(mutations[0].id, "storage.mount.set");
         assert_eq!(mutations[0].risk, RiskClass::Recoverable);
         assert_eq!(mutations[0].capabilities, vec![Capability::StorageSet]);
@@ -597,11 +609,14 @@ mod tests {
         assert_eq!(mutations[2].id, "storage.format.set");
         assert_eq!(mutations[2].risk, RiskClass::Irreversible);
         assert_eq!(mutations[2].capabilities, vec![Capability::StorageSet]);
-        assert_eq!(mutations[3].id, "storage.fstab.add");
+        assert_eq!(mutations[3].id, "storage.partition.create");
         assert_eq!(mutations[3].risk, RiskClass::Recoverable);
         assert_eq!(mutations[3].capabilities, vec![Capability::StorageSet]);
-        assert_eq!(mutations[4].id, "storage.fstab.remove");
+        assert_eq!(mutations[4].id, "storage.fstab.add");
         assert_eq!(mutations[4].risk, RiskClass::Recoverable);
+        assert_eq!(mutations[4].capabilities, vec![Capability::StorageSet]);
+        assert_eq!(mutations[5].id, "storage.fstab.remove");
+        assert_eq!(mutations[5].risk, RiskClass::Recoverable);
     }
 
     #[test]

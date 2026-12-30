@@ -354,6 +354,72 @@ pub fn assess_format_target(snapshot: &StorageSafetySnapshot, source: &str) -> T
     }
 }
 
+/// Evaluate whether a partition creation may target `disk`. The target must
+/// be a whole disk (never a partition), not the root disk, not held, and no
+/// partition on it may be mounted or active swap: modifying a partition
+/// table while the disk is in use is refused.
+pub fn assess_partition_create_target(
+    snapshot: &StorageSafetySnapshot,
+    disk: &str,
+) -> TargetAssessment {
+    let mut reasons: Vec<String> = Vec::new();
+    let Some(device) = snapshot.devices.iter().find(|device| device.path == disk) else {
+        reasons.push(format!(
+            "target disk {disk} is not present in the block device inventory; its identity cannot be bound stably"
+        ));
+        return TargetAssessment::Refused(reasons);
+    };
+    if device.kind != "disk" {
+        reasons.push(format!(
+            "target {disk} is a {} device; partition creation requires a whole disk",
+            device.kind
+        ));
+    }
+    if !device.holders.is_empty() {
+        reasons.push(format!(
+            "target disk {disk} has holders ({}); in-use device relationships are protected",
+            device.holders.join(", ")
+        ));
+    }
+    // Root-disk refusal, fail-closed like formatting.
+    match root_disk_name(snapshot) {
+        Some(root_disk) if root_disk == device.name => {
+            reasons.push(format!("target disk {disk} is the root disk"));
+        }
+        None => reasons.push(
+            "unable to determine the root disk from the native snapshot; refusing all partition creation"
+                .to_string(),
+        ),
+        _ => {}
+    }
+    // No partition on the target disk may be mounted or active swap.
+    for other in &snapshot.devices {
+        if other.kind == "part" && disk_name_of(&other.name) == device.name {
+            if let Some(mount) = snapshot
+                .mounts
+                .iter()
+                .find(|mount| mount.source == other.path)
+            {
+                reasons.push(format!(
+                    "partition {} on the target disk is mounted at {}",
+                    other.path, mount.target
+                ));
+            }
+            if snapshot.swap_paths.iter().any(|path| path == &other.path) {
+                reasons.push(format!(
+                    "partition {} on the target disk is an active swap area",
+                    other.path
+                ));
+            }
+        }
+    }
+    if reasons.is_empty() {
+        TargetAssessment::Allowed
+    } else {
+        TargetAssessment::Refused(reasons)
+    }
+}
+
 /// Revalidate a plan-time device binding against a fresh snapshot.
 /// Returns a drift description when the bound identity no longer matches;
 /// device names alone are never sufficient identity.
@@ -684,6 +750,102 @@ mod tests {
             .push(mount("/dev/not-in-inventory", "/"));
         assert!(matches!(
             assess_format_target(&unknown_root, "/dev/vdb1"),
+            TargetAssessment::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn partition_create_assessment_refuses_protected_and_in_use_disks() {
+        // A clean virtual disk with no mounted or swap partitions is allowed.
+        let mut snap = snapshot();
+        snap.devices.push(DeviceIdentity {
+            name: "sda".to_string(),
+            path: "/dev/sda".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: None,
+            filesystem: None,
+            kind: "disk".to_string(),
+            holders: vec![],
+        });
+        snap.devices.push(DeviceIdentity {
+            name: "vdb".to_string(),
+            path: "/dev/vdb".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: None,
+            filesystem: None,
+            kind: "disk".to_string(),
+            holders: vec![],
+        });
+        assert_eq!(
+            assess_partition_create_target(&snap, "/dev/vdb"),
+            TargetAssessment::Allowed
+        );
+        // A partition is never a valid target.
+        assert!(matches!(
+            assess_partition_create_target(&snap, "/dev/vdb1"),
+            TargetAssessment::Refused(_)
+        ));
+        // The root disk is refused.
+        assert!(matches!(
+            assess_partition_create_target(&snap, "/dev/sda"),
+            TargetAssessment::Refused(_)
+        ));
+        // Unknown disk cannot be bound stably.
+        assert!(matches!(
+            assess_partition_create_target(&snap, "/dev/missing"),
+            TargetAssessment::Refused(_)
+        ));
+        // A held disk is refused.
+        let mut held = snap.clone();
+        held.devices.iter_mut().for_each(|device| {
+            if device.path == "/dev/vdb" {
+                device.holders = vec!["md0".to_string()];
+            }
+        });
+        assert!(matches!(
+            assess_partition_create_target(&held, "/dev/vdb"),
+            TargetAssessment::Refused(_)
+        ));
+        // A disk with a mounted partition is refused.
+        let mut mounted = snap.clone();
+        mounted.devices.push(DeviceIdentity {
+            name: "vdb1".to_string(),
+            path: "/dev/vdb1".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: Some("data-uuid".to_string()),
+            filesystem: Some("ext4".to_string()),
+            kind: "part".to_string(),
+            holders: vec![],
+        });
+        mounted.mounts.push(mount("/dev/vdb1", "/mnt/data"));
+        assert!(matches!(
+            assess_partition_create_target(&mounted, "/dev/vdb"),
+            TargetAssessment::Refused(_)
+        ));
+        // A disk with an active swap partition is refused.
+        let mut swap = snap.clone();
+        swap.devices.push(DeviceIdentity {
+            name: "vdb2".to_string(),
+            path: "/dev/vdb2".to_string(),
+            size_bytes: 1_073_741_824,
+            fs_uuid: None,
+            filesystem: Some("swap".to_string()),
+            kind: "part".to_string(),
+            holders: vec![],
+        });
+        swap.swap_paths.push("/dev/vdb2".to_string());
+        assert!(matches!(
+            assess_partition_create_target(&swap, "/dev/vdb"),
+            TargetAssessment::Refused(_)
+        ));
+        // Fail closed when the root disk cannot be determined.
+        let mut unknown_root = snap.clone();
+        unknown_root.mounts.retain(|mount| mount.target != "/");
+        unknown_root
+            .mounts
+            .push(mount("/dev/not-in-inventory", "/"));
+        assert!(matches!(
+            assess_partition_create_target(&unknown_root, "/dev/vdb"),
             TargetAssessment::Refused(_)
         ));
     }

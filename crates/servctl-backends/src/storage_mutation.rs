@@ -71,7 +71,7 @@ fn format_mkfs_command(filesystem: &str) -> Option<&'static str> {
 /// Disposable M4-N5 VM identity (ADR-0009 test isolation).
 const STORAGE_APPLY_TEST_VM_UUID: &str = "e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c";
 
-fn digest_bytes(bytes: &[u8]) -> String {
+pub(crate) fn digest_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hasher
@@ -81,7 +81,7 @@ fn digest_bytes(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn compute_request_digest(
+pub(crate) fn compute_request_digest(
     operation_type: &str,
     parameters: &BTreeMap<String, String>,
 ) -> Result<String, ServctlError> {
@@ -96,7 +96,7 @@ fn compute_request_digest(
 }
 
 /// Validate a device path without touching native state.
-fn validate_device_path(source: &str) -> Result<(), ServctlError> {
+pub(crate) fn validate_device_path(source: &str) -> Result<(), ServctlError> {
     let Some(name) = source.strip_prefix("/dev/") else {
         return Err(ServctlError::invalid_input(
             "storage source must be a device path below /dev",
@@ -201,7 +201,7 @@ impl FormatState {
 }
 
 pub struct StorageMutationBackend {
-    runner: Box<dyn CommandRunner>,
+    pub(crate) runner: Box<dyn CommandRunner>,
     pub(crate) root: PathBuf,
 }
 
@@ -379,7 +379,7 @@ impl StorageMutationBackend {
 
     /// Default-closed apply gate: test feature + disposable VM identity +
     /// disposable virtual media only (virtio or loop devices).
-    fn apply_gate_allowed(&self, source: &str) -> bool {
+    pub(crate) fn apply_gate_allowed(&self, source: &str) -> bool {
         if !self.test_vm_identity_matches() {
             return false;
         }
@@ -387,7 +387,7 @@ impl StorageMutationBackend {
         name.starts_with("vd") || name.starts_with("loop")
     }
 
-    fn require_apply_gate(&self, source: &str) -> Result<(), ServctlError> {
+    pub(crate) fn require_apply_gate(&self, source: &str) -> Result<(), ServctlError> {
         if !self.apply_gate_allowed(source) {
             return Err(ServctlError::unsupported(
                 "storage apply is refused in this build; the storage-apply-test feature, the disposable VM identity, and virtio/loop virtual media are required",

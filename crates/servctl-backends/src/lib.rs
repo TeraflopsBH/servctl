@@ -12,6 +12,7 @@ mod packages_repository;
 mod storage;
 mod storage_fstab;
 mod storage_mutation;
+mod storage_partition;
 mod system;
 mod systemd;
 mod systemd_mutation;
@@ -36,6 +37,9 @@ pub use storage::StorageBackend;
 pub use storage_fstab::StorageFstabBackend;
 pub use storage_mutation::{
     STORAGE_MOUNT_OPERATION, STORAGE_UNMOUNT_OPERATION, StorageMutationBackend,
+};
+pub use storage_partition::{
+    STORAGE_PARTITION_CREATE_OPERATION, STORAGE_PARTITION_DELETE_OPERATION, StoragePartitionBackend,
 };
 pub use system::SystemInfoBackend;
 pub use systemd::SystemdBackend;

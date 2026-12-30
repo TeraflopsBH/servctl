@@ -1,4 +1,4 @@
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
@@ -42,6 +42,21 @@ pub(crate) trait CommandRunner {
     fn run_sensitive(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
         self.run(request)
     }
+
+    /// Run a native command with stdin input (for tools that read scripts
+    /// from stdin, such as sfdisk). The default is for fixture runners that
+    /// do not support input; the native implementation pipes the input to
+    /// the child and closes stdin afterwards.
+    fn run_with_input(
+        &self,
+        _request: CommandRequest,
+        input: &[u8],
+    ) -> Result<CommandOutput, ServctlError> {
+        let _ = input;
+        Err(ServctlError::unsupported(
+            "this command runner does not support stdin input",
+        ))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -69,15 +84,27 @@ impl NativeReadOperation {
 }
 
 impl NativeCommandRunner {
+    /// Maximum stdin payload piped to a native command (64 KiB; partition
+    /// table scripts are far smaller).
+    const MAX_STDIN_BYTES: usize = 64 * 1024;
+
     fn run_impl(
         &self,
         request: CommandRequest,
+        input: Option<&[u8]>,
         kill_on_timeout: bool,
     ) -> Result<CommandOutput, ServctlError> {
         if request.program.is_relative() {
             return Err(ServctlError::invalid_input(
                 "native command program must be an absolute path",
             ));
+        }
+        if let Some(input) = input {
+            if input.len() > Self::MAX_STDIN_BYTES {
+                return Err(ServctlError::invalid_input(
+                    "native command stdin input exceeds the size limit",
+                ));
+            }
         }
 
         let max_output_bytes = request.max_output_bytes;
@@ -89,7 +116,11 @@ impl NativeCommandRunner {
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
             .env("LC_ALL", "C")
             .current_dir("/")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
@@ -101,6 +132,20 @@ impl NativeCommandRunner {
                 request.program.display()
             ))
         })?;
+
+        // Pipe the stdin script to the child and close stdin so the tool
+        // sees end-of-file after the input.
+        if let Some(input) = input {
+            let mut stdin = child.stdin.take().ok_or_else(|| {
+                ServctlError::internal("native command stdin pipe was not created")
+            })?;
+            if let Err(error) = stdin.write_all(input) {
+                terminate(&mut child);
+                return Err(ServctlError::execution(format!(
+                    "unable to write native command stdin: {error}"
+                )));
+            }
+        }
 
         let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
         else {
@@ -215,11 +260,19 @@ impl NativeCommandRunner {
 
 impl CommandRunner for NativeCommandRunner {
     fn run(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
-        self.run_impl(request, true)
+        self.run_impl(request, None, true)
     }
 
     fn run_sensitive(&self, request: CommandRequest) -> Result<CommandOutput, ServctlError> {
-        self.run_impl(request, false)
+        self.run_impl(request, None, false)
+    }
+
+    fn run_with_input(
+        &self,
+        request: CommandRequest,
+        input: &[u8],
+    ) -> Result<CommandOutput, ServctlError> {
+        self.run_impl(request, Some(input), true)
     }
 }
 
