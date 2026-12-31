@@ -331,6 +331,145 @@ fn read_operation_for_id(id: &str) -> Option<ReadOperation> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OperationCategory {
+    System,
+    Network,
+    Storage,
+    Packages,
+    Accounts,
+    Operations,
+    Api,
+    Diagnostics,
+}
+
+impl OperationCategory {
+    fn title(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Network => "Network",
+            Self::Storage => "Storage",
+            Self::Packages => "Packages",
+            Self::Accounts => "Accounts",
+            Self::Operations => "Operations",
+            Self::Api => "API",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+}
+
+fn category_for_id(id: &str) -> OperationCategory {
+    match id.split(' ').next() {
+        Some("system") => OperationCategory::System,
+        Some("network") => OperationCategory::Network,
+        Some("storage") => OperationCategory::Storage,
+        Some("packages") => OperationCategory::Packages,
+        Some("accounts") => OperationCategory::Accounts,
+        Some("operations") => OperationCategory::Operations,
+        Some("api") => OperationCategory::Api,
+        _ => OperationCategory::Diagnostics,
+    }
+}
+
+/// Group related read and mutation operations together while keeping their
+/// display names unchanged.
+fn operation_family(id: &str) -> &str {
+    match id {
+        "network route set" => "network routes",
+        "storage mount" => "storage mounts",
+        "storage quota set" => "storage quotas",
+        "storage subvolume create" | "storage subvolume delete" => "storage subvolumes",
+        "packages repository add" | "packages repository remove" => "packages repositories",
+        "operations history"
+        | "operations reconcile"
+        | "operations recover"
+        | "operations show" => "operations",
+        _ => {
+            for suffix in [
+                " serve-https",
+                " serve-http",
+                " restart",
+                " disable",
+                " enable",
+                " create",
+                " delete",
+                " modify",
+                " remove",
+                " add",
+                " start",
+                " stop",
+                " set",
+                " install",
+                " upgrade",
+                " refresh",
+                " recover",
+                " reconcile",
+                " show",
+                " serve",
+            ] {
+                if let Some(family) = id.strip_suffix(suffix) {
+                    return family;
+                }
+            }
+            id
+        }
+    }
+}
+
+fn operation_read_rank(id: &str) -> u8 {
+    if read_operation_for_id(id).is_some()
+        || matches!(id, "system hostname" | "operations history" | "doctor")
+    {
+        0
+    } else {
+        1
+    }
+}
+
+fn operation_sort_key(item: &OperationItem) -> (OperationCategory, &str, u8, &str) {
+    (
+        category_for_id(item.id),
+        operation_family(item.id),
+        operation_read_rank(item.id),
+        item.id,
+    )
+}
+
+/// Return a deterministic category → family → read-before-mutation ordering.
+fn ordered_operations() -> Vec<OperationItem> {
+    let mut operations = OPERATIONS.to_vec();
+    operations.sort_by(|left, right| operation_sort_key(left).cmp(&operation_sort_key(right)));
+    operations
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OperationListRow {
+    Category(&'static str),
+    Operation(String),
+}
+
+/// Build display rows and the mapping from sorted operation index to list row.
+/// Category headers are not selectable operations.
+fn operation_list_model() -> (Vec<OperationListRow>, Vec<usize>) {
+    let operations = ordered_operations();
+    let mut rows = Vec::new();
+    let mut operation_rows = Vec::new();
+    let mut current_category = None;
+    for item in &operations {
+        let category = category_for_id(item.id);
+        if current_category != Some(category) {
+            rows.push(OperationListRow::Category(category.title()));
+            current_category = Some(category);
+        }
+        operation_rows.push(rows.len());
+        rows.push(OperationListRow::Operation(format!(
+            "{} — {}",
+            item.id, item.summary
+        )));
+    }
+    (rows, operation_rows)
+}
+
 /// Execute one read operation through the same module and backend registries
 /// the CLI uses, with a local read context granting read capabilities.
 fn execute_read(operation: ReadOperation) -> Result<ReadOutput, ServctlError> {
@@ -654,7 +793,7 @@ impl App {
     }
 
     pub fn next(&mut self) {
-        if self.selected + 1 < OPERATIONS.len() {
+        if self.selected + 1 < ordered_operations().len() {
             self.selected += 1;
         }
     }
@@ -738,7 +877,8 @@ impl App {
     }
 
     fn select(&mut self) {
-        let id = OPERATIONS[self.selected].id;
+        let operations = ordered_operations();
+        let id = operations[self.selected].id;
         if let Some(kind) = MutationKind::from_id(id) {
             self.input.clear();
             self.modify_name.clear();
@@ -757,7 +897,7 @@ impl App {
         if let Some(operation) = read_operation_for_id(id) {
             self.run_read(operation);
         } else {
-            let item = &OPERATIONS[self.selected];
+            let item = &operations[self.selected];
             self.status = format!("run '{}' with the servctl CLI for JSON output", item.id);
         }
     }
@@ -1606,9 +1746,17 @@ impl App {
             )
             .block(Block::default().borders(Borders::ALL).title("servctl"));
         frame.render_widget(header, area[0]);
-        let items: Vec<ListItem> = OPERATIONS
-            .iter()
-            .map(|item| ListItem::new(format!("{} — {}", item.id, item.summary)))
+        let (rows, operation_rows) = operation_list_model();
+        let items: Vec<ListItem> = rows
+            .into_iter()
+            .map(|row| match row {
+                OperationListRow::Category(title) => ListItem::new(title).style(
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                OperationListRow::Operation(text) => ListItem::new(text),
+            })
             .collect();
         let list = List::new(items)
             .block(Block::default().borders(Borders::ALL).title("Operations"))
@@ -1618,7 +1766,8 @@ impl App {
                     .bg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             );
-        list_state.select(Some(self.selected));
+        let selected_row = operation_rows.get(self.selected).copied().unwrap_or(0);
+        list_state.select(Some(selected_row));
         frame.render_stateful_widget(list, area[1], list_state);
         let footer_text = if self.status.is_empty() {
             "Up/Down move · Enter select · q/Esc quit".to_string()
@@ -1670,8 +1819,8 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn render_to_string(app: &App) -> String {
-        let backend = TestBackend::new(70, 20);
+    fn render_to_string_sized(app: &App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         let mut state = ListState::default();
         terminal
@@ -1679,6 +1828,10 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         buffer.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    fn render_to_string(app: &App) -> String {
+        render_to_string_sized(app, 70, 20)
     }
 
     #[test]
@@ -1703,13 +1856,17 @@ mod tests {
         let mut app = App::new("0.1.0");
         app.previous();
         assert_eq!(app.selected, 0);
-        for _ in 0..OPERATIONS.len() {
+        for _ in 0..ordered_operations().len() {
             app.next();
         }
-        assert_eq!(app.selected, OPERATIONS.len() - 1, "selection must clamp");
+        assert_eq!(
+            app.selected,
+            ordered_operations().len() - 1,
+            "selection must clamp"
+        );
         // Doctor remains a composition entry without a read operation, so it
         // keeps the CLI hint instead of executing through the read engine.
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "doctor")
             .unwrap();
@@ -1721,7 +1878,7 @@ mod tests {
     #[test]
     fn read_operation_selection_executes_through_shared_engine() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "system info")
             .unwrap();
@@ -1798,7 +1955,7 @@ mod tests {
     #[test]
     fn hostname_set_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "system hostname set")
             .unwrap();
@@ -1818,7 +1975,7 @@ mod tests {
     #[test]
     fn plan_preview_renders_detail_and_escape_returns() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "system hostname set")
             .unwrap();
@@ -1895,7 +2052,7 @@ mod tests {
     #[test]
     fn service_mutation_entry_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "system services start")
             .unwrap();
@@ -1915,7 +2072,7 @@ mod tests {
     #[test]
     fn account_create_entry_opens_input_and_escape_cancels() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "accounts user create")
             .unwrap();
@@ -1930,7 +2087,7 @@ mod tests {
     #[test]
     fn account_modify_walks_username_field_value_steps() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "accounts user modify")
             .unwrap();
@@ -1961,7 +2118,7 @@ mod tests {
     #[test]
     fn account_modify_rejects_unknown_field() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "accounts user modify")
             .unwrap();
@@ -2031,7 +2188,7 @@ mod tests {
     #[test]
     fn history_opens_detail_view() {
         let mut app = App::new("0.1.0");
-        app.selected = OPERATIONS
+        app.selected = ordered_operations()
             .iter()
             .position(|item| item.id == "operations history")
             .unwrap();
@@ -2054,5 +2211,83 @@ mod tests {
             text.contains("phase: recovery_required"),
             "missing line: {text}"
         );
+    }
+
+    #[test]
+    fn operations_are_sorted_by_category_family_and_read_first() {
+        let operations = ordered_operations();
+        assert!(
+            operations
+                .windows(2)
+                .all(|pair| { operation_sort_key(&pair[0]) <= operation_sort_key(&pair[1]) })
+        );
+        for (read, mutation) in [
+            ("system hostname", "system hostname set"),
+            ("system services", "system services disable"),
+            ("network routes", "network route set"),
+            ("storage mounts", "storage mount"),
+            ("storage quotas", "storage quota set"),
+            ("packages repositories", "packages repository add"),
+        ] {
+            let read_index = operations.iter().position(|item| item.id == read).unwrap();
+            let mutation_index = operations
+                .iter()
+                .position(|item| item.id == mutation)
+                .unwrap();
+            assert!(
+                read_index < mutation_index,
+                "{read} should precede {mutation}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_model_has_category_headers_and_operation_row_mapping() {
+        let (rows, operation_rows) = operation_list_model();
+        let categories: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                OperationListRow::Category(title) => Some(*title),
+                OperationListRow::Operation(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            categories,
+            vec![
+                "System",
+                "Network",
+                "Storage",
+                "Packages",
+                "Accounts",
+                "Operations",
+                "API",
+                "Diagnostics",
+            ]
+        );
+        assert_eq!(operation_rows.len(), ordered_operations().len());
+        for row_index in operation_rows {
+            assert!(matches!(&rows[row_index], OperationListRow::Operation(_)));
+        }
+    }
+
+    #[test]
+    fn rendered_list_contains_every_category_section() {
+        let app = App::new("0.1.0");
+        let text = render_to_string_sized(&app, 120, 80);
+        for category in [
+            "System",
+            "Network",
+            "Storage",
+            "Packages",
+            "Accounts",
+            "Operations",
+            "API",
+            "Diagnostics",
+        ] {
+            assert!(
+                text.contains(category),
+                "missing category {category}: {text}"
+            );
+        }
     }
 }
