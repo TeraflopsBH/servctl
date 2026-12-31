@@ -385,6 +385,8 @@ pub enum View {
     Input,
     /// Rendered plan awaiting an explicit Enter confirmation to apply.
     Plan,
+    /// Search/filter mode for detail view lines.
+    Search,
 }
 
 /// The mutation a TUI input field collects a value for.
@@ -626,6 +628,10 @@ pub struct App {
     pub input_kind: Option<MutationKind>,
     pub pending: Option<PendingMutation>,
     pub modify_name: String,
+    /// Search query for filtering detail view lines.
+    pub search_query: String,
+    /// Original unfiltered detail lines (before search filtering).
+    pub original_detail_lines: Vec<String>,
 }
 
 impl App {
@@ -642,6 +648,8 @@ impl App {
             input_kind: None,
             pending: None,
             modify_name: String::new(),
+            search_query: String::new(),
+            original_detail_lines: Vec::new(),
         }
     }
 
@@ -671,6 +679,30 @@ impl App {
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.quit = true;
+                }
+                KeyCode::Char('/') => {
+                    self.search_query.clear();
+                    self.view = View::Search;
+                }
+                _ => {}
+            },
+            View::Search => match key.code {
+                KeyCode::Esc => {
+                    self.search_query.clear();
+                    self.apply_search();
+                    self.view = View::Detail;
+                }
+                KeyCode::Enter => {
+                    self.apply_search();
+                    self.view = View::Detail;
+                }
+                KeyCode::Backspace => {
+                    self.search_query.pop();
+                    self.apply_search();
+                }
+                KeyCode::Char(c) => {
+                    self.search_query.push(c);
+                    self.apply_search();
                 }
                 _ => {}
             },
@@ -734,38 +766,59 @@ impl App {
     /// uses and render its typed output as JSON in the detail view. The TUI
     /// still never executes mutations itself.
     fn run_read(&mut self, operation: ReadOperation) {
-        self.detail_title = operation.id().to_string();
-        self.detail_lines = match execute_read(operation) {
+        let lines = match execute_read(operation) {
             Ok(output) => format_read_output(&output),
             Err(error) => error_lines(&error),
         };
+        self.set_detail(operation.id().to_string(), lines);
+    }
+
+    /// Set the detail view content, storing original lines for search filtering.
+    fn set_detail(&mut self, title: String, lines: Vec<String>) {
+        self.detail_title = title;
+        self.original_detail_lines = lines.clone();
+        self.detail_lines = lines;
+        self.search_query.clear();
         self.view = View::Detail;
+    }
+
+    /// Apply the current search query to filter detail lines.
+    fn apply_search(&mut self) {
+        if self.search_query.is_empty() {
+            self.detail_lines = self.original_detail_lines.clone();
+        } else {
+            let query = self.search_query.to_lowercase();
+            self.detail_lines = self
+                .original_detail_lines
+                .iter()
+                .filter(|line| line.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+        }
     }
 
     /// Show current hostname using the lenient display read.
     fn show_hostname(&mut self) {
-        self.detail_title = "system hostname".to_string();
-        self.detail_lines = match HostnameBackend::new().read_hostname_display() {
+        let lines = match HostnameBackend::new().read_hostname_display() {
             Ok(state) => vec![
                 format!("Static hostname: {}", state.static_hostname),
                 format!("Kernel hostname: {}", state.kernel_hostname),
             ],
             Err(error) => error_lines(&error),
         };
-        self.view = View::Detail;
+        self.set_detail("system hostname".to_string(), lines);
     }
 
     /// Render the read-only durable operation history through the same core
     /// store the CLI uses, preserving its exact success/error split.
     fn show_history(&mut self) {
         let mut store = FileOperationStore::new(FileStatePaths::default());
-        self.detail_title = "operations history".to_string();
-        self.detail_lines = match store.list_operations() {
+        let lines = match store.list_operations() {
             Ok(records) if records.is_empty() => vec!["no operation records".to_string()],
             Ok(records) => records.iter().flat_map(record_lines).collect(),
             Err(error) => error_lines(&error),
         };
-        self.view = View::Detail;
+        self.set_detail("operations history".to_string(), lines);
     }
 
     /// Handle Enter in the input view. Account modify is a three-step form
@@ -1346,7 +1399,7 @@ impl App {
     pub fn render(&self, frame: &mut Frame, list_state: &mut ListState) {
         match self.view {
             View::List => self.render_list(frame, list_state),
-            View::Detail | View::Plan => {
+            View::Detail | View::Plan | View::Search => {
                 let area = Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
                     .split(frame.area());
                 let detail = Paragraph::new(self.detail_lines.join("\n")).block(
@@ -1357,12 +1410,22 @@ impl App {
                 frame.render_widget(detail, area[0]);
                 let footer_text = if self.view == View::Plan {
                     "Enter apply · Esc cancel"
+                } else if self.view == View::Search {
+                    "Type to filter · Enter apply · Esc clear"
                 } else {
-                    "Esc back · q quit"
+                    "Esc back · / search · q quit"
                 };
                 let footer = Paragraph::new(footer_text)
                     .block(Block::default().borders(Borders::ALL).title("help"));
                 frame.render_widget(footer, area[1]);
+                // Show search query in the detail title when searching
+                if self.view == View::Search {
+                    let search_title =
+                        format!("{} [filter: {}]", self.detail_title, self.search_query);
+                    let search_block = Paragraph::new(self.detail_lines.join("\n"))
+                        .block(Block::default().borders(Borders::ALL).title(search_title));
+                    frame.render_widget(search_block, area[0]);
+                }
             }
             View::Input => {
                 let area = Layout::vertical([Constraint::Length(3), Constraint::Length(3)])
