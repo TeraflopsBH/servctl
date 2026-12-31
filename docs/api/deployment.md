@@ -61,6 +61,8 @@ private_key_path = "/etc/servctl/tls/server-key.pem"
 client_ca_path = "/etc/servctl/tls/ca-cert.pem"
 # Optional override; wildcard addresses are refused by default:
 # allow_wildcard_bind = true
+# Optional explicit opt-in for remote journal list/show requests:
+# allow_remote_journal_reads = true
 ```
 
 Start the listener:
@@ -80,6 +82,7 @@ servctl --config /etc/servctl/servctl.toml api serve-https \
 | `private_key_path` | When enabled | PEM private key. |
 | `client_ca_path` | No | PEM CA bundle for mTLS client certificate verification. When set, client certificates are required; when absent, bearer tokens are the fallback over validated TLS. |
 | `allow_wildcard_bind` | No | Allow `0.0.0.0` or `[::]` bind. Default: `false`. |
+| `allow_remote_journal_reads` | No | Explicitly allow remote `GET /v1/operations` and `GET /v1/operations/{id}`. Default: `false` (HTTP 403). |
 
 ### Authentication and remote scope
 
@@ -87,7 +90,7 @@ servctl --config /etc/servctl/servctl.toml api serve-https \
 - **Bearer token (fallback):** when `client_ca_path` is absent, the token from `--token-file` is used over validated TLS.
 - TLS 1.3 is the minimum protocol version; TLS 1.2 handshakes are refused.
 - Cross-origin requests from non-loopback origins are refused on the remote transport.
-- Remote journal reads (`GET /v1/operations` and `GET /v1/operations/{id}`) are refused by the current remote middleware with HTTP 403. Do not rely on `allow_remote_journal_reads` to enable them in v0.7.0.
+- Remote journal reads (`GET /v1/operations` and `GET /v1/operations/{id}`) are refused with HTTP 403 by default. Set `allow_remote_journal_reads = true` to opt in explicitly; authentication and origin/Host checks still apply.
 - Wrong tokens are refused with HTTP 401; bearer tokens are not written to logs.
 
 ## Mutation confirmation contract

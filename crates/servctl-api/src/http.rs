@@ -144,6 +144,8 @@ pub struct HttpState {
     /// traffic has additional scope restrictions (ADR-0015): journal reads
     /// are excluded by default and origin/Host checks are enforced.
     pub remote: bool,
+    /// Explicit ADR-0015 opt-in for remote journal list/show requests.
+    allow_remote_journal_reads: bool,
 }
 
 impl HttpState {
@@ -173,7 +175,15 @@ impl HttpState {
             last_token_digest: Arc::new(Mutex::new(None)),
             pending: Arc::new(Semaphore::new(HTTP_MAX_PENDING_REQUESTS)),
             remote,
+            allow_remote_journal_reads: false,
         }
+    }
+
+    /// Apply the operator's explicit remote journal-read policy. The default
+    /// remains deny; this builder is used only by the remote TLS listener.
+    pub fn with_remote_journal_policy(mut self, allow: bool) -> Self {
+        self.allow_remote_journal_reads = allow;
+        self
     }
 
     /// Fixed-window rate limit for one client address. Once the map grows
@@ -338,12 +348,11 @@ async fn remote_scope_middleware(
         return next.run(request).await;
     }
     let path = request.uri().path();
-    // Journal reads are excluded from the default remote scope.
+    // Journal reads are excluded from the default remote scope. An explicit
+    // operator opt-in allows them while preserving authentication and the
+    // origin/Host checks below.
     let is_journal_read = path == "/v1/operations" || path.starts_with("/v1/operations/");
-    if is_journal_read {
-        // Check if the operator explicitly allowed remote journal reads.
-        // The config is available through the executor; for now, refuse
-        // by default and log the attempt.
+    if is_journal_read && !state.allow_remote_journal_reads {
         auth_log("failure", "remote-journal-read-refused", peer_ip(&request));
         return error_response(
             StatusCode::FORBIDDEN,
@@ -868,6 +877,7 @@ pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(
         ServctlError::invalid_input("remote_tls.private_key_path is required when enabled")
     })?;
     let client_ca = remote.client_ca_path.as_deref().map(Path::new);
+    let allow_remote_journal_reads = remote.allow_remote_journal_reads;
 
     let tls_config = load_tls_server_config(Path::new(cert_path), Path::new(key_path), client_ca)?;
     let acceptor = TlsAcceptor::from(tls_config);
@@ -881,7 +891,8 @@ pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(
         token_file,
         HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE,
         true,
-    );
+    )
+    .with_remote_journal_policy(allow_remote_journal_reads);
     let app = router(state);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -931,6 +942,15 @@ mod tests {
             builder = builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"));
         }
         builder.body(Body::from(payload.to_string())).unwrap()
+    }
+
+    fn journal_request(token: &str) -> HttpRequest<Body> {
+        HttpRequest::builder()
+            .method("GET")
+            .uri("/v1/operations")
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
     }
 
     /// Build a request carrying a specific peer address, for per-client rate
@@ -1006,6 +1026,34 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
                 let envelope = body_json(response).await;
                 assert_eq!(envelope["error"]["code"], "authorization_denied");
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn remote_journal_reads_require_explicit_opt_in() {
+        let executor = Executor::new(Config::default()).unwrap();
+        let (sender, receiver) = executor_channel();
+        let (mut state, directory) = test_state(sender, 100);
+        state.remote = true;
+        let denied_app = router(state.clone().with_remote_journal_policy(false));
+        let allowed_app = router(state.with_remote_journal_policy(true));
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        local
+            .run_until(async move {
+                let response = denied_app
+                    .oneshot(journal_request(TEST_TOKEN))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+                let response = allowed_app
+                    .oneshot(journal_request(TEST_TOKEN))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
             })
             .await;
         let _ = std::fs::remove_dir_all(&directory);

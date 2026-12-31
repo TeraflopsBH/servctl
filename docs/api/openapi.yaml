@@ -18,7 +18,8 @@ info:
       `[remote_tls]` config): TLS 1.3 minimum on an operator-supplied
       non-loopback address. mTLS client certificates (preferred) or bearer
       token fallback. Wildcard binds refused by default; remote journal
-      reads are refused by the current remote middleware.
+      reads are refused by default unless `allow_remote_journal_reads = true`
+      is explicitly configured.
 
     Every request is re-authorized executor-side. Clients never submit plans,
     digests, or confirmation tokens. Mutation requests carry an explicit
