@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: servctl local API
-  version: 0.1.0
+  version: 0.7.0
   description: |
-    Optional servctl management API (ADR-0014, M6; remote TLS per ADR-0015).
+    Optional servctl management API for v0.7.0.
     Three transports exist:
 
     - Unix socket (`servctl api serve --socket PATH`): length-prefixed JSON
@@ -18,7 +18,7 @@ info:
       `[remote_tls]` config): TLS 1.3 minimum on an operator-supplied
       non-loopback address. mTLS client certificates (preferred) or bearer
       token fallback. Wildcard binds refused by default; remote journal
-      reads excluded unless explicitly opted in.
+      reads are refused by the current remote middleware.
 
     Every request is re-authorized executor-side. Clients never submit plans,
     digests, or confirmation tokens. Mutation requests carry an explicit
@@ -32,7 +32,7 @@ servers:
   - url: http://127.0.0.1:8089
     description: Authenticated loopback HTTP transport (example address)
   - url: https://192.168.1.10:8443
-    description: Remote TLS transport (ADR-0015, opt-in; example address)
+    description: Remote TLS transport (explicit opt-in; example address)
 security:
   - bearerAuth: []
   - mtlsAuth: []
@@ -103,7 +103,7 @@ components:
       description: Token from a root-only file (mode 0600, at least 32 characters)
     mtlsAuth:
       type: mutualTLS
-      description: Client certificate signed by the configured CA (remote TLS transport, ADR-0015)
+      description: Client certificate signed by the configured CA (remote TLS transport)
   schemas:
     ApiRequest:
       type: object

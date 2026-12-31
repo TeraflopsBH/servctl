@@ -81,23 +81,20 @@ servctl storage quota set /home 10G --dry-run
 servctl --tui
 ```
 
-The TUI provides a plan → confirm → apply flow for all operations. Use arrow keys to navigate, Enter to confirm, Esc to cancel.
+The TUI provides an interactive operation browser and a plan → confirm → apply flow for supported operations. Some CLI-only operations remain CLI hints or fallback output; use the CLI for those. Press `/` in a detail view to filter its lines.
 
 ## Documentation
 
-- **[User Guide](docs/user-guide.md)** — comprehensive installation, usage, and recovery guide
-- **[API Documentation](docs/api/)** — OpenAPI spec and deployment guide
-- **[Architecture](docs/architecture/)** — design contracts and adapter documentation
-- **[ADRs](docs/adr/)** — architecture decision records
-- **[Development](docs/development/)** — plans, change history, and contributor info
-- **[Release Notes](docs/release/)** — support matrix and release notes
+- **[User Guide](docs/user-guide.md)** — installation, command reference, usage, and recovery guide
+- **[API Documentation](docs/api/)** — OpenAPI specification and deployment guide
+- **[v0.7.0 Release Notes](docs/release/v0.7.0-notes.md)** — current features, platforms, and release assets
 
 ## Supported platforms
 
 - **Debian 13 (trixie)**: amd64, arm64
 - **MSRV**: Rust 1.85.0
 
-See the [support matrix](docs/release/support-matrix.md) for detailed backend and operation support.
+See the [v0.7.0 release notes](docs/release/v0.7.0-notes.md#supported-platforms) for current platform and artifact details.
 
 ## License
 
@@ -105,4 +102,4 @@ MIT License — see [LICENSE](LICENSE).
 
 ## Security
 
-servctl is designed with safety as a first-class concern. See the [security documentation](docs/security/) for the API threat model and security review records.
+servctl is designed with safety as a first-class concern. See the [API deployment guide](docs/api/deployment.md) for transport authentication and remote-access controls.
