@@ -293,9 +293,126 @@ pub fn format_read_output(output: &servctl_core::ReadOutput) -> Vec<String> {
             }
             lines
         }
-        _ => {
-            // Fallback for variants not yet formatted
-            vec!["(output format not yet available in TUI — use CLI with --json)".to_string()]
+        ReadOutput::PackagesRepositories(repositories) => {
+            if repositories.is_empty() {
+                return vec!["no APT repositories found".to_string()];
+            }
+            let mut lines = vec![format!("APT repositories ({}):", repositories.len())];
+            for repository in repositories {
+                lines.push(format!(
+                    "  {} ({})",
+                    repository.source_file, repository.location
+                ));
+                lines.push(format!("    types: {}", repository.types.join(", ")));
+                lines.push(format!("    uris: {}", repository.uris.join(", ")));
+                lines.push(format!("    suites: {}", repository.suites.join(", ")));
+                lines.push(format!(
+                    "    components: {}",
+                    repository.components.join(", ")
+                ));
+                lines.push(format!(
+                    "    signed-by: {}",
+                    repository.signed_by.as_deref().unwrap_or("-")
+                ));
+            }
+            lines
+        }
+        ReadOutput::NetworkFirewall(tables) => {
+            if tables.is_empty() {
+                return vec!["no firewall tables found".to_string()];
+            }
+            let mut lines = vec![format!("Firewall tables ({}):", tables.len())];
+            for table in tables {
+                lines.push(format!("  {} (family {})", table.name, table.family));
+                for chain in &table.chains {
+                    lines.push(format!(
+                        "    {} hook={} priority={} policy={}",
+                        chain.name,
+                        chain.hook.as_deref().unwrap_or("-"),
+                        chain
+                            .priority
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        chain.policy.as_deref().unwrap_or("-")
+                    ));
+                    for rule in &chain.rules {
+                        lines.push(format!(
+                            "      rule handle={} {}",
+                            rule.handle
+                                .map(|value| value.to_string())
+                                .unwrap_or_else(|| "-".to_string()),
+                            rule.description
+                        ));
+                    }
+                }
+            }
+            lines
+        }
+        ReadOutput::NetworkVirtualDevices(devices) => {
+            if devices.is_empty() {
+                return vec!["no virtual devices found".to_string()];
+            }
+            let mut lines = vec![format!("Virtual devices ({}):", devices.len())];
+            for device in devices {
+                let properties = device
+                    .properties
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                lines.push(format!(
+                    "  {} kind={} mac={} mtu={} state={} properties={}",
+                    device.name,
+                    device.kind,
+                    device.mac,
+                    device.mtu,
+                    device.operstate,
+                    if properties.is_empty() {
+                        "-".to_string()
+                    } else {
+                        properties
+                    }
+                ));
+            }
+            lines
+        }
+        ReadOutput::StorageQuotas(quotas) => {
+            if quotas.is_empty() {
+                return vec!["no quota records found".to_string()];
+            }
+            let mut lines = vec![format!("Quota records ({}):", quotas.len())];
+            for quota in quotas {
+                lines.push(format!(
+                    "  {} {} {} flags={}",
+                    quota.target, quota.principal_kind, quota.name, quota.flags
+                ));
+                lines.push(format!(
+                    "    blocks used={} soft={} hard={} (1K blocks)",
+                    quota.block_used, quota.block_soft, quota.block_hard
+                ));
+                lines.push(format!(
+                    "    inodes used={} soft={} hard={}",
+                    quota.inode_used, quota.inode_soft, quota.inode_hard
+                ));
+            }
+            lines
+        }
+        ReadOutput::StorageSubvolumes(entries) => {
+            if entries.is_empty() {
+                return vec!["no subvolumes or snapshots found".to_string()];
+            }
+            let mut lines = vec![format!("Subvolumes and snapshots ({}):", entries.len())];
+            for entry in entries {
+                lines.push(format!(
+                    "  {} {} id={} path={} snapshot={}",
+                    entry.target,
+                    entry.filesystem,
+                    entry.id.as_deref().unwrap_or("-"),
+                    entry.path,
+                    entry.snapshot
+                ));
+            }
+            lines
         }
     }
 }
@@ -478,6 +595,110 @@ mod tests {
         assert!(
             !text.contains("recovery_error"),
             "unexpected recovery error: {text}"
+        );
+    }
+
+    #[test]
+    fn remaining_read_outputs_have_structured_renderers() {
+        fn check(output: servctl_core::ReadOutput, expected: &[&str]) {
+            let text = format_read_output(&output).join("\n");
+            for value in expected {
+                assert!(text.contains(value), "missing {value}: {text}");
+            }
+            assert!(
+                !text.contains("not yet available"),
+                "fallback remains: {text}"
+            );
+        }
+
+        check(
+            servctl_core::ReadOutput::PackagesRepositories(vec![servctl_core::RepositoryEntry {
+                source_file: "/etc/apt/sources.list.d/example.list".to_string(),
+                location: "line 1".to_string(),
+                types: vec!["deb".to_string()],
+                uris: vec!["https://example.invalid/debian".to_string()],
+                suites: vec!["stable".to_string()],
+                components: vec!["main".to_string()],
+                signed_by: Some("/etc/apt/keyrings/example.gpg".to_string()),
+            }]),
+            &[
+                "APT repositories (1):",
+                "example.list",
+                "https://example.invalid/debian",
+                "signed-by: /etc/apt/keyrings/example.gpg",
+            ],
+        );
+        check(
+            servctl_core::ReadOutput::NetworkFirewall(vec![servctl_core::FirewallTable {
+                name: "filter".to_string(),
+                family: "inet".to_string(),
+                chains: vec![servctl_core::FirewallChain {
+                    name: "input".to_string(),
+                    hook: Some("input".to_string()),
+                    priority: Some(0),
+                    policy: Some("accept".to_string()),
+                    rules: vec![servctl_core::FirewallRule {
+                        handle: Some(42),
+                        description: "ip dport 443 accept".to_string(),
+                    }],
+                }],
+            }]),
+            &[
+                "Firewall tables (1):",
+                "filter (family inet)",
+                "input hook=input priority=0 policy=accept",
+                "rule handle=42 ip dport 443 accept",
+            ],
+        );
+        check(
+            servctl_core::ReadOutput::NetworkVirtualDevices(vec![servctl_core::VirtualDevice {
+                name: "br0".to_string(),
+                kind: "bridge".to_string(),
+                mac: "02:00:00:00:00:01".to_string(),
+                mtu: 1500,
+                operstate: "up".to_string(),
+                properties: BTreeMap::from([("parent".to_string(), "eth0".to_string())]),
+            }]),
+            &[
+                "Virtual devices (1):",
+                "br0 kind=bridge",
+                "mtu=1500",
+                "properties=parent=eth0",
+            ],
+        );
+        check(
+            servctl_core::ReadOutput::StorageQuotas(vec![servctl_core::QuotaEntry {
+                target: "/mnt/data".to_string(),
+                principal_kind: "user".to_string(),
+                name: "alice".to_string(),
+                flags: "--".to_string(),
+                block_used: 10,
+                block_soft: 20,
+                block_hard: 30,
+                inode_used: 1,
+                inode_soft: 2,
+                inode_hard: 3,
+            }]),
+            &[
+                "Quota records (1):",
+                "/mnt/data user alice",
+                "blocks used=10 soft=20 hard=30",
+                "inodes used=1 soft=2 hard=3",
+            ],
+        );
+        check(
+            servctl_core::ReadOutput::StorageSubvolumes(vec![servctl_core::SubvolumeEntry {
+                target: "/mnt/btrfs".to_string(),
+                filesystem: "btrfs".to_string(),
+                id: Some("256".to_string()),
+                path: "@data".to_string(),
+                snapshot: true,
+            }]),
+            &[
+                "Subvolumes and snapshots (1):",
+                "/mnt/btrfs btrfs id=256",
+                "path=@data snapshot=true",
+            ],
         );
     }
 }
