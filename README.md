@@ -28,15 +28,17 @@ servctl manages the core aspects of a Linux server:
 
 ### Install
 
-Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) using the GitHub CLI (`gh`). Omitting the tag downloads from the latest release automatically:
+Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) using `wget` and standard Debian tools. No GitHub CLI or manual version edit is needed:
 
 ```sh
-# Download and install the .deb package (amd64)
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_amd64.deb' --output servctl-amd64.deb
+# Resolve the latest amd64 package URL and install it
+URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_amd64\.deb' | head -1)
+wget -q "$URL" -O servctl-amd64.deb
 sudo apt install ./servctl-amd64.deb
 
 # Or for arm64
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_arm64.deb' --output servctl-arm64.deb
+URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_arm64\.deb' | head -1)
+wget -q "$URL" -O servctl-arm64.deb
 sudo apt install ./servctl-arm64.deb
 ```
 
@@ -44,8 +46,8 @@ sudo apt install ./servctl-arm64.deb
 
 ```sh
 # Download the static binary for your architecture
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl-amd64' --output servctl-amd64
-# or: --pattern 'servctl-arm64' --output servctl-arm64
+wget -q https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-amd64 -O servctl-amd64
+# or: https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-arm64 -O servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```

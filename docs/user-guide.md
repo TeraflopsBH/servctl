@@ -20,15 +20,17 @@ This guide covers installation, command reference, privileges, dry-runs, auditin
 
 ### From GitHub releases
 
-Use the GitHub CLI (`gh`) to download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest). Omitting the tag downloads from the latest release automatically:
+Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) using `wget` and standard Debian tools. No GitHub CLI or manual version edit is needed:
 
 ```sh
 # amd64 Debian package
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_amd64.deb' --output servctl-amd64.deb
+URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_amd64\.deb' | head -1)
+wget -q "$URL" -O servctl-amd64.deb
 sudo apt install ./servctl-amd64.deb
 
 # arm64 Debian package
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_arm64.deb' --output servctl-arm64.deb
+URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_arm64\.deb' | head -1)
+wget -q "$URL" -O servctl-arm64.deb
 sudo apt install ./servctl-arm64.deb
 ```
 
@@ -39,8 +41,8 @@ Verify downloaded artifacts with `packaging/release/verify_artifact.sh` and the 
 Download `servctl-amd64` or `servctl-arm64` from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest). These musl-linked binaries require no installation or dependencies.
 
 ```sh
-gh release download --repo TeraflopsBH/servctl --pattern 'servctl-amd64' --output servctl-amd64
-# or: --pattern 'servctl-arm64' --output servctl-arm64
+wget -q https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-amd64 -O servctl-amd64
+# or: https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-arm64 -O servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```
@@ -105,7 +107,9 @@ Read-only inspection:
 ```sh
 servctl network interfaces [--ifname NAME]
 servctl network routes [--destination DESTINATION]
-servctl network dns [--stub | --upstream]
+servctl network dns
+servctl network dns --stub
+servctl network dns --upstream
 servctl network firewall
 servctl network virtual-devices
 ```
@@ -157,7 +161,8 @@ servctl storage block-devices [--device DEVICE]
 servctl storage mounts [--target PATH]
 servctl storage swaps
 servctl storage quota list [--target PATH]
-servctl storage quota get TARGET (--user USER | --group GROUP)
+servctl storage quota get TARGET --user USER
+servctl storage quota get TARGET --group GROUP
 servctl storage subvolumes list [--target PATH]
 ```
 
@@ -179,9 +184,10 @@ servctl storage partition delete DEVICE --partition NUMBER [--dry-run] [--destru
 Quota limits use 1K-block and inode limits; zero means unlimited:
 
 ```sh
-servctl storage quota set TARGET (--user USER | --group GROUP) \
+servctl storage quota set TARGET --user USER \
   --block-soft N --block-hard N --inode-soft N --inode-hard N \
   --dry-run --destructive-yes
+# Use --group GROUP instead of --user USER for a group quota.
 ```
 
 Btrfs and ZFS subvolumes and snapshots:
