@@ -22,16 +22,17 @@ use servctl_backends::{
     DeleteGroupParams, DeleteUserParams, FirewallMutationBackend, FirewallRuleAddParams,
     FirewallRuleRemoveParams, HostnameBackend, ModifyUserParams, NetworkAddressParams,
     NetworkBackend, NetworkDnsParams, NetworkMutationBackend, NetworkRouteParams,
-    PackageStatusBackend, PackagesMutationBackend, PackagesRepositoryBackend, StorageBackend,
-    StorageFstabBackend, StorageMutationBackend, SystemInfoBackend, SystemdBackend,
-    SystemdMutationBackend, VirtualDeviceCreateParams, VirtualDeviceDeleteParams,
+    PackageStatusBackend, PackagesMutationBackend, PackagesRepositoryBackend, PrincipalKind,
+    QuotaLimits, SNAPSHOT_CREATE_OPERATION, SNAPSHOT_DELETE_OPERATION, SUBVOLUME_CREATE_OPERATION,
+    SUBVOLUME_DELETE_OPERATION, StorageBackend, StorageFstabBackend, StorageMutationBackend,
+    StoragePartitionBackend, StorageQuotaBackend, StorageSubvolumeBackend, SystemInfoBackend,
+    SystemdBackend, SystemdMutationBackend, VirtualDeviceCreateParams, VirtualDeviceDeleteParams,
     VirtualDeviceMutationBackend,
 };
 use servctl_core::{
-    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
-    FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext, OperationPlan,
-    OperationReport, OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation,
-    ReadOutput, RiskClass, ServctlError,
+    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, FileOperationStore,
+    FileStatePaths, IdentityAttribution, LocalReadContext, OperationPlan, OperationReport,
+    OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation, ReadOutput, ServctlError,
 };
 use servctl_modules::{
     AccountsModule, NetworkModule, PackagesModule, ServicesModule, StorageModule, SystemModule,
@@ -159,7 +160,7 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "storage format",
-        summary: "format a partition (root required, use CLI for full control)",
+        summary: "format a partition (root required, destructive confirmation)",
     },
     OperationItem {
         id: "storage fstab add",
@@ -179,15 +180,15 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "storage partition create",
-        summary: "create partition (root required, use CLI for full control)",
+        summary: "create partition (root required)",
     },
     OperationItem {
         id: "storage partition delete",
-        summary: "delete partition (root required, use CLI for full control)",
+        summary: "delete partition (root required, destructive confirmation)",
     },
     OperationItem {
         id: "storage quota set",
-        summary: "set quota limits (root required, use CLI for full control)",
+        summary: "set quota limits (root required, destructive confirmation)",
     },
     OperationItem {
         id: "storage quotas",
@@ -195,19 +196,19 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "storage snapshot create",
-        summary: "create (root required)",
+        summary: "create snapshot (root required)",
     },
     OperationItem {
         id: "storage snapshot delete",
-        summary: "delete (root required)",
+        summary: "delete snapshot (root required)",
     },
     OperationItem {
         id: "storage subvolume create",
-        summary: "create (root required)",
+        summary: "create subvolume (root required)",
     },
     OperationItem {
         id: "storage subvolume delete",
-        summary: "delete (root required)",
+        summary: "delete subvolume (root required)",
     },
     OperationItem {
         id: "storage subvolumes",
@@ -235,7 +236,7 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "packages repository add",
-        summary: "add APT repository (root required, use CLI for full control)",
+        summary: "add APT repository (root required)",
     },
     OperationItem {
         id: "packages repository remove",
@@ -376,9 +377,15 @@ fn category_for_id(id: &str) -> OperationCategory {
 fn operation_family(id: &str) -> &str {
     match id {
         "network route set" => "network routes",
-        "storage mount" => "storage mounts",
+        "storage format" | "storage partition create" | "storage partition delete" => {
+            "storage block devices"
+        }
+        "storage mount" | "storage unmount" => "storage mounts",
         "storage quota set" => "storage quotas",
-        "storage subvolume create" | "storage subvolume delete" => "storage subvolumes",
+        "storage subvolume create"
+        | "storage subvolume delete"
+        | "storage snapshot create"
+        | "storage snapshot delete" => "storage subvolumes",
         "packages repository add" | "packages repository remove" => "packages repositories",
         "operations history"
         | "operations reconcile"
@@ -524,6 +531,8 @@ pub enum View {
     Input,
     /// Rendered plan awaiting an explicit Enter confirmation to apply.
     Plan,
+    /// Rendered destructive plan awaiting the literal destructive-yes phrase.
+    DestructiveConfirm,
     /// Search/filter mode for detail view lines.
     Search,
 }
@@ -559,17 +568,21 @@ pub enum MutationKind {
     StorageUnmount,
     StorageFstabAdd,
     StorageFstabRemove,
-    // Complex storage operations — CLI hint only
+    // Storage mutations with typed parameters
     StorageFormat,
     StoragePartitionCreate,
     StoragePartitionDelete,
     StorageQuotaSet,
+    StorageSubvolumeCreate,
+    StorageSubvolumeDelete,
+    StorageSnapshotCreate,
+    StorageSnapshotDelete,
     // Package mutations
     PackagesRefresh,
     PackagesInstall,
     PackagesUpgrade,
     PackagesRepositoryRemove,
-    // CLI-only: repository add (5 parameters)
+    // Repository add with typed parameters
     PackagesRepositoryAdd,
     // Account deletions
     AccountsUserDelete,
@@ -614,6 +627,10 @@ impl MutationKind {
             Self::StoragePartitionCreate => "storage partition create".to_string(),
             Self::StoragePartitionDelete => "storage partition delete".to_string(),
             Self::StorageQuotaSet => "storage quota set".to_string(),
+            Self::StorageSubvolumeCreate => "storage subvolume create".to_string(),
+            Self::StorageSubvolumeDelete => "storage subvolume delete".to_string(),
+            Self::StorageSnapshotCreate => "storage snapshot create".to_string(),
+            Self::StorageSnapshotDelete => "storage snapshot delete".to_string(),
             Self::PackagesRefresh => "packages refresh".to_string(),
             Self::PackagesInstall => "packages install".to_string(),
             Self::PackagesUpgrade => "packages upgrade".to_string(),
@@ -658,7 +675,11 @@ impl MutationKind {
             | Self::StorageFormat
             | Self::StoragePartitionCreate
             | Self::StoragePartitionDelete
-            | Self::StorageQuotaSet => Capability::StorageSet,
+            | Self::StorageQuotaSet
+            | Self::StorageSubvolumeCreate
+            | Self::StorageSubvolumeDelete
+            | Self::StorageSnapshotCreate
+            | Self::StorageSnapshotDelete => Capability::StorageSet,
             Self::PackagesRefresh
             | Self::PackagesInstall
             | Self::PackagesUpgrade
@@ -704,6 +725,10 @@ impl MutationKind {
             "storage partition create" => Some(Self::StoragePartitionCreate),
             "storage partition delete" => Some(Self::StoragePartitionDelete),
             "storage quota set" => Some(Self::StorageQuotaSet),
+            "storage subvolume create" => Some(Self::StorageSubvolumeCreate),
+            "storage subvolume delete" => Some(Self::StorageSubvolumeDelete),
+            "storage snapshot create" => Some(Self::StorageSnapshotCreate),
+            "storage snapshot delete" => Some(Self::StorageSnapshotDelete),
             "packages refresh" => Some(Self::PackagesRefresh),
             "packages install" => Some(Self::PackagesInstall),
             "packages upgrade" => Some(Self::PackagesUpgrade),
@@ -727,6 +752,51 @@ impl MutationKind {
 pub struct PendingMutation {
     pub kind: MutationKind,
     pub plan: OperationPlan,
+}
+
+/// Turn a side-effect-free deletion preview into the executable plan only
+/// after the user has confirmed it. The backend requires a staged send stream
+/// for a real deletion; planning with `stage_material = false` keeps Esc and
+/// incorrect confirmation input from creating recovery files.
+fn prepare_confirmed_plan(
+    kind: MutationKind,
+    plan: OperationPlan,
+) -> Result<OperationPlan, ServctlError> {
+    let operation = match kind {
+        MutationKind::StorageSubvolumeDelete => SUBVOLUME_DELETE_OPERATION,
+        MutationKind::StorageSnapshotDelete => SNAPSHOT_DELETE_OPERATION,
+        _ => return Ok(plan),
+    };
+    if plan.parameters.contains_key("recovery_stream_path") {
+        return Ok(plan);
+    }
+    let parameter = |key: &str| {
+        plan.parameters.get(key).cloned().ok_or_else(|| {
+            ServctlError::invalid_input(format!("plan is missing the {key} parameter"))
+        })
+    };
+    let target = parameter("target")?;
+    let name = parameter("name")?;
+    let source = plan.parameters.get("source").map(String::as_str);
+    StorageSubvolumeBackend::new().plan_delete(operation, &target, &name, source, true)
+}
+
+/// Issue the same policy-bound token as the CLI without reading or changing
+/// native host state. Keeping this small helper separate also makes the
+/// destructive-confirmation behavior directly testable.
+fn confirmation_token_for_plan(
+    plan: &OperationPlan,
+    requester: impl Into<String>,
+    now: u64,
+    destructive_confirmed: bool,
+) -> Result<ConfirmationToken, ServctlError> {
+    let requester = requester.into();
+    match plan.confirmation {
+        ConfirmationPolicy::Standard => ConfirmationToken::issue(plan, requester, now, 300),
+        ConfirmationPolicy::Destructive => {
+            ConfirmationToken::issue_destructive(plan, requester, now, 300, destructive_confirmed)
+        }
+    }
 }
 
 /// Normalized key actions for the list view.
@@ -855,7 +925,7 @@ impl App {
                 KeyCode::Backspace => {
                     self.input.pop();
                 }
-                KeyCode::Char(c) if c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ' ') => {
+                KeyCode::Char(c) if c.is_ascii_graphic() || c == ' ' => {
                     self.input.push(c);
                 }
                 _ => {}
@@ -865,10 +935,39 @@ impl App {
                     self.pending = None;
                     self.view = View::List;
                 }
-                KeyCode::Enter => self.apply_mutation(),
+                KeyCode::Enter => self.apply_mutation(false),
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.quit = true;
+                }
+                _ => {}
+            },
+            View::DestructiveConfirm => match key.code {
+                KeyCode::Esc => {
+                    self.pending = None;
+                    self.input_kind = None;
+                    self.input.clear();
+                    self.view = View::List;
+                }
+                KeyCode::Enter => {
+                    if self.input == "destructive-yes" {
+                        self.apply_mutation(true);
+                    } else {
+                        // A wrong phrase must never execute the pending plan.
+                        self.input.clear();
+                        self.detail_title =
+                            "destructive confirmation required — type 'destructive-yes' exactly"
+                                .to_string();
+                    }
+                }
+                KeyCode::Backspace => {
+                    self.input.pop();
+                }
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true;
+                }
+                KeyCode::Char(c) if c.is_ascii_graphic() || c == ' ' => {
+                    self.input.push(c);
                 }
                 _ => {}
             },
@@ -1204,18 +1303,198 @@ impl App {
                 StorageFstabBackend::new().plan_add(parts[0], parts[1])
             }
             MutationKind::StorageFstabRemove => StorageFstabBackend::new().plan_remove(&value),
-            // Complex storage operations — CLI hint only
-            MutationKind::StorageFormat
-            | MutationKind::StoragePartitionCreate
-            | MutationKind::StoragePartitionDelete
-            | MutationKind::StorageQuotaSet => {
-                self.detail_title = kind.title();
-                self.detail_lines = error_lines(&ServctlError::invalid_input(format!(
-                    "'{}' has complex parameters — use the servctl CLI for full control",
-                    kind.title()
-                )));
-                self.view = View::Detail;
-                return;
+            MutationKind::StorageFormat => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <device> <filesystem> (e.g. /dev/sdb1 ext4)",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageMutationBackend::new().plan_format(parts[0], parts[1])
+            }
+            MutationKind::StoragePartitionCreate => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if !(2..=4).contains(&parts.len()) {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <device> <size_bytes> [start_sector] [partition_type]",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                let size_bytes = match parts[1].parse::<u64>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        self.detail_title = kind.title();
+                        self.detail_lines = error_lines(&ServctlError::invalid_input(
+                            "size_bytes must be a positive integer",
+                        ));
+                        self.view = View::Detail;
+                        return;
+                    }
+                };
+                let start_sector = if parts.len() > 2 {
+                    match parts[2].parse::<u64>() {
+                        Ok(value) => Some(value),
+                        Err(_) => {
+                            self.detail_title = kind.title();
+                            self.detail_lines = error_lines(&ServctlError::invalid_input(
+                                "start_sector must be an integer",
+                            ));
+                            self.view = View::Detail;
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let partition_type = parts.get(3).map(|value| value.to_string());
+                StoragePartitionBackend::new().plan_create(
+                    parts[0],
+                    size_bytes,
+                    start_sector,
+                    partition_type.as_deref(),
+                )
+            }
+            MutationKind::StoragePartitionDelete => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines =
+                        error_lines(&ServctlError::invalid_input("usage: <device> <partition>"));
+                    self.view = View::Detail;
+                    return;
+                }
+                let partition = match parts[1].parse::<u32>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        self.detail_title = kind.title();
+                        self.detail_lines = error_lines(&ServctlError::invalid_input(
+                            "partition must be an integer",
+                        ));
+                        self.view = View::Detail;
+                        return;
+                    }
+                };
+                StoragePartitionBackend::new().plan_delete(parts[0], partition)
+            }
+            MutationKind::StorageQuotaSet => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 7 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <target> <user|group> <name> <block_soft> <block_hard> <inode_soft> <inode_hard>",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                let principal_kind = match parts[1] {
+                    "user" => PrincipalKind::User,
+                    "group" => PrincipalKind::Group,
+                    _ => {
+                        self.detail_title = kind.title();
+                        self.detail_lines = error_lines(&ServctlError::invalid_input(
+                            "principal kind must be user or group",
+                        ));
+                        self.view = View::Detail;
+                        return;
+                    }
+                };
+                let (Ok(block_soft), Ok(block_hard), Ok(inode_soft), Ok(inode_hard)) = (
+                    parts[3].parse::<u64>(),
+                    parts[4].parse::<u64>(),
+                    parts[5].parse::<u64>(),
+                    parts[6].parse::<u64>(),
+                ) else {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "quota limits must be integers",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                };
+                StorageQuotaBackend::new().plan_set(
+                    parts[0],
+                    principal_kind,
+                    parts[2],
+                    QuotaLimits {
+                        block_soft,
+                        block_hard,
+                        inode_soft,
+                        inode_hard,
+                    },
+                )
+            }
+            MutationKind::StorageSubvolumeCreate => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines =
+                        error_lines(&ServctlError::invalid_input("usage: <target> <name>"));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageSubvolumeBackend::new().plan_create(
+                    SUBVOLUME_CREATE_OPERATION,
+                    parts[0],
+                    parts[1],
+                    None,
+                )
+            }
+            MutationKind::StorageSubvolumeDelete => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 2 {
+                    self.detail_title = kind.title();
+                    self.detail_lines =
+                        error_lines(&ServctlError::invalid_input("usage: <target> <name>"));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageSubvolumeBackend::new().plan_delete(
+                    SUBVOLUME_DELETE_OPERATION,
+                    parts[0],
+                    parts[1],
+                    None,
+                    false,
+                )
+            }
+            MutationKind::StorageSnapshotCreate => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 3 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <target> <source> <name>",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageSubvolumeBackend::new().plan_create(
+                    SNAPSHOT_CREATE_OPERATION,
+                    parts[0],
+                    parts[2],
+                    Some(parts[1]),
+                )
+            }
+            MutationKind::StorageSnapshotDelete => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() != 3 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <target> <source> <name>",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                StorageSubvolumeBackend::new().plan_delete(
+                    SNAPSHOT_DELETE_OPERATION,
+                    parts[0],
+                    parts[2],
+                    Some(parts[1]),
+                    false,
+                )
             }
             // Package mutations
             MutationKind::PackagesRefresh => PackagesMutationBackend::new().plan_refresh(),
@@ -1225,12 +1504,23 @@ impl App {
                 PackagesRepositoryBackend::new().plan_remove(&value)
             }
             MutationKind::PackagesRepositoryAdd => {
-                self.detail_title = kind.title();
-                self.detail_lines = error_lines(&ServctlError::invalid_input(
-                    "repository add requires 5 parameters — use the servctl CLI",
-                ));
-                self.view = View::Detail;
-                return;
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.len() < 5 {
+                    self.detail_title = kind.title();
+                    self.detail_lines = error_lines(&ServctlError::invalid_input(
+                        "usage: <name> <uri> <suite> <keyring> <components...>",
+                    ));
+                    self.view = View::Detail;
+                    return;
+                }
+                let components = parts[4..].join(" ");
+                PackagesRepositoryBackend::new().plan_add(
+                    parts[0],
+                    parts[1],
+                    parts[2],
+                    &components,
+                    parts[3],
+                )
             }
             // Account deletions
             MutationKind::AccountsUserDelete => {
@@ -1260,13 +1550,29 @@ impl App {
         };
         match result {
             Ok(plan) => {
-                self.detail_title = format!(
-                    "confirm: {} — Enter applies, Esc cancels",
-                    plan.operation_type
-                );
+                let destructive = plan.confirmation == ConfirmationPolicy::Destructive;
+                let operation_type = plan.operation_type.clone();
                 self.detail_lines = plan_lines(&plan);
+                if matches!(
+                    kind,
+                    MutationKind::StorageSubvolumeDelete | MutationKind::StorageSnapshotDelete
+                ) {
+                    self.detail_lines
+                        .push("Recovery material is staged only after confirmation.".to_string());
+                }
                 self.pending = Some(PendingMutation { kind, plan });
-                self.view = View::Plan;
+                self.input.clear();
+                if destructive {
+                    self.input_kind = Some(kind);
+                    self.detail_title = format!(
+                        "destructive confirmation: {operation_type} — type 'destructive-yes'"
+                    );
+                    self.view = View::DestructiveConfirm;
+                } else {
+                    self.detail_title =
+                        format!("confirm: {operation_type} — Enter applies, Esc cancels");
+                    self.view = View::Plan;
+                }
             }
             Err(error) => {
                 self.detail_title = format!("plan preview: {}", kind.title());
@@ -1277,27 +1583,37 @@ impl App {
     }
 
     /// Apply the confirmed plan through the same mutation engine, principal
-    /// capabilities, and digest-bound confirmation token as the CLI. The
-    /// Enter keypress on the rendered plan is the interactive confirmation;
-    /// non-standard or destructive plans are refused exactly like the CLI.
-    fn apply_mutation(&mut self) {
-        let Some(pending) = self.pending.take() else {
+    /// capabilities, and digest-bound confirmation token as the CLI. Standard
+    /// plans use Enter; destructive plans additionally require the literal
+    /// destructive-yes phrase on their dedicated confirmation screen.
+    fn apply_mutation(&mut self, destructive_confirmed: bool) {
+        let Some(pending) = self.pending.clone() else {
             self.view = View::List;
             return;
         };
-        let plan = pending.plan;
-        self.detail_title = format!("result: {}", plan.operation_type);
-        if plan.confirmation != ConfirmationPolicy::Standard
-            || !matches!(plan.risk, RiskClass::Reversible | RiskClass::Recoverable)
-        {
-            self.detail_lines = error_lines(&ServctlError::new(
-                ErrorCode::AuthorizationDenied,
-                "this plan requires a separate destructive confirmation policy",
-            ));
-            self.view = View::Detail;
+        if pending.plan.confirmation == ConfirmationPolicy::Destructive && !destructive_confirmed {
+            self.input_kind = Some(pending.kind);
+            self.detail_title = format!(
+                "destructive confirmation: {} — type 'destructive-yes'",
+                pending.plan.operation_type
+            );
+            self.view = View::DestructiveConfirm;
             return;
         }
-        let result = self.execute_pending(&pending.kind, &plan);
+        let pending = self.pending.take().expect("pending mutation checked above");
+        self.input_kind = None;
+        self.input.clear();
+        let plan = match prepare_confirmed_plan(pending.kind, pending.plan) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.detail_title = format!("plan preparation: {}", pending.kind.title());
+                self.detail_lines = error_lines(&error);
+                self.view = View::Detail;
+                return;
+            }
+        };
+        self.detail_title = format!("result: {}", plan.operation_type);
+        let result = self.execute_pending(&pending.kind, &plan, destructive_confirmed);
         self.detail_lines = match result {
             Ok(report) => report_lines(&report),
             Err(error) => error_lines(&error),
@@ -1309,12 +1625,13 @@ impl App {
         &self,
         kind: &MutationKind,
         plan: &OperationPlan,
+        destructive_confirmed: bool,
     ) -> Result<OperationReport, ServctlError> {
         let capability = kind.capability();
         let principal = current_principal([capability])?;
         let requester = principal.requester()?;
         let now = now_unix();
-        let mut token = ConfirmationToken::issue(plan, requester, now, 300)?;
+        let mut token = confirmation_token_for_plan(plan, requester, now, destructive_confirmed)?;
         let system = SystemInfoBackend::new();
         let packages = PackageStatusBackend::new();
         let services = SystemdBackend::new();
@@ -1463,14 +1780,64 @@ impl App {
                     correlation_id,
                 )
             }
-            MutationKind::StorageFormat
-            | MutationKind::StoragePartitionCreate
-            | MutationKind::StoragePartitionDelete
-            | MutationKind::StorageQuotaSet => {
-                // Should not reach apply — handled in submit_plan with CLI hint
-                Err(ServctlError::internal(
-                    "this operation requires the CLI for full parameter control",
-                ))
+            MutationKind::StorageFormat => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StorageMutationBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::StoragePartitionCreate | MutationKind::StoragePartitionDelete => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StoragePartitionBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::StorageQuotaSet => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StorageQuotaBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
+            }
+            MutationKind::StorageSubvolumeCreate
+            | MutationKind::StorageSubvolumeDelete
+            | MutationKind::StorageSnapshotCreate
+            | MutationKind::StorageSnapshotDelete => {
+                let mut engine = servctl_core::MutationEngine::new(
+                    FileOperationStore::new(FileStatePaths::default()),
+                    StorageSubvolumeBackend::new(),
+                );
+                engine.execute(
+                    plan.clone(),
+                    &context,
+                    &principal,
+                    &mut token,
+                    now.saturating_add(1),
+                    correlation_id,
+                )
             }
             MutationKind::PackagesRefresh
             | MutationKind::PackagesInstall
@@ -1488,7 +1855,7 @@ impl App {
                     correlation_id,
                 )
             }
-            MutationKind::PackagesRepositoryRemove => {
+            MutationKind::PackagesRepositoryRemove | MutationKind::PackagesRepositoryAdd => {
                 let mut engine = servctl_core::MutationEngine::new(
                     FileOperationStore::new(FileStatePaths::default()),
                     PackagesRepositoryBackend::new(),
@@ -1501,12 +1868,6 @@ impl App {
                     now.saturating_add(1),
                     correlation_id,
                 )
-            }
-            MutationKind::PackagesRepositoryAdd => {
-                // Should not reach apply — handled in submit_plan with CLI hint
-                Err(ServctlError::internal(
-                    "repository add requires the CLI for full parameter control",
-                ))
             }
             MutationKind::AccountsUserDelete | MutationKind::AccountsGroupDelete => {
                 let mut engine = servctl_core::MutationEngine::new(
@@ -1566,6 +1927,32 @@ impl App {
                         .block(Block::default().borders(Borders::ALL).title(search_title));
                     frame.render_widget(search_block, area[0]);
                 }
+            }
+            View::DestructiveConfirm => {
+                let area = Layout::vertical([
+                    Constraint::Min(3),
+                    Constraint::Length(3),
+                    Constraint::Length(3),
+                ])
+                .split(frame.area());
+                let mut lines = self.detail_lines.clone();
+                lines.push(String::new());
+                lines.push(
+                    "DESTRUCTIVE OPERATION — this change may not be automatically reversible."
+                        .to_string(),
+                );
+                let detail = Paragraph::new(lines.join("\n")).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(self.detail_title.clone()),
+                );
+                frame.render_widget(detail, area[0]);
+                let input = Paragraph::new(format!("destructive-yes: {}_", self.input))
+                    .block(Block::default().borders(Borders::ALL).title("confirmation"));
+                frame.render_widget(input, area[1]);
+                let footer = Paragraph::new("Enter confirm · Esc cancel")
+                    .block(Block::default().borders(Borders::ALL).title("help"));
+                frame.render_widget(footer, area[2]);
             }
             View::Input => {
                 let area = Layout::vertical([Constraint::Length(3), Constraint::Length(3)])
@@ -1675,12 +2062,34 @@ impl App {
                         "mountpoint",
                         "storage fstab remove — Enter for plan · Esc cancel".to_string(),
                     ),
-                    Some(MutationKind::StorageFormat)
-                    | Some(MutationKind::StoragePartitionCreate)
-                    | Some(MutationKind::StoragePartitionDelete)
-                    | Some(MutationKind::StorageQuotaSet) => (
-                        "value",
-                        "use the servctl CLI for this operation".to_string(),
+                    Some(MutationKind::StorageFormat) => (
+                        "device filesystem",
+                        "storage format — '<device> <filesystem>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::StoragePartitionCreate) => (
+                        "device size_bytes [start_sector] [partition_type]",
+                        "storage partition create — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::StoragePartitionDelete) => (
+                        "device partition",
+                        "storage partition delete — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::StorageQuotaSet) => (
+                        "target user|group name block_soft block_hard inode_soft inode_hard",
+                        "storage quota set — Enter for plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::StorageSubvolumeCreate)
+                    | Some(MutationKind::StorageSubvolumeDelete) => (
+                        "target name",
+                        "storage subvolume — '<target> <name>', Enter for plan · Esc cancel"
+                            .to_string(),
+                    ),
+                    Some(MutationKind::StorageSnapshotCreate)
+                    | Some(MutationKind::StorageSnapshotDelete) => (
+                        "target source name",
+                        "storage snapshot — '<target> <source> <name>', Enter for plan · Esc cancel"
+                            .to_string(),
                     ),
                     Some(MutationKind::PackagesRefresh) => (
                         "value",
@@ -1699,8 +2108,8 @@ impl App {
                         "packages repository remove — Enter for plan · Esc cancel".to_string(),
                     ),
                     Some(MutationKind::PackagesRepositoryAdd) => (
-                        "value",
-                        "use the servctl CLI for repository add".to_string(),
+                        "name uri suite keyring components...",
+                        "packages repository add — Enter for plan · Esc cancel".to_string(),
                     ),
                     Some(MutationKind::AccountsUserDelete) => (
                         "username",
@@ -1814,6 +2223,41 @@ fn current_principal(
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+    use servctl_core::RiskClass;
+
+    fn confirmation_test_plan(confirmation: ConfirmationPolicy, risk: RiskClass) -> OperationPlan {
+        OperationPlan {
+            schema_version: 1,
+            operation_id: servctl_core::OperationId::parse("123e4567-e89b-12d3-a456-426614174000")
+                .unwrap(),
+            operation_type: "system.hostname.set".to_string(),
+            request_digest: "a".repeat(64),
+            parameters: Default::default(),
+            recovery_of: None,
+            changes: vec![servctl_core::PlannedChange {
+                resource_key: "etc/hostname".to_string(),
+                action: "set".to_string(),
+                before_digest: "b".repeat(64),
+                after_digest: "c".repeat(64),
+                summary: "set hostname".to_string(),
+            }],
+            resource_keys: vec!["etc/hostname".to_string()],
+            preconditions: vec![servctl_core::StateFingerprint {
+                resource_key: "etc/hostname".to_string(),
+                digest: "b".repeat(64),
+            }],
+            capabilities: vec![Capability::SystemHostnameSet],
+            required_privileges: servctl_core::PrivilegeLevel::RootOrSudo,
+            risk,
+            verification: servctl_core::VerificationPolicy::NativeReadback,
+            recovery: servctl_core::RecoveryPolicy::RestorePreviousState,
+            confirmation,
+            summary: "set hostname".to_string(),
+            plan_digest: String::new(),
+        }
+        .bind()
+        .unwrap()
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -2186,6 +2630,67 @@ mod tests {
     }
 
     #[test]
+    fn destructive_confirmation_requires_exact_phrase_and_cannot_be_bypassed() {
+        let plan = confirmation_test_plan(ConfirmationPolicy::Destructive, RiskClass::Irreversible);
+        let mut app = App::new("0.1.0");
+        app.pending = Some(PendingMutation {
+            kind: MutationKind::HostnameSet,
+            plan,
+        });
+        app.input_kind = Some(MutationKind::HostnameSet);
+        app.view = View::DestructiveConfirm;
+        app.detail_title = "destructive confirmation".to_string();
+        app.detail_lines = vec!["operation: system.hostname.set".to_string()];
+
+        let text = render_to_string_sized(&app, 120, 30);
+        assert!(text.contains("destructive-yes"), "missing phrase: {text}");
+        assert!(text.contains("DESTRUCTIVE"), "missing warning: {text}");
+
+        for c in "yes".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::DestructiveConfirm);
+        assert!(app.pending.is_some(), "wrong phrase executed the plan");
+        assert!(app.input.is_empty());
+
+        // Even a stale ordinary plan view cannot bypass the destructive policy.
+        app.view = View::Plan;
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.view, View::DestructiveConfirm);
+        assert!(app.pending.is_some());
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.pending.is_none());
+        assert!(app.input_kind.is_none());
+    }
+
+    #[test]
+    fn confirmation_tokens_follow_the_plan_policy() {
+        let standard = confirmation_test_plan(ConfirmationPolicy::Standard, RiskClass::Reversible);
+        let token = confirmation_token_for_plan(&standard, "alice", 100, false).unwrap();
+        assert!(!token.destructive_confirmed);
+
+        let destructive =
+            confirmation_test_plan(ConfirmationPolicy::Destructive, RiskClass::Irreversible);
+        let error = confirmation_token_for_plan(&destructive, "alice", 100, false).unwrap_err();
+        assert_eq!(error.code, servctl_core::ErrorCode::AuthorizationDenied);
+        let token = confirmation_token_for_plan(&destructive, "alice", 100, true).unwrap();
+        assert!(token.destructive_confirmed);
+    }
+
+    #[test]
+    fn mutation_input_accepts_printable_parameter_characters() {
+        let mut app = App::new("0.1.0");
+        app.view = View::Input;
+        app.input_kind = Some(MutationKind::StorageFormat);
+        for c in "/dev/sdb1 ext4".chars() {
+            app.handle_key_event(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.input, "/dev/sdb1 ext4");
+    }
+
+    #[test]
     fn history_opens_detail_view() {
         let mut app = App::new("0.1.0");
         app.selected = ordered_operations()
@@ -2226,7 +2731,13 @@ mod tests {
             ("system services", "system services disable"),
             ("network routes", "network route set"),
             ("storage mounts", "storage mount"),
+            ("storage mounts", "storage unmount"),
+            ("storage block devices", "storage format"),
+            ("storage block devices", "storage partition create"),
             ("storage quotas", "storage quota set"),
+            ("storage subvolumes", "storage subvolume delete"),
+            ("storage subvolumes", "storage snapshot create"),
+            ("storage subvolumes", "storage snapshot delete"),
             ("packages repositories", "packages repository add"),
         ] {
             let read_index = operations.iter().position(|item| item.id == read).unwrap();
