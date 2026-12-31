@@ -35,8 +35,9 @@ use servctl_backends::{
 use servctl_core::{
     BackendRegistry, Capability, Config, ConfirmationPolicy, ConfirmationToken, CorrelationId,
     Envelope, EnvelopeContext, ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution,
-    LocalReadContext, MutationEngine, OperationOutcome, OperationPlan, OperationReport,
-    OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation, ReadOutput, ServctlError,
+    LocalReadContext, MutationEngine, MutationFlavor, OperationOutcome, OperationPlan,
+    OperationReport, OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation,
+    ReadOutput, ServctlError, authorize_mutation_request,
 };
 use servctl_modules::{
     AccountsModule, HostnameModule, NetworkModule, PackagesModule, ServicesModule, StorageModule,
@@ -200,6 +201,7 @@ pub enum ValidatedRequest {
     Read(ReadOperation),
     OperationsList,
     OperationsShow { operation_id: String },
+    OperationsCancel { operation_id: String },
     Mutation(MutationOperation),
 }
 
@@ -239,6 +241,27 @@ pub fn validate_request(request: &ApiRequest) -> Result<ValidatedRequest, Servct
                 })?
                 .to_string();
             Ok(ValidatedRequest::OperationsShow { operation_id })
+        }
+        "operations.cancel" => {
+            if request.confirmation.is_some() {
+                return Err(ServctlError::invalid_input(
+                    "operations.cancel does not accept confirmation",
+                ));
+            }
+            if request.parameters.len() != 1 {
+                return Err(ServctlError::invalid_input(
+                    "operations.cancel requires exactly one operation_id parameter",
+                ));
+            }
+            let operation_id = request
+                .parameters
+                .get("operation_id")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| {
+                    ServctlError::invalid_input("operations.cancel operation_id must be a string")
+                })?
+                .to_string();
+            Ok(ValidatedRequest::OperationsCancel { operation_id })
         }
         id => {
             if let Some(mutation) = parse_mutation_operation(id, &request.parameters)? {
@@ -520,6 +543,43 @@ pub fn read_frame(stream: &mut UnixStream) -> Result<Vec<u8>, ServctlError> {
     Ok(payload)
 }
 
+/// Maximum number of durable queued mutations retained by one executor.
+pub const MAX_PENDING_MUTATIONS: usize = 8;
+
+struct PendingMutation {
+    plan: OperationPlan,
+    principal: Principal,
+    confirmation: Option<String>,
+    flavor: MutationFlavor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MutationMode {
+    Execute,
+    Queue,
+}
+
+struct ExecutionMetadata {
+    correlation_id: CorrelationId,
+    now: u64,
+}
+
+enum MutationExecution {
+    Completed(Envelope<serde_json::Value>),
+    Queued {
+        plan: OperationPlan,
+        principal: Principal,
+        confirmation: Option<String>,
+        flavor: MutationFlavor,
+    },
+}
+
+/// Result of one executor request, including whether HTTP should return 202.
+pub struct AsyncExecution {
+    pub envelope: Envelope<serde_json::Value>,
+    pub queued: bool,
+}
+
 /// Trusted executor: owns the read engine, backends, configuration, and the
 /// durable operation journal. All authorization happens here, server-side.
 pub struct Executor {
@@ -531,6 +591,7 @@ pub struct Executor {
     network: NetworkBackend,
     storage: StorageBackend,
     config: Config,
+    state_paths: FileStatePaths,
     hostname_engine: MutationEngine<FileOperationStore, HostnameBackend>,
     services_engine: MutationEngine<FileOperationStore, SystemdMutationBackend>,
     packages_engine: MutationEngine<FileOperationStore, PackagesMutationBackend>,
@@ -540,10 +601,26 @@ pub struct Executor {
     quota_engine: MutationEngine<FileOperationStore, StorageQuotaBackend>,
     subvolume_engine: MutationEngine<FileOperationStore, StorageSubvolumeBackend>,
     repository_engine: MutationEngine<FileOperationStore, PackagesRepositoryBackend>,
+    pending: BTreeMap<servctl_core::OperationId, PendingMutation>,
 }
 
 impl Executor {
     pub fn new(config: Config) -> Result<Self, ServctlError> {
+        Self::new_with_state_paths(config, FileStatePaths::default())
+    }
+
+    #[cfg(test)]
+    pub fn new_for_testing(
+        config: Config,
+        state_paths: FileStatePaths,
+    ) -> Result<Self, ServctlError> {
+        Self::new_with_state_paths(config, state_paths)
+    }
+
+    fn new_with_state_paths(
+        config: Config,
+        state_paths: FileStatePaths,
+    ) -> Result<Self, ServctlError> {
         let mut registry = servctl_core::ModuleRegistry::new();
         registry.register(SystemModule::descriptor())?;
         registry.register(ServicesModule::descriptor())?;
@@ -569,42 +646,44 @@ impl Executor {
             network: NetworkBackend::new(),
             storage: StorageBackend::new(),
             config: config.clone(),
+            state_paths: state_paths.clone(),
             hostname_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 HostnameBackend::new(),
             ),
             services_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 SystemdMutationBackend::new(),
             ),
             packages_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 PackagesMutationBackend::new(),
             ),
             storage_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 StorageMutationBackend::new(),
             ),
             fstab_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 StorageFstabBackend::new(),
             ),
             partition_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 StoragePartitionBackend::new(),
             ),
             quota_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 StorageQuotaBackend::new(),
             ),
             subvolume_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 StorageSubvolumeBackend::new(),
             ),
             repository_engine: MutationEngine::new(
-                FileOperationStore::new(FileStatePaths::default()),
+                FileOperationStore::new(state_paths.clone()),
                 PackagesRepositoryBackend::new(),
             ),
+            pending: BTreeMap::new(),
         })
     }
 
@@ -636,24 +715,78 @@ impl Executor {
         request: &ApiRequest,
         allow_mutations: bool,
     ) -> Envelope<serde_json::Value> {
+        let result =
+            self.execute_request_inner(principal, request, allow_mutations, MutationMode::Execute);
+        if result.queued {
+            Envelope::err(ServctlError::internal(
+                "synchronous request unexpectedly entered the mutation queue",
+            ))
+        } else {
+            result.envelope
+        }
+    }
+
+    /// Execute or queue one request for the HTTP transport. Queue mode returns
+    /// a durable operation ID immediately; execution happens later on this
+    /// same executor thread.
+    pub fn execute_request_async(
+        &mut self,
+        principal: &Principal,
+        request: &ApiRequest,
+        allow_mutations: bool,
+    ) -> AsyncExecution {
+        self.execute_request_inner(principal, request, allow_mutations, MutationMode::Queue)
+    }
+
+    fn execute_request_inner(
+        &mut self,
+        principal: &Principal,
+        request: &ApiRequest,
+        allow_mutations: bool,
+        mode: MutationMode,
+    ) -> AsyncExecution {
         let validated = match validate_request(request) {
             Ok(validated) => validated,
-            Err(error) => return Envelope::err(error),
+            Err(error) => {
+                return AsyncExecution {
+                    envelope: Envelope::err(error),
+                    queued: false,
+                };
+            }
         };
-        match validated {
+        let envelope = match validated {
             ValidatedRequest::Mutation(operation) => {
                 if !allow_mutations {
-                    return Envelope::err(ServctlError::new(
+                    Envelope::err(ServctlError::new(
                         ErrorCode::UnsupportedBackend,
                         "mutation operations are not exposed by this transport",
-                    ));
+                    ))
+                } else if mode == MutationMode::Queue {
+                    return self.queue_mutation(
+                        principal,
+                        operation,
+                        request.confirmation.as_deref(),
+                    );
+                } else {
+                    self.execute_mutation(
+                        principal,
+                        operation,
+                        request.confirmation.as_deref(),
+                        mode,
+                    )
                 }
-                self.execute_mutation(principal, operation, request.confirmation.as_deref())
+            }
+            ValidatedRequest::OperationsCancel { operation_id } => {
+                self.cancel_operation(&operation_id, allow_mutations)
             }
             other => match self.execute_validated(principal, other) {
                 Ok(value) => Envelope::ok(value),
                 Err(error) => Envelope::err(error),
             },
+        };
+        AsyncExecution {
+            envelope,
+            queued: false,
         }
     }
 
@@ -689,7 +822,7 @@ impl Executor {
                 Ok(value)
             }
             ValidatedRequest::OperationsList => {
-                let mut store = FileOperationStore::new(FileStatePaths::default());
+                let mut store = FileOperationStore::new(self.state_paths.clone());
                 let records = store.list_operations()?;
                 serde_json::to_value(records).map_err(|error| {
                     ServctlError::internal(format!(
@@ -705,7 +838,7 @@ impl Executor {
                             error.message
                         ))
                     })?;
-                let mut store = FileOperationStore::new(FileStatePaths::default());
+                let mut store = FileOperationStore::new(self.state_paths.clone());
                 let record = store
                     .get(&operation_id)?
                     .ok_or_else(|| ServctlError::invalid_input("operation not found"))?;
@@ -716,6 +849,9 @@ impl Executor {
                         "unable to serialize operation details: {error}"
                     ))
                 })
+            }
+            ValidatedRequest::OperationsCancel { .. } => {
+                unreachable!("operation cancellation is handled separately")
             }
             ValidatedRequest::Mutation(_) => unreachable!("mutations are handled separately"),
         }
@@ -730,10 +866,299 @@ impl Executor {
         principal: &Principal,
         operation: MutationOperation,
         confirmation: Option<&str>,
+        mode: MutationMode,
     ) -> Envelope<serde_json::Value> {
-        match self.execute_mutation_inner(principal, operation, confirmation) {
-            Ok(envelope) => envelope,
+        match self.execute_mutation_inner(principal, operation, confirmation, mode) {
+            Ok(MutationExecution::Completed(envelope)) => envelope,
+            Ok(MutationExecution::Queued { .. }) => Envelope::err(ServctlError::internal(
+                "synchronous mutation unexpectedly entered the queue",
+            )),
             Err(error) => Envelope::err(error),
+        }
+    }
+
+    fn queue_mutation(
+        &mut self,
+        principal: &Principal,
+        operation: MutationOperation,
+        confirmation: Option<&str>,
+    ) -> AsyncExecution {
+        if self.pending.len() >= MAX_PENDING_MUTATIONS {
+            return AsyncExecution {
+                envelope: Envelope::err(ServctlError::new(
+                    ErrorCode::LockBusy,
+                    "too many queued mutations; retry later",
+                )),
+                queued: false,
+            };
+        }
+        if matches!(
+            &operation,
+            MutationOperation::StorageSubvolumeDelete { .. }
+                | MutationOperation::StorageSnapshotDelete { .. }
+        ) {
+            return AsyncExecution {
+                envelope: Envelope::err(ServctlError::new(
+                    ErrorCode::UnsupportedBackend,
+                    "asynchronous queueing is not supported for subvolume or snapshot deletion; use the CLI",
+                )),
+                queued: false,
+            };
+        }
+        match self.execute_mutation_inner(principal, operation, confirmation, MutationMode::Queue) {
+            Ok(MutationExecution::Queued {
+                plan,
+                principal,
+                confirmation,
+                flavor,
+            }) => {
+                let operation_id = plan.operation_id.clone();
+                let plan_digest = plan.plan_digest.clone();
+                let recovery_of = plan.recovery_of.clone();
+                self.pending.insert(
+                    operation_id.clone(),
+                    PendingMutation {
+                        plan,
+                        principal,
+                        confirmation,
+                        flavor,
+                    },
+                );
+                let value = serde_json::json!({"status": "queued"});
+                AsyncExecution {
+                    envelope: Envelope::ok_with_context(
+                        value,
+                        EnvelopeContext {
+                            operation_id: Some(operation_id),
+                            correlation_id: None,
+                            plan_digest: Some(plan_digest),
+                            outcome: None,
+                            recovery_of,
+                        },
+                    ),
+                    queued: true,
+                }
+            }
+            Ok(MutationExecution::Completed(_)) => AsyncExecution {
+                envelope: Envelope::err(ServctlError::internal(
+                    "queue mode unexpectedly executed a mutation",
+                )),
+                queued: false,
+            },
+            Err(error) => AsyncExecution {
+                envelope: Envelope::err(error),
+                queued: false,
+            },
+        }
+    }
+
+    fn cancel_operation(
+        &mut self,
+        operation_id: &str,
+        allow_mutations: bool,
+    ) -> Envelope<serde_json::Value> {
+        if !allow_mutations {
+            return Envelope::err(ServctlError::new(
+                ErrorCode::UnsupportedBackend,
+                "operation cancellation is not exposed by this transport",
+            ));
+        }
+        let operation_id = match servctl_core::OperationId::parse(operation_id.to_string()) {
+            Ok(id) => id,
+            Err(error) => {
+                return Envelope::err(ServctlError::invalid_input(format!(
+                    "invalid operation ID: {}",
+                    error.message
+                )));
+            }
+        };
+        let mut store = FileOperationStore::new(self.state_paths.clone());
+        match store.cancel_planned(&operation_id) {
+            Ok(report) => {
+                if report.outcome == OperationOutcome::Cancelled {
+                    self.pending.remove(&operation_id);
+                }
+                let context = EnvelopeContext {
+                    operation_id: Some(report.operation_id.clone()),
+                    correlation_id: None,
+                    plan_digest: None,
+                    outcome: Some(report.outcome),
+                    recovery_of: None,
+                };
+                let value = match serde_json::to_value(&report) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return Envelope::err(ServctlError::internal(format!(
+                            "unable to serialize cancellation report: {error}"
+                        )));
+                    }
+                };
+                if report.outcome == OperationOutcome::Cancelled {
+                    Envelope::ok_with_context(value, context)
+                } else {
+                    Envelope::err_with_context(report_error(&report), context)
+                }
+            }
+            Err(error) => Envelope::err(error),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Start one queued mutation on the executor thread. The original HTTP
+    /// response has already returned 202; the durable journal is the status
+    /// channel for the final report.
+    fn execute_next_queued(&mut self) {
+        let Some((_, pending)) = self.pending.pop_first() else {
+            return;
+        };
+        let PendingMutation {
+            plan,
+            principal,
+            confirmation,
+            flavor,
+        } = pending;
+        let Ok(now) = now_unix() else {
+            return;
+        };
+        let correlation_id = CorrelationId::new();
+        let context = LocalReadContext::new(
+            ReadBackends {
+                system: &self.system,
+                packages: &self.packages,
+                services: &self.services,
+                accounts: &self.accounts,
+                network: &self.network,
+                storage: &self.storage,
+            },
+            plan.capabilities.iter().copied(),
+        )
+        .with_config(self.config.clone());
+        let result = match flavor {
+            MutationFlavor::Hostname => execute_with_engine(
+                &mut self.hostname_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::Services => execute_with_engine(
+                &mut self.services_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::Packages => execute_with_engine(
+                &mut self.packages_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::Storage => execute_with_engine(
+                &mut self.storage_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::StorageFstab => execute_with_engine(
+                &mut self.fstab_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::StoragePartition => execute_with_engine(
+                &mut self.partition_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::StorageQuota => execute_with_engine(
+                &mut self.quota_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::StorageSubvolume => execute_with_engine(
+                &mut self.subvolume_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::PackagesRepository => execute_with_engine(
+                &mut self.repository_engine,
+                plan,
+                confirmation.as_deref(),
+                &principal,
+                ExecutionMetadata {
+                    correlation_id,
+                    now,
+                },
+                &context,
+                MutationMode::Execute,
+            ),
+            MutationFlavor::Accounts
+            | MutationFlavor::Network
+            | MutationFlavor::VirtualDevice
+            | MutationFlavor::Firewall => Err(ServctlError::unsupported(
+                "mutation flavor is not exposed by the API queue",
+            )),
+        };
+        if let Err(error) = result {
+            // The planned journal remains available for reconciliation. Do
+            // not log request parameters or confirmation material.
+            eprintln!(
+                "queued mutation failed before execution: {}",
+                error.code.as_str()
+            );
         }
     }
 
@@ -742,7 +1167,8 @@ impl Executor {
         principal: &Principal,
         operation: MutationOperation,
         confirmation: Option<&str>,
-    ) -> Result<Envelope<serde_json::Value>, ServctlError> {
+        mode: MutationMode,
+    ) -> Result<MutationExecution, ServctlError> {
         let now = now_unix()?;
         let correlation_id = CorrelationId::new();
         match operation {
@@ -765,9 +1191,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::ServiceAction { action, unit } => {
@@ -792,9 +1221,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::PackagesRefresh => {
@@ -816,9 +1248,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::PackagesInstall { package } => {
@@ -840,9 +1275,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::PackagesUpgrade { package } => {
@@ -864,9 +1302,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageUnmount { target } => {
@@ -888,9 +1329,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageFormat { source, filesystem } => {
@@ -915,9 +1359,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StoragePartitionCreate {
@@ -959,9 +1406,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StoragePartitionDelete { device, partition } => {
@@ -989,9 +1439,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageQuotaSet {
@@ -1036,9 +1489,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageSubvolumeCreate { target, name } => {
@@ -1065,9 +1521,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageSnapshotCreate {
@@ -1098,9 +1557,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageSubvolumeDelete { target, name } => {
@@ -1128,9 +1590,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageSnapshotDelete {
@@ -1162,9 +1627,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageMount { source, target } => {
@@ -1186,9 +1654,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageFstabAdd { source, target } => {
@@ -1210,9 +1681,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::StorageFstabRemove { target } => {
@@ -1234,9 +1708,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::PackagesRepositoryAdd {
@@ -1270,9 +1747,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
             MutationOperation::PackagesRepositoryRemove { name } => {
@@ -1294,9 +1774,12 @@ impl Executor {
                     plan,
                     confirmation,
                     principal,
-                    correlation_id,
-                    now,
+                    ExecutionMetadata {
+                        correlation_id,
+                        now,
+                    },
                     &context,
+                    mode,
                 )
             }
         }
@@ -1358,15 +1841,49 @@ fn report_error(report: &OperationReport) -> ServctlError {
 /// Execute a bound plan with an executor-issued confirmation token. Standard
 /// plans require the `"yes"` confirmation word; destructive plans require
 /// `"destructive-yes"`. Anything else is refused with authorization_denied.
+fn validate_api_confirmation(
+    plan: &OperationPlan,
+    confirmation: Option<&str>,
+) -> Result<(), ServctlError> {
+    match plan.confirmation {
+        ConfirmationPolicy::Standard if confirmation == Some("yes") => Ok(()),
+        ConfirmationPolicy::Standard => Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "standard mutation requires confirmation \"yes\"",
+        )),
+        ConfirmationPolicy::Destructive if confirmation == Some("destructive-yes") => Ok(()),
+        ConfirmationPolicy::Destructive => Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "destructive mutation requires confirmation \"destructive-yes\"",
+        )),
+    }
+}
+
 fn execute_with_engine<B: servctl_core::MutationBackend>(
     engine: &mut MutationEngine<FileOperationStore, B>,
     plan: OperationPlan,
     confirmation: Option<&str>,
     principal: &Principal,
-    correlation_id: CorrelationId,
-    now: u64,
+    metadata: ExecutionMetadata,
     context: &dyn servctl_core::ReadContext,
-) -> Result<Envelope<serde_json::Value>, ServctlError> {
+    mode: MutationMode,
+) -> Result<MutationExecution, ServctlError> {
+    let ExecutionMetadata {
+        correlation_id,
+        now,
+    } = metadata;
+    if mode == MutationMode::Queue {
+        authorize_mutation_request(principal, &plan)?;
+        validate_api_confirmation(&plan, confirmation)?;
+        engine.store_mut().queue_planned(&plan)?;
+        let flavor = MutationFlavor::from_operation_type(&plan.operation_type)?;
+        return Ok(MutationExecution::Queued {
+            plan,
+            principal: principal.clone(),
+            confirmation: confirmation.map(str::to_string),
+            flavor,
+        });
+    }
     let requester = principal.requester()?;
     let mut token = match plan.confirmation {
         ConfirmationPolicy::Standard => match confirmation {
@@ -1407,17 +1924,15 @@ fn execute_with_engine<B: servctl_core::MutationBackend>(
     };
     let value = serde_json::to_value(&report)
         .map_err(|error| ServctlError::internal(format!("unable to serialize report: {error}")))?;
-    if matches!(
+    let envelope = if matches!(
         report.outcome,
         OperationOutcome::Succeeded | OperationOutcome::NoChange
     ) {
-        Ok(Envelope::ok_with_context(value, envelope_context))
+        Envelope::ok_with_context(value, envelope_context)
     } else {
-        Ok(Envelope::err_with_context(
-            report_error(&report),
-            envelope_context,
-        ))
-    }
+        Envelope::err_with_context(report_error(&report), envelope_context)
+    };
+    Ok(MutationExecution::Completed(envelope))
 }
 
 /// Read the peer credentials of an accepted Unix stream (T4).
@@ -1663,6 +2178,131 @@ mod tests {
     }
 
     #[test]
+    fn queued_mutation_is_durable_and_cancellable_before_apply() {
+        let root = std::env::temp_dir().join(format!(
+            "servctl-api-queue-test-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = FileStatePaths::for_testing(&root);
+        let mut executor = Executor::new_for_testing(Config::default(), paths.clone()).unwrap();
+        let mut install = request("packages.install");
+        install.parameters.insert(
+            "package".to_string(),
+            serde_json::Value::String("servctl-queue-test-nonexistent".to_string()),
+        );
+        install.confirmation = Some("destructive-yes".to_string());
+
+        let queued = executor.execute_request_async(&operator_principal(), &install, true);
+        assert!(queued.queued, "{:?}", queued.envelope);
+        let operation_id = queued.envelope.operation_id.clone().unwrap();
+        let mut store = FileOperationStore::new(paths.clone());
+        let record = store.get(&operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, servctl_core::OperationState::Planned);
+
+        // A new executor has no in-memory pending entry and does not replay
+        // the durable planned operation during construction or a journal read.
+        let mut restarted = Executor::new_for_testing(Config::default(), paths.clone()).unwrap();
+        assert!(!restarted.has_pending());
+        let mut show = request("operations.show");
+        show.parameters.insert(
+            "operation_id".to_string(),
+            serde_json::Value::String(operation_id.as_str().to_string()),
+        );
+        let shown = restarted.execute_request_async(&operator_principal(), &show, true);
+        assert!(shown.envelope.success, "{:?}", shown.envelope);
+        assert!(!restarted.has_pending());
+
+        let mut cancel = request("operations.cancel");
+        cancel.parameters.insert(
+            "operation_id".to_string(),
+            serde_json::Value::String(operation_id.as_str().to_string()),
+        );
+        let cancelled = executor.execute_request_async(&operator_principal(), &cancel, true);
+        assert!(!cancelled.queued);
+        assert!(cancelled.envelope.success, "{:?}", cancelled.envelope);
+        assert_eq!(
+            cancelled.envelope.outcome,
+            Some(OperationOutcome::Cancelled)
+        );
+        let record = store.get(&operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, servctl_core::OperationState::Cancelled);
+        assert!(!executor.has_pending());
+
+        drop(store);
+        drop(restarted);
+        drop(executor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asynchronous_queue_refuses_recovery_stream_deletion() {
+        let root = std::env::temp_dir().join(format!(
+            "servctl-api-queue-delete-test-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = FileStatePaths::for_testing(&root);
+        let mut executor = Executor::new_for_testing(Config::default(), paths.clone()).unwrap();
+        let mut delete = request("storage.subvolume.delete");
+        delete.parameters.insert(
+            "target".to_string(),
+            serde_json::Value::String("/tmp".to_string()),
+        );
+        delete.parameters.insert(
+            "name".to_string(),
+            serde_json::Value::String("demo".to_string()),
+        );
+        delete.confirmation = Some("destructive-yes".to_string());
+        let refused = executor.execute_request_async(&operator_principal(), &delete, true);
+        assert!(!refused.queued);
+        assert_eq!(
+            refused.envelope.error.unwrap().code,
+            ErrorCode::UnsupportedBackend
+        );
+        let mut store = FileOperationStore::new(paths);
+        assert!(store.list_operations().unwrap().is_empty());
+
+        drop(store);
+        drop(executor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn queued_mutation_capacity_is_bounded() {
+        let root = std::env::temp_dir().join(format!(
+            "servctl-api-queue-capacity-test-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = FileStatePaths::for_testing(&root);
+        let mut executor = Executor::new_for_testing(Config::default(), paths).unwrap();
+        for index in 0..MAX_PENDING_MUTATIONS {
+            let mut install = request("packages.install");
+            install.parameters.insert(
+                "package".to_string(),
+                serde_json::Value::String(format!("servctl-queue-test-nonexistent-{index}")),
+            );
+            install.confirmation = Some("destructive-yes".to_string());
+            let queued = executor.execute_request_async(&operator_principal(), &install, true);
+            assert!(queued.queued, "{:?}", queued.envelope);
+        }
+        let mut overflow = request("packages.install");
+        overflow.parameters.insert(
+            "package".to_string(),
+            serde_json::Value::String("servctl-queue-test-nonexistent-overflow".to_string()),
+        );
+        overflow.confirmation = Some("destructive-yes".to_string());
+        let refused = executor.execute_request_async(&operator_principal(), &overflow, true);
+        assert!(!refused.queued);
+        assert_eq!(refused.envelope.error.unwrap().code, ErrorCode::LockBusy);
+        assert_eq!(executor.pending.len(), MAX_PENDING_MUTATIONS);
+
+        drop(executor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn peers_receive_read_capabilities_only() {
         for uid in [0, 1000, 65534] {
             let principal = principal_for_peer(uid);
@@ -1721,6 +2361,15 @@ mod tests {
             serde_json::Value::String("demo".to_string()),
         );
         let envelope = exchange(&mut executor, &serde_json::to_vec(&install).unwrap());
+        assert_eq!(envelope["success"], false);
+        assert_eq!(envelope["error"]["code"], "unsupported_backend");
+        // Cancellation is a mutation too and is refused on the socket transport.
+        let mut cancel = request("operations.cancel");
+        cancel.parameters.insert(
+            "operation_id".to_string(),
+            serde_json::Value::String("not-a-uuid".to_string()),
+        );
+        let envelope = exchange(&mut executor, &serde_json::to_vec(&cancel).unwrap());
         assert_eq!(envelope["success"], false);
         assert_eq!(envelope["error"]["code"], "unsupported_backend");
         // 3. Malformed JSON is rejected with an error envelope (T5).

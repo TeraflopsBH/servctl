@@ -140,6 +140,7 @@ pub fn legal_transitions(from: OperationState) -> &'static [OperationState] {
         ],
         S::Planned => &[
             S::Previewed,
+            S::IntentPersisted,
             S::Rejected,
             S::Cancelled,
             S::Failed,
@@ -257,6 +258,14 @@ mod tests {
         assert!(can_transition(
             OperationState::Pending,
             OperationState::Planned
+        ));
+    }
+
+    #[test]
+    fn planned_queue_can_upgrade_directly_to_intent_persisted() {
+        assert!(can_transition(
+            OperationState::Planned,
+            OperationState::IntentPersisted
         ));
     }
 

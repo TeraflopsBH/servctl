@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::state::{
-    AuditEvent, NativeStatus, OperationRecord, OperationStore, RecoveryMaterial, RecoveryResource,
-    StepEvent,
+    AuditEvent, NativeStatus, OperationRecord, OperationReport, OperationStore, RecoveryMaterial,
+    RecoveryResource, StepEvent,
 };
 use crate::{
     ErrorCode, ErrorRecord, OperationId, OperationOutcome, OperationPlan, OperationState,
@@ -69,8 +69,9 @@ impl FileStatePaths {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_testing(root: &Path) -> Self {
+    #[cfg(any(test, feature = "test-utils"))]
+    #[doc(hidden)]
+    pub fn for_testing(root: &Path) -> Self {
         Self {
             operations_root: root.join("operations"),
             quarantine_root: root.join("quarantine"),
@@ -446,6 +447,36 @@ impl FileOperationStore {
         Ok(())
     }
 
+    /// Retry-safe publication for an upgrade of an existing planned operation.
+    /// If a previous attempt already published identical bytes, verify them
+    /// through the same private-file checks and continue; never overwrite or
+    /// trust a differing file.
+    fn write_or_verify_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), ServctlError> {
+        match self.write_new_bytes(path, bytes) {
+            Ok(()) => Ok(()),
+            Err(publish_error) => {
+                let mut file = match self.open_read_state(path) {
+                    Ok(file) => file,
+                    Err(_) => return Err(publish_error),
+                };
+                let mut existing = Vec::new();
+                file.read_to_end(&mut existing)
+                    .map_err(|error| state_io("unable to verify published state", error))?;
+                if existing == bytes {
+                    Ok(())
+                } else {
+                    Err(ServctlError::new(
+                        ErrorCode::StateCorrupt,
+                        format!(
+                            "published state differs from approved material: {}",
+                            path.display()
+                        ),
+                    ))
+                }
+            }
+        }
+    }
+
     fn write_json_new<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), ServctlError> {
         let bytes = serde_json::to_vec(value).map_err(|error| {
             ServctlError::internal(format!("unable to serialize state JSON: {error}"))
@@ -668,6 +699,135 @@ impl FileOperationStore {
     }
 }
 
+impl FileOperationStore {
+    /// Return the journal for an existing matching planned operation, or
+    /// refuse any other partial/duplicate durable state. Planned records are
+    /// the only queued state that may be upgraded without reconciliation.
+    fn planned_journal(&self, plan: &OperationPlan) -> Result<Option<JournalFile>, ServctlError> {
+        let intent =
+            self.read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?;
+        let journal = self.read_journal(&plan.operation_id)?;
+        match (intent, journal) {
+            (Some(intent), Some(journal))
+                if journal.phase == OperationState::Planned
+                    && intent.operation_id == plan.operation_id
+                    && intent.plan_digest == plan.plan_digest =>
+            {
+                Ok(Some(journal))
+            }
+            (None, None) => Ok(None),
+            _ => Err(ServctlError::new(
+                ErrorCode::LockBusy,
+                "operation ID already has durable state; reconciliation is required",
+            )),
+        }
+    }
+
+    /// Persist an immutable plan and a durable queued journal entry without
+    /// capturing recovery material or starting native execution. The normal
+    /// mutation engine upgrades this record immediately before apply.
+    pub fn persist_planned(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        self.validate_paths()?;
+        plan.validate_mutation()?;
+        plan.verify_digest()?;
+        if self.planned_journal(plan)?.is_some() {
+            return Err(ServctlError::new(
+                ErrorCode::LockBusy,
+                "operation ID already has durable state; reconciliation is required",
+            ));
+        }
+        let operation_dir = self.operation_dir(&plan.operation_id);
+        let operation_dir_existed = operation_dir.exists();
+        let result = (|| {
+            self.ensure_directory(&operation_dir)?;
+            if let Err(error) = self.write_json_new(&self.intent_path(&plan.operation_id), plan) {
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    format!("intent publication is uncertain; reconciliation is required: {error}"),
+                ));
+            }
+            let journal = JournalFile::new(plan, OperationState::Planned);
+            if let Err(error) =
+                self.write_json_new(&self.journal_path(&plan.operation_id), &journal)
+            {
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    format!("planned intent is durable but its journal is incomplete: {error}"),
+                ));
+            }
+            Ok(())
+        })();
+        if result.is_err() && !operation_dir_existed {
+            let _ = fs::remove_dir_all(&operation_dir);
+        }
+        result
+    }
+
+    fn finish_locked<T>(&mut self, result: Result<T, ServctlError>) -> Result<T, ServctlError> {
+        let release = self.release_lock();
+        match (result, release) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                format!("operation journal updated but mutation lock release failed: {error}"),
+            )),
+            (Ok(value), Ok(())) => Ok(value),
+        }
+    }
+
+    /// Atomically persist a queued operation while holding the host mutation
+    /// lock. Authorization and confirmation are checked by the caller before
+    /// this low-level store operation.
+    pub fn queue_planned(&mut self, plan: &OperationPlan) -> Result<(), ServctlError> {
+        self.acquire_lock()?;
+        let result = self.persist_planned(plan);
+        self.finish_locked(result)
+    }
+
+    /// Cancel only a durable queued operation. The lock is held across the
+    /// phase check and journal update so execution cannot win the race.
+    pub fn cancel_planned(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<OperationReport, ServctlError> {
+        self.acquire_lock()?;
+        let result = (|| {
+            let record = self
+                .get(operation_id)?
+                .ok_or_else(|| ServctlError::invalid_input("operation not found"))?;
+            if record.phase != OperationState::Planned {
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    "only planned operations can be cancelled before apply",
+                ));
+            }
+            let plan = self.intent(operation_id)?.ok_or_else(|| {
+                ServctlError::new(
+                    ErrorCode::StateCorrupt,
+                    "planned operation is missing durable intent",
+                )
+            })?;
+            let error = ServctlError::new(ErrorCode::Cancelled, "cancelled before apply");
+            self.finish(
+                &plan,
+                OperationOutcome::Cancelled,
+                Some(error.record()),
+                None,
+            )?;
+            let record = self
+                .get(operation_id)?
+                .ok_or_else(|| ServctlError::internal("cancelled operation disappeared"))?;
+            Ok(OperationReport {
+                operation_id: operation_id.clone(),
+                outcome: record.outcome.unwrap_or(OperationOutcome::Unknown),
+                original_error: record.original_error,
+                recovery_error: record.recovery_error,
+            })
+        })();
+        self.finish_locked(result)
+    }
+}
+
 impl OperationStore for FileOperationStore {
     fn acquire_lock(&mut self) -> Result<(), ServctlError> {
         self.validate_paths()?;
@@ -707,16 +867,8 @@ impl OperationStore for FileOperationStore {
                 "recovery material is bound to a different operation",
             ));
         }
-        if self
-            .read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?
-            .is_some()
-            || self.read_journal(&plan.operation_id)?.is_some()
-        {
-            return Err(ServctlError::new(
-                ErrorCode::LockBusy,
-                "operation ID already has durable state; reconciliation is required",
-            ));
-        }
+        let planned = self.planned_journal(plan)?;
+        let upgrading = planned.is_some();
         let operation_dir = self.operation_dir(&plan.operation_id);
         self.ensure_directory(&operation_dir)?;
         let recovery_dir = self.recovery_dir(&plan.operation_id);
@@ -731,9 +883,31 @@ impl OperationStore for FileOperationStore {
                     "recovery source digest does not match the approved material",
                 ));
             }
-            self.write_new_bytes(&material_dir.join(format!("{index:04}.bin")), &bytes)?;
+            let path = material_dir.join(format!("{index:04}.bin"));
+            if upgrading {
+                self.write_or_verify_bytes(&path, &bytes)?;
+            } else {
+                self.write_new_bytes(&path, &bytes)?;
+            }
         }
-        self.write_json_new(&recovery_dir.join("manifest.json"), recovery)?;
+        let manifest = serde_json::to_vec(recovery).map_err(|error| {
+            ServctlError::internal(format!("unable to serialize recovery manifest: {error}"))
+        })?;
+        let manifest_path = recovery_dir.join("manifest.json");
+        if upgrading {
+            self.write_or_verify_bytes(&manifest_path, &manifest)?;
+        } else {
+            self.write_new_bytes(&manifest_path, &manifest)?;
+        }
+        if let Some(journal) = planned {
+            self.transition_journal(
+                &self.journal_path(&plan.operation_id),
+                journal,
+                OperationState::IntentPersisted,
+                true,
+            )?;
+            return Ok(());
+        }
         if let Err(error) = self.write_json_new(&self.intent_path(&plan.operation_id), plan) {
             return Err(ServctlError::new(
                 ErrorCode::PartialOrUncertain,
@@ -757,18 +931,18 @@ impl OperationStore for FileOperationStore {
         self.validate_paths()?;
         plan.validate_mutation()?;
         plan.verify_digest()?;
-        if self
-            .read_json_if_exists::<OperationPlan>(&self.intent_path(&plan.operation_id))?
-            .is_some()
-            || self.read_journal(&plan.operation_id)?.is_some()
-        {
-            return Err(ServctlError::new(
-                ErrorCode::LockBusy,
-                "operation ID already has durable state; reconciliation is required",
-            ));
-        }
+        let planned = self.planned_journal(plan)?;
         let operation_dir = self.operation_dir(&plan.operation_id);
         self.ensure_directory(&operation_dir)?;
+        if let Some(journal) = planned {
+            self.transition_journal(
+                &self.journal_path(&plan.operation_id),
+                journal,
+                OperationState::IntentPersisted,
+                true,
+            )?;
+            return Ok(());
+        }
         if let Err(error) = self.write_json_new(&self.intent_path(&plan.operation_id), plan) {
             return Err(ServctlError::new(
                 ErrorCode::PartialOrUncertain,
@@ -1317,6 +1491,11 @@ impl OperationStore for FileOperationStore {
                 "cannot reconcile a missing journal",
             )
         })?;
+        if journal.phase == OperationState::Planned {
+            // A queued operation has not started native execution. Reconciliation
+            // must not turn it into a quarantined recovery record.
+            return Ok(Self::record_from_journal(&journal));
+        }
         if journal.phase.is_terminal() {
             return Ok(Self::record_from_journal(&journal));
         }
@@ -1609,6 +1788,136 @@ mod tests {
             outcome: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn planned_intent_can_be_cancelled_before_apply() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_planned(&plan).unwrap();
+        assert_eq!(
+            store.get(&plan.operation_id).unwrap().unwrap().phase,
+            OperationState::Planned
+        );
+        assert!(!store.recovery_dir(&plan.operation_id).exists());
+        let reconciled = store.reconcile(&plan.operation_id).unwrap();
+        assert_eq!(reconciled.phase, OperationState::Planned);
+        assert!(!reconciled.quarantined);
+        let error = ServctlError::new(ErrorCode::Cancelled, "cancelled before apply");
+        store
+            .finish(
+                &plan,
+                OperationOutcome::Cancelled,
+                Some(error.record()),
+                None,
+            )
+            .unwrap();
+        let record = store.get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::Cancelled);
+        assert_eq!(record.outcome, Some(OperationOutcome::Cancelled));
+        let material = recovery(&plan, &source, &digest);
+        assert!(store.persist_intent(&plan, &material).is_err());
+    }
+
+    #[test]
+    fn planned_cancellation_refuses_after_intent_persistence() {
+        let directory = TestDir::new();
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_planned(&plan).unwrap();
+        store.persist_runtime_intent(&plan).unwrap();
+        let error = store.cancel_planned(&plan.operation_id).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
+        assert_eq!(
+            store.get(&plan.operation_id).unwrap().unwrap().phase,
+            OperationState::IntentPersisted
+        );
+    }
+
+    #[test]
+    fn planned_file_intent_upgrades_with_recovery_material() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_planned(&plan).unwrap();
+        store.persist_intent(&plan, &material).unwrap();
+        assert_eq!(
+            store.get(&plan.operation_id).unwrap().unwrap().phase,
+            OperationState::IntentPersisted
+        );
+        assert!(
+            store
+                .recovery_dir(&plan.operation_id)
+                .join("manifest.json")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn planned_runtime_intent_upgrades_without_recovery_material() {
+        let directory = TestDir::new();
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_planned(&plan).unwrap();
+        store.persist_runtime_intent(&plan).unwrap();
+        assert_eq!(
+            store.get(&plan.operation_id).unwrap().unwrap().phase,
+            OperationState::IntentPersisted
+        );
+        assert!(!store.recovery_dir(&plan.operation_id).exists());
+    }
+
+    #[test]
+    fn planned_file_upgrade_verifies_existing_material() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let material = recovery(&plan, &source, &digest);
+        let mut store = FileOperationStore::new(directory.paths());
+        store.persist_planned(&plan).unwrap();
+        let recovery_dir = store.recovery_dir(&plan.operation_id);
+        let material_dir = recovery_dir.join("material");
+        store.ensure_directory(&material_dir).unwrap();
+        store
+            .write_new_bytes(&material_dir.join("0000.bin"), &fs::read(&source).unwrap())
+            .unwrap();
+        store
+            .write_new_bytes(
+                &recovery_dir.join("manifest.json"),
+                &serde_json::to_vec(&material).unwrap(),
+            )
+            .unwrap();
+        store.persist_intent(&plan, &material).unwrap();
+        assert_eq!(
+            store.get(&plan.operation_id).unwrap().unwrap().phase,
+            OperationState::IntentPersisted
+        );
+    }
+
+    #[test]
+    fn planned_cancellation_uses_the_host_lock() {
+        let directory = TestDir::new();
+        let digest = sha256_hex(b"old-hostname\n");
+        let plan = plan(&digest);
+        let paths = directory.paths();
+        let mut first = FileOperationStore::new(paths.clone());
+        first.persist_planned(&plan).unwrap();
+        let mut second = FileOperationStore::new(paths);
+        first.acquire_lock().unwrap();
+        let error = second.cancel_planned(&plan.operation_id).unwrap_err();
+        assert_eq!(error.code, ErrorCode::LockBusy);
+        first.release_lock().unwrap();
+        let report = second.cancel_planned(&plan.operation_id).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Cancelled);
     }
 
     #[test]
@@ -1911,6 +2220,15 @@ mod tests {
             }
             assert_eq!(current, target);
         }
+        assert_eq!(
+            transition_path(
+                OperationState::Planned,
+                OperationState::IntentPersisted,
+                true
+            )
+            .unwrap(),
+            vec![OperationState::IntentPersisted]
+        );
         assert!(transition_path(OperationState::Succeeded, OperationState::Failed, true).is_none());
         assert!(
             transition_path(OperationState::Verifying, OperationState::Rejected, true).is_none()

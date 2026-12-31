@@ -462,7 +462,7 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
                 "cannot reconcile a missing operation record",
             )
         })?;
-        if record.phase.is_terminal() {
+        if record.phase.is_terminal() || record.phase == OperationState::Planned {
             return Ok(OperationReport {
                 operation_id: operation_id.clone(),
                 outcome: record.outcome.unwrap_or(OperationOutcome::Unknown),
@@ -508,6 +508,12 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
         plan: &OperationPlan,
         verification: &Result<Verification, ServctlError>,
     ) -> (OperationOutcome, Option<ErrorRecord>) {
+        if record.phase == OperationState::Planned {
+            return (
+                record.outcome.unwrap_or(OperationOutcome::Unknown),
+                record.recovery_error.clone(),
+            );
+        }
         let verification = match verification {
             Ok(verification)
                 if verification.status != VerificationStatus::Unknown
@@ -631,13 +637,15 @@ impl<S: OperationStore, B: MutationBackend> MutationEngine<S, B> {
                     "operation ID is already bound to a different plan",
                 ));
             }
-            let record = self.store.reconcile(&plan.operation_id)?;
-            return Ok(OperationReport {
-                operation_id: plan.operation_id.clone(),
-                outcome: record.outcome.unwrap_or(OperationOutcome::Unknown),
-                original_error: record.original_error,
-                recovery_error: record.recovery_error,
-            });
+            if existing.phase != OperationState::Planned {
+                let record = self.store.reconcile(&plan.operation_id)?;
+                return Ok(OperationReport {
+                    operation_id: plan.operation_id.clone(),
+                    outcome: record.outcome.unwrap_or(OperationOutcome::Unknown),
+                    original_error: record.original_error,
+                    recovery_error: record.recovery_error,
+                });
+            }
         }
         let current = self.backend.inspect(plan, read_context)?;
         if !fingerprints_match(&current, &plan.preconditions) {
@@ -2341,6 +2349,69 @@ mod tests {
                 .join("intent.json")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn file_store_executes_a_planned_operation_once() {
+        let directory = TestDir::new();
+        let source = directory.source(b"old-hostname\n");
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let mut backend = backend();
+        backend.current = vec![fingerprint(&digest)];
+        backend.recovery_source = Some(source);
+        let mut store = FileOperationStore::new(FileStatePaths::for_testing(&directory.path));
+        store.persist_planned(&plan).unwrap();
+        let mut engine = MutationEngine::new(store, backend);
+        let report = execute(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Succeeded);
+        assert_eq!(
+            engine
+                .backend()
+                .calls
+                .iter()
+                .filter(|call| *call == "apply")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn cancelled_planned_operation_never_reaches_apply() {
+        let directory = TestDir::new();
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let mut store = FileOperationStore::new(FileStatePaths::for_testing(&directory.path));
+        store.persist_planned(&plan).unwrap();
+        let error = ServctlError::new(ErrorCode::Cancelled, "cancelled before apply");
+        store
+            .finish(
+                &plan,
+                OperationOutcome::Cancelled,
+                Some(error.record()),
+                None,
+            )
+            .unwrap();
+        let mut engine = MutationEngine::new(store, backend());
+        let report = execute(&mut engine, &plan, &root_principal()).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Cancelled);
+        assert!(!engine.backend().calls.iter().any(|call| call == "apply"));
+    }
+
+    #[test]
+    fn planned_reconciliation_is_a_noop() {
+        let directory = TestDir::new();
+        let digest = content_digest(b"old-hostname\n");
+        let plan = plan_with_before(&digest);
+        let mut store = FileOperationStore::new(FileStatePaths::for_testing(&directory.path));
+        store.persist_planned(&plan).unwrap();
+        let mut engine = MutationEngine::new(store, backend());
+        let report = reconcile(&mut engine, &plan).unwrap();
+        assert_eq!(report.outcome, OperationOutcome::Unknown);
+        let record = engine.store_mut().get(&plan.operation_id).unwrap().unwrap();
+        assert_eq!(record.phase, OperationState::Planned);
+        assert!(!record.quarantined);
+        assert!(engine.backend().calls.is_empty());
     }
 
     #[test]

@@ -23,3 +23,4 @@ tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+servctl-core = { path = "../servctl-core", features = ["test-utils"] }

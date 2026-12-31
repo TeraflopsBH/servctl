@@ -70,7 +70,19 @@ const MAX_RATE_BUCKETS: usize = 4096;
 /// One request forwarded to the executor task.
 pub struct HttpRequestMessage {
     pub payload: Vec<u8>,
-    pub respond: oneshot::Sender<Vec<u8>>,
+    pub respond: oneshot::Sender<HttpExecutorResponse>,
+    /// Mutation permission is a property of the transport, not the request.
+    /// Remote TLS carries `false` until the executor-separation and VM gates
+    /// approve remote mutation enablement.
+    pub allow_mutations: bool,
+}
+
+/// Executor result together with the HTTP status that should be returned to
+/// the client. A queued mutation is accepted with 202; all other executor
+/// results retain the existing 200 response behavior.
+pub struct HttpExecutorResponse {
+    pub status: StatusCode,
+    pub payload: Vec<u8>,
 }
 
 pub fn executor_channel() -> (
@@ -81,31 +93,74 @@ pub fn executor_channel() -> (
 }
 
 /// Execute forwarded requests sequentially on the current thread. Runs until
-/// every HTTP sender is dropped.
+/// every HTTP sender is dropped. When mutations are queued, pending control
+/// messages are drained before the next queued operation is started; this
+/// gives cancellation requests a chance to cancel a not-yet-started plan.
 pub async fn run_executor_loop(
     mut executor: Executor,
     mut receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
 ) {
-    while let Some(message) = receiver.recv().await {
-        // Token-authenticated HTTP peers (reads and confirmed mutations) are
-        // attributed to the single operator principal.
-        let envelope = match serde_json::from_slice::<ApiRequest>(&message.payload) {
-            Ok(request) => executor.execute_request(&operator_principal(), &request, true),
-            Err(error) => Envelope::<serde_json::Value>::err(ServctlError::invalid_input(format!(
+    loop {
+        if executor.has_pending() {
+            tokio::select! {
+                biased;
+                message = receiver.recv() => {
+                    match message {
+                        Some(message) => handle_executor_message(&mut executor, message),
+                        None => break,
+                    }
+                }
+                _ = tokio::task::yield_now() => {
+                    executor.execute_next_queued();
+                    continue;
+                }
+            }
+        } else {
+            let Some(message) = receiver.recv().await else {
+                break;
+            };
+            handle_executor_message(&mut executor, message);
+        }
+    }
+}
+
+fn handle_executor_message(executor: &mut Executor, message: HttpRequestMessage) {
+    // Token-authenticated HTTP peers (reads and confirmed mutations) are
+    // attributed to the single operator principal.
+    let (status, envelope) = match serde_json::from_slice::<ApiRequest>(&message.payload) {
+        Ok(request) => {
+            let execution = executor.execute_request_async(
+                &operator_principal(),
+                &request,
+                message.allow_mutations,
+            );
+            let status = if execution.queued {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (status, execution.envelope)
+        }
+        Err(error) => (
+            StatusCode::OK,
+            Envelope::<serde_json::Value>::err(ServctlError::invalid_input(format!(
                 "malformed API request: {error}"
             ))),
-        };
-        let payload = match serde_json::to_vec(&envelope) {
-            Ok(payload) => payload,
-            Err(error) => {
-                let envelope = Envelope::<serde_json::Value>::err(ServctlError::internal(format!(
-                    "unable to serialize API response: {error}"
-                )));
-                serde_json::to_vec(&envelope).unwrap_or_default()
-            }
-        };
-        let _ = message.respond.send(cap_response(payload));
-    }
+        ),
+    };
+    let payload = match serde_json::to_vec(&envelope) {
+        Ok(payload) => payload,
+        Err(error) => {
+            let envelope = Envelope::<serde_json::Value>::err(ServctlError::internal(format!(
+                "unable to serialize API response: {error}"
+            )));
+            serde_json::to_vec(&envelope).unwrap_or_default()
+        }
+    };
+    let _ = message.respond.send(HttpExecutorResponse {
+        status,
+        payload: cap_response(payload),
+    });
 }
 
 /// Mirror the socket transport's response cap (MAX_RESPONSE_BYTES): an
@@ -351,7 +406,8 @@ async fn remote_scope_middleware(
     // Journal reads are excluded from the default remote scope. An explicit
     // operator opt-in allows them while preserving authentication and the
     // origin/Host checks below.
-    let is_journal_read = path == "/v1/operations" || path.starts_with("/v1/operations/");
+    let is_journal_read = request.method() == axum::http::Method::GET
+        && (path == "/v1/operations" || path.starts_with("/v1/operations/"));
     if is_journal_read && !state.allow_remote_journal_reads {
         auth_log("failure", "remote-journal-read-refused", peer_ip(&request));
         return error_response(
@@ -391,7 +447,7 @@ async fn remote_scope_middleware(
 /// serialized envelope. Transport-level failures never reach the executor.
 /// Rate limiting already ran in the rate-limit middleware before
 /// authentication.
-async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Response> {
+async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<HttpExecutorResponse, Response> {
     if payload.len() > HTTP_MAX_BODY_BYTES {
         return Err(error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -411,7 +467,11 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Respons
     let (respond, receiver) = oneshot::channel();
     if state
         .executor
-        .send(HttpRequestMessage { payload, respond })
+        .send(HttpRequestMessage {
+            payload,
+            respond,
+            allow_mutations: !state.remote,
+        })
         .await
         .is_err()
     {
@@ -425,7 +485,7 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Respons
     // while the single executor thread is blocked inside a synchronous
     // backend call. On timeout the operation may still be running.
     match tokio::time::timeout(HTTP_EXECUTION_TIMEOUT, receiver).await {
-        Ok(Ok(payload)) => Ok(payload),
+        Ok(Ok(response)) => Ok(response),
         Ok(Err(_)) => Err(error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             ServctlError::new(
@@ -443,14 +503,14 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<Vec<u8>, Respons
     }
 }
 
-fn json_response(payload: Vec<u8>) -> Response {
+fn json_response(response: HttpExecutorResponse) -> Response {
     (
-        StatusCode::OK,
+        response.status,
         [(
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderValue::from_static("application/json"),
         )],
-        payload,
+        response.payload,
     )
         .into_response()
 }
@@ -489,6 +549,26 @@ async fn operations_show_handler(
     }
 }
 
+async fn operations_cancel_handler(
+    State(state): State<HttpState>,
+    axum::extract::Path(operation_id): axum::extract::Path<String>,
+) -> Response {
+    let mut parameters = std::collections::BTreeMap::new();
+    parameters.insert(
+        "operation_id".to_string(),
+        serde_json::Value::String(operation_id),
+    );
+    match forward(
+        &state,
+        operations_request_with("operations.cancel", parameters),
+    )
+    .await
+    {
+        Ok(response) => json_response(response),
+        Err(response) => response,
+    }
+}
+
 fn operations_request(operation: &str) -> Vec<u8> {
     operations_request_with(operation, std::collections::BTreeMap::new())
 }
@@ -512,6 +592,10 @@ pub fn router(state: HttpState) -> Router {
         .route("/v1/execute", post(execute_handler))
         .route("/v1/operations", get(operations_list_handler))
         .route("/v1/operations/{id}", get(operations_show_handler))
+        .route(
+            "/v1/operations/{id}/cancel",
+            post(operations_cancel_handler),
+        )
         // axum-level body cap; forward() re-checks explicitly as well.
         .layer(DefaultBodyLimit::max(HTTP_MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -1004,6 +1088,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_http_mutation_returns_202_and_cancellation_is_visible() {
+        let root = std::env::temp_dir().join(format!(
+            "servctl-api-http-queue-test-{}",
+            servctl_core::OperationId::new().as_str()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = servctl_core::FileStatePaths::for_testing(&root);
+        let mut executor = Executor::new_for_testing(Config::default(), paths).unwrap();
+        let install = serde_json::json!({
+            "schema_version": 1,
+            "operation": "packages.install",
+            "parameters": {"package": "servctl-queue-test-nonexistent"},
+            "confirmation": "destructive-yes",
+        })
+        .to_string();
+        let (respond, response) = oneshot::channel();
+        handle_executor_message(
+            &mut executor,
+            HttpRequestMessage {
+                payload: install.into_bytes(),
+                respond,
+                allow_mutations: true,
+            },
+        );
+        let response = response.await.unwrap();
+        assert_eq!(response.status, StatusCode::ACCEPTED);
+        let envelope: serde_json::Value = serde_json::from_slice(&response.payload).unwrap();
+        assert_eq!(envelope["success"], true, "{envelope}");
+        let operation_id = envelope["operation_id"].as_str().unwrap().to_string();
+
+        let cancel = serde_json::json!({
+            "schema_version": 1,
+            "operation": "operations.cancel",
+            "parameters": {"operation_id": operation_id},
+        })
+        .to_string();
+        let (respond, response) = oneshot::channel();
+        handle_executor_message(
+            &mut executor,
+            HttpRequestMessage {
+                payload: cancel.into_bytes(),
+                respond,
+                allow_mutations: true,
+            },
+        );
+        let response = response.await.unwrap();
+        assert_eq!(response.status, StatusCode::OK);
+        let envelope: serde_json::Value = serde_json::from_slice(&response.payload).unwrap();
+        assert_eq!(envelope["success"], true, "{envelope}");
+        assert_eq!(envelope["outcome"], "cancelled", "{envelope}");
+        assert!(!executor.has_pending());
+
+        drop(executor);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn http_requires_a_valid_bearer_token() {
         let executor = Executor::new(Config::default()).unwrap();
         let (sender, receiver) = executor_channel();
@@ -1054,6 +1195,64 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
+            })
+            .await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn remote_cancellation_is_refused_without_journal_read_classification() {
+        let executor = Executor::new(Config::default()).unwrap();
+        let (sender, receiver) = executor_channel();
+        let (mut state, directory) = test_state(sender, 100);
+        state.remote = true;
+        let app = router(state.with_remote_journal_policy(false));
+        let local = tokio::task::LocalSet::new();
+        local.spawn_local(run_executor_loop(executor, receiver));
+        local
+            .run_until(async move {
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &read_request()))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(body_json(response).await["success"], true);
+
+                let mutation = serde_json::json!({
+                    "schema_version": 1,
+                    "operation": "packages.install",
+                    "parameters": {"package": "servctl-remote-mutation-test"},
+                    "confirmation": "destructive-yes",
+                })
+                .to_string();
+                let response = app
+                    .clone()
+                    .oneshot(execute_request(Some(TEST_TOKEN), &mutation))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(
+                    body_json(response).await["error"]["code"],
+                    "unsupported_backend"
+                );
+
+                let request = HttpRequest::builder()
+                    .method("POST")
+                    .uri("/v1/operations/not-a-uuid/cancel")
+                    .header(
+                        axum::http::header::AUTHORIZATION,
+                        format!("Bearer {TEST_TOKEN}"),
+                    )
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                // It is not misclassified as a journal read, and the
+                // executor refuses the remote mutation before parsing or
+                // accessing the operation record.
+                assert_eq!(response.status(), StatusCode::OK);
+                let envelope = body_json(response).await;
+                assert_eq!(envelope["error"]["code"], "unsupported_backend");
             })
             .await;
         let _ = std::fs::remove_dir_all(&directory);

@@ -8,7 +8,7 @@ The servctl API is optional and is never enabled by default. The CLI and TUI rem
 | --- | --- | --- | --- |
 | Unix socket | `servctl api serve --socket /run/servctl/api.sock` | SO_PEERCRED peer credentials | Refused; reads and journal status only |
 | Loopback HTTP | `servctl api serve-http --listen 127.0.0.1:8089 --token-file /etc/servctl/api.token` | Bearer token from a root-only file | Allowed with explicit confirmation words |
-| Remote TLS | `servctl --config /etc/servctl/servctl.toml api serve-https --token-file /etc/servctl/api.token` | mTLS client certificates or bearer token over TLS 1.3 | Allowed within the remote API scope |
+| Remote TLS | `servctl --config /etc/servctl/servctl.toml api serve-https --token-file /etc/servctl/api.token` | mTLS client certificates or bearer token over TLS 1.3 | Reads only until executor separation and VM adversarial gates pass; mutations and cancellation are refused |
 
 The Unix socket and loopback HTTP transports are local only. The HTTP transport refuses non-loopback listen addresses. The remote TLS listener is explicitly opt-in through `[remote_tls]` configuration.
 
@@ -91,6 +91,7 @@ servctl --config /etc/servctl/servctl.toml api serve-https \
 - TLS 1.3 is the minimum protocol version; TLS 1.2 handshakes are refused.
 - Cross-origin requests from non-loopback origins are refused on the remote transport.
 - Remote journal reads (`GET /v1/operations` and `GET /v1/operations/{id}`) are refused with HTTP 403 by default. Set `allow_remote_journal_reads = true` to opt in explicitly; authentication and origin/Host checks still apply.
+- Remote mutations and `POST /v1/operations/{id}/cancel` are refused with `unsupported_backend` until the unprivileged-frontend/root-only-executor separation and disposable-VM adversarial gates are complete. Remote reads remain available under the journal policy above.
 - Wrong tokens are refused with HTTP 401; bearer tokens are not written to logs.
 
 ## Mutation confirmation contract
@@ -101,6 +102,19 @@ Mutation requests include a `confirmation` field:
 - `"destructive-yes"` for destructive or irreversible plans.
 
 Missing or mismatched words are refused with `authorization_denied` before any native action. The executor builds the plan and issues the confirmation token itself; clients never send plans, digests, or tokens. Mutation responses carry `operation_id`, `outcome`, and `plan_digest`, so clients can reconnect and inspect durable status with `GET /v1/operations` and `GET /v1/operations/{id}` on transports where journal reads are allowed.
+
+### Queued HTTP mutations and cancellation
+
+On authenticated loopback HTTP transports, a valid mutation is persisted as a durable `planned` operation and returns HTTP `202 Accepted` with `data.status = "queued"`, its `operation_id`, and its `plan_digest`. The executor starts queued operations sequentially on its existing single thread. A queued operation can be cancelled before it starts with:
+
+```sh
+curl -s -X POST "http://127.0.0.1:8089/v1/operations/OPERATION_ID/cancel" \
+  -H "Authorization: Bearer $(cat /etc/servctl/api.token)"
+```
+
+The same `operations.cancel` operation can be sent to `/v1/execute` with exactly one `operation_id` parameter. Cancellation is allowed only while the durable phase is `planned`; running, applying, verifying, recovery, and terminal operations are refused. A successful cancellation produces a `cancelled` outcome and prevents native apply. The queue holds at most eight pending mutations; additional submissions receive `lock_busy`.
+
+The executor does not support true mid-native-command cancellation: while a synchronous backend command is running, status and cancellation requests wait for that command's bounded deadline. Queued-never-started records remain durable across a restart, but their in-memory queue entries are not automatically resumed; an operator must explicitly review and reconcile them before any later execution. Subvolume and snapshot deletion are currently refused by the asynchronous HTTP queue because their recovery streams must be staged at execution time; use the CLI for those operations until that staging path is redesigned.
 
 Destructive plans include package installation or upgrade, formatting, partition changes, quota changes, fstab changes, firewall changes, repository changes, and user or group deletion where those operations are exposed by the selected transport.
 
