@@ -28,28 +28,24 @@ servctl manages the core aspects of a Linux server:
 
 ### Install
 
-Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/tag/v0.7.0) (`v0.7.0`). The commands derive the package version from the release tag:
+Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) using the GitHub CLI (`gh`). Omitting the tag downloads from the latest release automatically:
 
 ```sh
-TAG=v0.7.0
-VERSION="${TAG#v}"
-
 # Download and install the .deb package (amd64)
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_amd64.deb"
-sudo apt install "./servctl_${VERSION}_amd64.deb"
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_amd64.deb' --output servctl-amd64.deb
+sudo apt install ./servctl-amd64.deb
 
 # Or for arm64
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_arm64.deb"
-sudo apt install "./servctl_${VERSION}_arm64.deb"
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_arm64.deb' --output servctl-arm64.deb
+sudo apt install ./servctl-arm64.deb
 ```
 
 **Portable static binary** (no installation, no dependencies):
 
 ```sh
-TAG=v0.7.0
 # Download the static binary for your architecture
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl-amd64"
-# or: servctl-arm64
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl-amd64' --output servctl-amd64
+# or: --pattern 'servctl-arm64' --output servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```
@@ -87,14 +83,14 @@ The TUI provides an interactive operation browser and a plan → confirm → app
 
 - **[User Guide](docs/user-guide.md)** — installation, command reference, usage, and recovery guide
 - **[API Documentation](docs/api/)** — OpenAPI specification and deployment guide
-- **[v0.7.0 Release Notes](docs/release/v0.7.0-notes.md)** — current features, platforms, and release assets
+- **[Release Notes](docs/release/)** — current features, platforms, and release assets
 
 ## Supported platforms
 
 - **Debian 13 (trixie)**: amd64, arm64
 - **MSRV**: Rust 1.85.0
 
-See the [v0.7.0 release notes](docs/release/v0.7.0-notes.md#supported-platforms) for current platform and artifact details.
+See the [release notes](docs/release/) for current platform and artifact details.
 
 ## License
 

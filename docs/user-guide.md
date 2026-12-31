@@ -2,7 +2,7 @@
 
 servctl is a Debian-native server administration tool with a terminal-first CLI and interactive TUI. Operations use typed plans, authorization, journaling, verification, and recovery.
 
-This guide covers installation, command reference, privileges, dry-runs, auditing, recovery, the API, and the TUI for servctl v0.7.0.
+This guide covers installation, command reference, privileges, dry-runs, auditing, recovery, the API, and the TUI for the current servctl release.
 
 ## Table of contents
 
@@ -20,30 +20,27 @@ This guide covers installation, command reference, privileges, dry-runs, auditin
 
 ### From GitHub releases
 
-The current release tag is `v0.7.0`. The commands derive the package version from that tag:
+Use the GitHub CLI (`gh`) to download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest). Omitting the tag downloads from the latest release automatically:
 
 ```sh
-TAG=v0.7.0
-VERSION="${TAG#v}"
-
 # amd64 Debian package
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_amd64.deb"
-sudo apt install "./servctl_${VERSION}_amd64.deb"
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_amd64.deb' --output servctl-amd64.deb
+sudo apt install ./servctl-amd64.deb
 
 # arm64 Debian package
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_arm64.deb"
-sudo apt install "./servctl_${VERSION}_arm64.deb"
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl_*_arm64.deb' --output servctl-arm64.deb
+sudo apt install ./servctl-arm64.deb
 ```
 
 Verify downloaded artifacts with `packaging/release/verify_artifact.sh` and the committed public key.
 
 ### Portable static binaries
 
-Download `servctl-amd64` or `servctl-arm64` from the [v0.7.0 release](https://github.com/TeraflopsBH/servctl/releases/tag/v0.7.0). These musl-linked binaries require no installation or dependencies.
+Download `servctl-amd64` or `servctl-arm64` from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest). These musl-linked binaries require no installation or dependencies.
 
 ```sh
-TAG=v0.7.0
-wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl-amd64"
+gh release download --repo TeraflopsBH/servctl --pattern 'servctl-amd64' --output servctl-amd64
+# or: --pattern 'servctl-arm64' --output servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```
@@ -336,7 +333,7 @@ servctl --tui
 
 The TUI provides an interactive operation browser, human-readable output where a renderer is available, and a plan → confirm → apply flow for supported operations. Press `/` in a detail view to filter its lines, Enter to apply the filter, and Esc to clear it.
 
-The TUI also provides a read-only operations history viewer. It does not expose every CLI operation as a complete interactive workflow in v0.7.0: some entries are CLI hints or fallback output, and destructive plans are not applied from the TUI. Use the CLI for those operations.
+The TUI also provides a read-only operations history viewer. It does not expose every CLI operation as a complete interactive workflow in the current release: some entries are CLI hints or fallback output, and destructive plans are not applied from the TUI. Use the CLI for those operations.
 
 ## Supported platforms and limitations
 
@@ -349,10 +346,10 @@ The TUI also provides a read-only operations history viewer. It does not expose 
 - Storage formatting is irreversible; recovery is operator-driven.
 - Physical disk operations are refused by policy.
 - The API is optional; remote TLS requires explicit configuration.
-- The TUI is not a complete 1:1 replacement for every CLI operation in v0.7.0.
+- The TUI is not a complete 1:1 replacement for every CLI operation in the current release.
 
 ## Further documentation
 
 - [API deployment guide](api/deployment.md)
 - [OpenAPI specification](api/openapi.yaml)
-- [v0.7.0 release notes](release/v0.7.0-notes.md)
+- [Release notes](release/)
