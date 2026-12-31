@@ -296,15 +296,15 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "api serve",
-        summary: "start Unix socket API (use CLI)",
+        summary: "start Unix socket API (CLI/service manager)",
     },
     OperationItem {
         id: "api serve-http",
-        summary: "start HTTP API (use CLI)",
+        summary: "start HTTP API (CLI/service manager)",
     },
     OperationItem {
         id: "api serve-https",
-        summary: "start TLS API (use CLI)",
+        summary: "start TLS API (CLI/service manager)",
     },
     OperationItem {
         id: "doctor",
@@ -539,6 +539,8 @@ pub enum View {
     DestructiveConfirm,
     /// Durable operation awaiting an explicit reconciliation confirmation.
     ReconcileConfirm,
+    /// Network watchdog awaiting an explicit disarm confirmation.
+    NetworkDisarmConfirm,
     /// Search/filter mode for detail view lines.
     Search,
 }
@@ -1008,6 +1010,63 @@ fn reconcile_operation(id: &OperationId) -> Result<OperationReport, ServctlError
     }
 }
 
+fn network_disarm_details(value: &str) -> Result<OperationDetails, ServctlError> {
+    let details = operation_details(value)?;
+    let original = details.plan.as_ref().ok_or_else(|| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "network recovery requires durable operation intent",
+        )
+    })?;
+    let flavor = MutationFlavor::from_operation_type(&original.operation_type)?;
+    if flavor != MutationFlavor::Network || !details.record.phase.is_terminal() {
+        return Err(ServctlError::new(
+            ErrorCode::PartialOrUncertain,
+            "network recovery-disarm requires a terminal network operation",
+        ));
+    }
+    Ok(details)
+}
+
+fn network_recovery_disarm(id: &OperationId) -> Result<Vec<String>, ServctlError> {
+    let principal = current_principal([Capability::NetworkSet])?;
+    if !principal.is_root() {
+        return Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "network recovery-disarm requires root or sudo",
+        ));
+    }
+    let details = network_disarm_details(id.as_str())?;
+    let mut engine = MutationEngine::new(
+        FileOperationStore::new(FileStatePaths::default()),
+        NetworkMutationBackend::new(),
+    );
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [Capability::NetworkSet],
+    );
+    engine
+        .backend_mut()
+        .disarm_operation_recovery_checked(&details, &context)?;
+    Ok(vec![
+        format!("operation: {}", id.as_str()),
+        "outcome: disarmed".to_string(),
+    ])
+}
+
 /// Normalized key actions for the list view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -1046,6 +1105,7 @@ pub struct App {
     pub input_kind: Option<MutationKind>,
     pub pending: Option<PendingMutation>,
     pub pending_reconcile: Option<OperationId>,
+    pub pending_network_disarm: Option<OperationId>,
     pub modify_name: String,
     /// Search query for filtering detail view lines.
     pub search_query: String,
@@ -1067,6 +1127,7 @@ impl App {
             input_kind: None,
             pending: None,
             pending_reconcile: None,
+            pending_network_disarm: None,
             modify_name: String::new(),
             search_query: String::new(),
             original_detail_lines: Vec::new(),
@@ -1194,6 +1255,18 @@ impl App {
                 }
                 _ => {}
             },
+            View::NetworkDisarmConfirm => match key.code {
+                KeyCode::Esc => {
+                    self.pending_network_disarm = None;
+                    self.view = View::List;
+                }
+                KeyCode::Enter => self.apply_network_disarm(),
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true;
+                }
+                _ => {}
+            },
         }
         self.quit
     }
@@ -1204,6 +1277,7 @@ impl App {
         if let Some(kind) = MutationKind::from_id(id) {
             self.input.clear();
             self.pending_reconcile = None;
+            self.pending_network_disarm = None;
             self.modify_name.clear();
             self.input_kind = Some(kind);
             self.view = View::Input;
@@ -1332,6 +1406,37 @@ impl App {
         self.view = View::Detail;
     }
 
+    fn prepare_network_disarm(&mut self, value: &str) {
+        match network_disarm_details(value) {
+            Ok(details) => {
+                let id = details.record.operation_id.clone();
+                self.pending_network_disarm = Some(id.clone());
+                self.detail_title = format!("confirm: network recovery-disarm {}", id.as_str());
+                self.detail_lines = details_lines(&details);
+                self.view = View::NetworkDisarmConfirm;
+            }
+            Err(error) => {
+                self.pending_network_disarm = None;
+                self.detail_title = "network recovery-disarm".to_string();
+                self.detail_lines = error_lines(&error);
+                self.view = View::Detail;
+            }
+        }
+    }
+
+    fn apply_network_disarm(&mut self) {
+        let Some(id) = self.pending_network_disarm.take() else {
+            self.view = View::List;
+            return;
+        };
+        self.detail_title = format!("result: network recovery-disarm {}", id.as_str());
+        self.detail_lines = match network_recovery_disarm(&id) {
+            Ok(lines) => lines,
+            Err(error) => error_lines(&error),
+        };
+        self.view = View::Detail;
+    }
+
     /// Handle Enter in the input view. Account modify is a three-step form
     /// (username, field, value); every other mutation collects one value and
     /// proceeds directly to plan building.
@@ -1375,6 +1480,7 @@ impl App {
             return;
         };
         self.pending_reconcile = None;
+        self.pending_network_disarm = None;
         let result = match kind {
             MutationKind::HostnameSet => HostnameBackend::new().plan_set(&value),
             MutationKind::ServiceAction(action) => {
@@ -1541,12 +1647,7 @@ impl App {
                 })
             }
             MutationKind::NetworkRecoveryDisarm => {
-                // recovery-disarm is handled separately, not through plan/apply
-                self.detail_title = kind.title();
-                self.detail_lines = error_lines(&ServctlError::invalid_input(
-                    "use 'servctl network recovery-disarm <operation-id>' from the CLI",
-                ));
-                self.view = View::Detail;
+                self.prepare_network_disarm(&value);
                 return;
             }
             // Storage mutations — simple ones use space-separated parameters
@@ -1817,8 +1918,8 @@ impl App {
             // API servers are long-running processes and remain CLI-only for now.
             MutationKind::ApiServe | MutationKind::ApiServeHttp | MutationKind::ApiServeHttps => {
                 self.detail_title = kind.title();
-                self.detail_lines = error_lines(&ServctlError::invalid_input(format!(
-                    "'{}' — use the servctl CLI",
+                self.detail_lines = error_lines(&ServctlError::unsupported(format!(
+                    "{} is a long-running service; use the servctl CLI or a service manager",
                     kind.title()
                 )));
                 self.view = View::Detail;
@@ -2028,12 +2129,9 @@ impl App {
                     correlation_id,
                 )
             }
-            MutationKind::NetworkRecoveryDisarm => {
-                // Should not reach apply — handled in submit_plan
-                Err(ServctlError::internal(
-                    "recovery-disarm cannot be applied through the TUI",
-                ))
-            }
+            MutationKind::NetworkRecoveryDisarm => Err(ServctlError::internal(
+                "network recovery-disarm requires its confirmation view",
+            )),
             MutationKind::StorageMount | MutationKind::StorageUnmount => {
                 let mut engine = servctl_core::MutationEngine::new(
                     FileOperationStore::new(FileStatePaths::default()),
@@ -2182,7 +2280,11 @@ impl App {
     pub fn render(&self, frame: &mut Frame, list_state: &mut ListState) {
         match self.view {
             View::List => self.render_list(frame, list_state),
-            View::Detail | View::Plan | View::ReconcileConfirm | View::Search => {
+            View::Detail
+            | View::Plan
+            | View::ReconcileConfirm
+            | View::NetworkDisarmConfirm
+            | View::Search => {
                 let area = Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
                     .split(frame.area());
                 let detail = Paragraph::new(self.detail_lines.join("\n")).block(
@@ -2195,6 +2297,8 @@ impl App {
                     "Enter apply · Esc cancel"
                 } else if self.view == View::ReconcileConfirm {
                     "Enter reconcile · Esc cancel"
+                } else if self.view == View::NetworkDisarmConfirm {
+                    "Enter disarm · Esc cancel"
                 } else if self.view == View::Search {
                     "Type to filter · Enter apply · Esc clear"
                 } else {
@@ -2325,8 +2429,7 @@ impl App {
                     ),
                     Some(MutationKind::NetworkRecoveryDisarm) => (
                         "operation-id",
-                        "network recovery-disarm — use CLI: 'servctl network recovery-disarm <id>'"
-                            .to_string(),
+                        "network recovery-disarm — Enter for confirmation · Esc cancel".to_string(),
                     ),
                     Some(MutationKind::StorageMount) => (
                         "device mountpoint",
@@ -2429,6 +2532,7 @@ impl App {
                 let footer_text = match self.input_kind {
                     Some(MutationKind::OperationsShow) => "Enter details · Esc cancel",
                     Some(MutationKind::OperationsReconcile) => "Enter reconcile · Esc cancel",
+                    Some(MutationKind::NetworkRecoveryDisarm) => "Enter confirmation · Esc cancel",
                     _ => "Enter plan · Esc cancel",
                 };
                 let footer = Paragraph::new(footer_text)
@@ -3031,6 +3135,21 @@ mod tests {
         app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.view, View::List);
         assert!(app.pending_reconcile.is_none());
+    }
+
+    #[test]
+    fn network_disarm_confirmation_can_be_cancelled_without_writing() {
+        let id = OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        let mut app = App::new("0.1.0");
+        app.pending_network_disarm = Some(id);
+        app.view = View::NetworkDisarmConfirm;
+        app.detail_title = "confirm: network recovery-disarm".to_string();
+        app.detail_lines = vec!["phase: succeeded".to_string()];
+        let text = render_to_string_sized(&app, 120, 30);
+        assert!(text.contains("Enter disarm"), "missing footer: {text}");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.pending_network_disarm.is_none());
     }
 
     #[test]

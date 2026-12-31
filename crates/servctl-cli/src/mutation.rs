@@ -1672,22 +1672,6 @@ pub fn execute_network_recovery_disarm(
     let _root = require_root_principal()?;
     let mut engine = new_network_engine();
     let details = engine.show_operation(&operation_id)?;
-    let original_plan = details.plan.clone().ok_or_else(|| {
-        ServctlError::new(
-            ErrorCode::StateCorrupt,
-            "network recovery requires durable operation intent",
-        )
-    })?;
-    if !matches!(
-        MutationFlavor::from_operation_type(&original_plan.operation_type)?,
-        MutationFlavor::Network
-    ) || !details.record.phase.is_terminal()
-    {
-        return Err(ServctlError::new(
-            ErrorCode::PartialOrUncertain,
-            "network recovery-disarm requires a terminal network operation",
-        ));
-    }
     let system = SystemInfoBackend::new();
     let packages = PackageStatusBackend::new();
     let services = SystemdBackend::new();
@@ -1706,26 +1690,9 @@ pub fn execute_network_recovery_disarm(
         [Capability::NetworkSet],
     )
     .with_config(context.config().clone());
-    if matches!(
-        details.record.outcome,
-        Some(OperationOutcome::Succeeded | OperationOutcome::NoChange)
-    ) {
-        let verification = engine
-            .backend_mut()
-            .verify(&original_plan, &mutation_context)?;
-        if verification.status != VerificationStatus::Matches {
-            return Err(ServctlError::new(
-                ErrorCode::PartialOrUncertain,
-                "refusing to disarm network recovery without desired runtime readback",
-            ));
-        }
-    } else if !engine.backend().recovery_readback_matches(&original_plan)? {
-        return Err(ServctlError::new(
-            ErrorCode::PartialOrUncertain,
-            "refusing to disarm network recovery without previous runtime readback",
-        ));
-    }
-    engine.backend().disarm_operation_recovery(&original_plan)?;
+    engine
+        .backend_mut()
+        .disarm_operation_recovery_checked(&details, &mutation_context)?;
     emit_network_recovery_result(&operation_id, "disarmed", json)
 }
 

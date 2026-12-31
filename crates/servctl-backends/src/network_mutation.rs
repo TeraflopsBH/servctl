@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::json;
 use servctl_core::{
     ApplyOutcome, BackendDescriptor, Capability, ConfirmationPolicy, ErrorCode, ExecutionContext,
-    MutationBackend, OperationId, OperationPlan, PLAN_SCHEMA_VERSION, PlannedChange,
-    PrivilegeLevel, ReadContext, RecoveryMaterial, RecoveryOutcome, RecoveryPolicy, RiskClass,
-    ServctlError, StateFingerprint, Verification, VerificationPolicy, VerificationStatus,
-    digest_json,
+    MutationBackend, MutationFlavor, OperationDetails, OperationId, OperationPlan,
+    PLAN_SCHEMA_VERSION, PlannedChange, PrivilegeLevel, ReadContext, RecoveryMaterial,
+    RecoveryOutcome, RecoveryPolicy, RiskClass, ServctlError, StateFingerprint, Verification,
+    VerificationPolicy, VerificationStatus, digest_json,
 };
 
 use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
@@ -814,6 +814,50 @@ impl NetworkMutationBackend {
         let current = vec![fingerprint(&state.relative, &state.before)];
         Ok(fingerprints_match(&current, &plan.preconditions)
             && runtime_matches(&previous_request, &state.status))
+    }
+
+    /// Validate a terminal network operation and its clean readback before
+    /// disarming its persistent watchdog. CLI and TUI both use this method so
+    /// the safety gate cannot drift between interfaces.
+    pub fn disarm_operation_recovery_checked(
+        &mut self,
+        details: &OperationDetails,
+        context: &dyn ReadContext,
+    ) -> Result<(), ServctlError> {
+        let original = details.plan.as_ref().ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "network recovery requires durable operation intent",
+            )
+        })?;
+        let flavor = MutationFlavor::from_operation_type(&original.operation_type)?;
+        if flavor != MutationFlavor::Network || !details.record.phase.is_terminal() {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                "network recovery-disarm requires a terminal network operation",
+            ));
+        }
+        if matches!(
+            details.record.outcome,
+            Some(
+                servctl_core::OperationOutcome::Succeeded
+                    | servctl_core::OperationOutcome::NoChange
+            )
+        ) {
+            let verification = self.verify(original, context)?;
+            if verification.status != VerificationStatus::Matches {
+                return Err(ServctlError::new(
+                    ErrorCode::PartialOrUncertain,
+                    "refusing to disarm network recovery without desired runtime readback",
+                ));
+            }
+        } else if !self.recovery_readback_matches(original)? {
+            return Err(ServctlError::new(
+                ErrorCode::PartialOrUncertain,
+                "refusing to disarm network recovery without previous runtime readback",
+            ));
+        }
+        self.disarm_operation_recovery(original)
     }
 
     /// Disarm only after the caller has established a clean recovery readback.
@@ -1671,6 +1715,53 @@ mod tests {
             assert_eq!(plan.resource_keys.len(), 1);
         }
         assert_eq!(fs::read(&path).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn checked_disarm_refuses_a_nonterminal_operation() {
+        let root = fixture();
+        let mut backend = backend(&root);
+        let plan = backend
+            .plan_address(NetworkAddressParams {
+                interface: "ens3".to_string(),
+                address: "192.0.2.20/24".to_string(),
+            })
+            .unwrap();
+        let details = OperationDetails {
+            record: servctl_core::OperationRecord {
+                operation_id: plan.operation_id.clone(),
+                plan_digest: plan.plan_digest.clone(),
+                phase: servctl_core::OperationState::Applying,
+                outcome: None,
+                original_error: None,
+                recovery_error: None,
+                quarantined: false,
+                recovery_of: None,
+            },
+            plan: Some(plan),
+        };
+        let system = SystemInfoBackend::new();
+        let packages = PackageStatusBackend::new();
+        let services = SystemdBackend::new();
+        let accounts = AccountsBackend::new();
+        let network = NetworkBackend::new();
+        let storage = StorageBackend::new();
+        let context = LocalReadContext::new(
+            ReadBackends {
+                system: &system,
+                packages: &packages,
+                services: &services,
+                accounts: &accounts,
+                network: &network,
+                storage: &storage,
+            },
+            [Capability::NetworkSet],
+        );
+        let error = backend
+            .disarm_operation_recovery_checked(&details, &context)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::PartialOrUncertain);
         let _ = fs::remove_dir_all(root);
     }
 
