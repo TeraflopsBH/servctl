@@ -20,17 +20,15 @@ This guide covers installation, command reference, privileges, dry-runs, auditin
 
 ### From GitHub releases
 
-Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) using `wget` and standard Debian tools. No GitHub CLI or manual version edit is needed:
+Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest) with `curl`:
 
 ```sh
 # amd64 Debian package
-URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_amd64\.deb' | head -1)
-wget -q "$URL" -O servctl-amd64.deb
+curl -fsSL https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-amd64.deb -o servctl-amd64.deb
 sudo apt install ./servctl-amd64.deb
 
 # arm64 Debian package
-URL=$(wget -qO- https://api.github.com/repos/TeraflopsBH/servctl/releases/latest | grep -o 'https://[^" ]*servctl_[^" ]*_arm64\.deb' | head -1)
-wget -q "$URL" -O servctl-arm64.deb
+curl -fsSL https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-arm64.deb -o servctl-arm64.deb
 sudo apt install ./servctl-arm64.deb
 ```
 
@@ -41,8 +39,8 @@ Verify downloaded artifacts with `packaging/release/verify_artifact.sh` and the 
 Download `servctl-amd64` or `servctl-arm64` from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/latest). These musl-linked binaries require no installation or dependencies.
 
 ```sh
-wget -q https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-amd64 -O servctl-amd64
-# or: https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-arm64 -O servctl-arm64
+curl -fsSL https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-amd64 -o servctl-amd64
+# or: https://github.com/TeraflopsBH/servctl/releases/latest/download/servctl-arm64 -o servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```

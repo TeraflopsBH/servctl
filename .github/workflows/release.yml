@@ -112,6 +112,16 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Create stable package aliases
+        run: |
+          for arch in amd64 arm64; do
+            package=$(find release-artifacts -maxdepth 1 -type f -name "servctl_*_${arch}.deb" -print -quit)
+            if [ -z "$package" ]; then
+              echo "missing servctl package for $arch" >&2
+              exit 1
+            fi
+            cp "$package" "release-artifacts/servctl-${arch}.deb"
+          done
       - name: Sign artifacts
         env:
           SERCTL_RELEASE_SECRET_ASC: ${{ secrets.SERCTL_RELEASE_SECRET_ASC }}
@@ -128,7 +138,7 @@ jobs:
           SERCTL_RELEASE_PASSPHRASE: ${{ secrets.SERCTL_RELEASE_PASSPHRASE }}
         run: |
           cd release-artifacts
-          sha256sum *.deb *.sig servctl-amd64 servctl-arm64 servctl-amd64.sig servctl-arm64.sig > MANIFEST.sha256 2>/dev/null || true
+          sha256sum *.deb *.sig servctl-amd64 servctl-arm64 > MANIFEST.sha256 2>/dev/null || true
           cd ..
           packaging/release/sign_artifact.sh release-artifacts/MANIFEST.sha256
       - name: Build and sign APT repository
