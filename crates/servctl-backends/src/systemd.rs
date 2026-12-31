@@ -13,11 +13,16 @@ use crate::command::{CommandRequest, CommandRunner, NativeCommandRunner};
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
 /// Parse `systemctl list-units --type=service --all --no-legend --no-pager`
-/// output into typed unit statuses. Failed units may carry a `●` bullet.
+/// output into typed unit statuses. Failed units may carry a `●` or `*`
+/// bullet depending on locale (LC_ALL=C uses ASCII `*`).
 fn parse_list_units(output: &str) -> Vec<ServiceUnitStatus> {
     let mut units = Vec::new();
     for raw_line in output.lines() {
-        let line = raw_line.trim().trim_start_matches('●').trim();
+        let line = raw_line
+            .trim()
+            .trim_start_matches('●')
+            .trim_start_matches('*')
+            .trim();
         if line.is_empty() {
             continue;
         }
