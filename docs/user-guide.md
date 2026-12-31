@@ -19,26 +19,30 @@ This guide covers installation, command reference, privileges, dry-runs, auditin
 
 ### From GitHub releases (recommended)
 
-Download and install the `.deb` package:
+Download and install the `.deb` package from the latest release tag, `v0.7.0`. The commands derive the package version from the tag:
 
 ```sh
+TAG=v0.7.0
+VERSION="${TAG#v}"
+
 # amd64
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_amd64.deb
-sudo apt install ./servctl_0.4.0_amd64.deb
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_amd64.deb"
+sudo apt install "./servctl_${VERSION}_amd64.deb"
 
 # arm64
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_arm64.deb
-sudo apt install ./servctl_0.4.0_arm64.deb
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_arm64.deb"
+sudo apt install "./servctl_${VERSION}_arm64.deb"
 ```
 
 Verify the signature with `packaging/release/verify_artifact.sh` and the committed public key.
 
 ### Portable static binary (no installation)
 
-Download `servctl-amd64` or `servctl-arm64` from the [GitHub release](https://github.com/TeraflopsBH/servctl/releases). These are musl-linked static binaries that require no installation or dependencies.
+Download `servctl-amd64` or `servctl-arm64` from the [GitHub release](https://github.com/TeraflopsBH/servctl/releases/tag/v0.7.0). These are musl-linked static binaries that require no installation or dependencies.
 
 ```sh
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl-amd64
+TAG=v0.7.0
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl-amd64"
 chmod +x servctl-amd64
 ./servctl-amd64 system info
 ```

@@ -28,23 +28,27 @@ servctl manages the core aspects of a Linux server:
 
 ### Install
 
-Download from the [GitHub releases](https://github.com/TeraflopsBH/servctl/releases):
+Download from the [latest GitHub release](https://github.com/TeraflopsBH/servctl/releases/tag/v0.7.0) (`v0.7.0`). The commands derive the package version from the release tag:
 
 ```sh
-# Download and install the .deb package
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_amd64.deb
-sudo apt install ./servctl_0.4.0_amd64.deb
+TAG=v0.7.0
+VERSION="${TAG#v}"
+
+# Download and install the .deb package (amd64)
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_amd64.deb"
+sudo apt install "./servctl_${VERSION}_amd64.deb"
 
 # Or for arm64
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl_0.4.0_arm64.deb
-sudo apt install ./servctl_0.4.0_arm64.deb
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl_${VERSION}_arm64.deb"
+sudo apt install "./servctl_${VERSION}_arm64.deb"
 ```
 
 **Portable static binary** (no installation, no dependencies):
 
 ```sh
+TAG=v0.7.0
 # Download the static binary for your architecture
-wget https://github.com/TeraflopsBH/servctl/releases/download/v0.4.0/servctl-amd64
+wget "https://github.com/TeraflopsBH/servctl/releases/download/${TAG}/servctl-amd64"
 # or: servctl-arm64
 chmod +x servctl-amd64
 ./servctl-amd64 system info
