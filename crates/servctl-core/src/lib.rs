@@ -40,8 +40,8 @@ pub use model::{
     ServiceUnitStatus, SubvolumeEntry, SwapEntry, SystemInfo, UserEntry, VirtualDevice,
 };
 pub use mutation::{
-    ApplyOutcome, MutationBackend, MutationEngine, RecoveryMode, RecoveryOutcome, Verification,
-    VerificationStatus,
+    ApplyOutcome, MutationBackend, MutationEngine, MutationFlavor, RecoveryMode, RecoveryOutcome,
+    Verification, VerificationStatus,
 };
 pub use operation::{OperationDescriptor, ReadOperation, ReadOutput, RiskClass};
 pub use outcome::{OperationOutcome, OperationState, can_transition, legal_transitions};

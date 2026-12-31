@@ -7,8 +7,9 @@ use crate::state::{
     RecoveryMaterial, StepEvent,
 };
 use crate::{
-    ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationId, OperationOutcome,
-    OperationPlan, OperationState, RecoveryPolicy, ServctlError, StateFingerprint,
+    Capability, ConfirmationToken, CorrelationId, ErrorCode, ErrorRecord, OperationId,
+    OperationOutcome, OperationPlan, OperationState, RecoveryPolicy, ServctlError,
+    StateFingerprint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,86 @@ pub enum RecoveryOutcome {
 pub enum RecoveryMode {
     File,
     Runtime,
+}
+
+/// Identifies the mutation backend responsible for a journaled operation.
+/// CLI and TUI operation recovery/reconciliation share this mapping so a
+/// durable operation always returns to the backend that created it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationFlavor {
+    Hostname,
+    Accounts,
+    Network,
+    Services,
+    Packages,
+    Storage,
+    StorageFstab,
+    StoragePartition,
+    StorageQuota,
+    StorageSubvolume,
+    PackagesRepository,
+    VirtualDevice,
+    Firewall,
+}
+
+impl MutationFlavor {
+    pub fn from_operation_type(operation_type: &str) -> Result<Self, ServctlError> {
+        match operation_type {
+            "system.hostname.set" => Ok(Self::Hostname),
+            "accounts.user.create"
+            | "accounts.user.modify"
+            | "accounts.group.create"
+            | "accounts.user.delete"
+            | "accounts.group.delete" => Ok(Self::Accounts),
+            "network.networkd.address.set"
+            | "network.networkd.route.set"
+            | "network.networkd.dns.set" => Ok(Self::Network),
+            "system.services.start"
+            | "system.services.stop"
+            | "system.services.restart"
+            | "system.services.enable"
+            | "system.services.disable" => Ok(Self::Services),
+            "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
+            "storage.mount.set" | "storage.unmount.set" | "storage.format.set" => Ok(Self::Storage),
+            "storage.partition.create" | "storage.partition.delete" => Ok(Self::StoragePartition),
+            "storage.quota.set" => Ok(Self::StorageQuota),
+            "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
+            "storage.subvolume.create"
+            | "storage.subvolume.delete"
+            | "storage.snapshot.create"
+            | "storage.snapshot.delete" => Ok(Self::StorageSubvolume),
+            "packages.repository.add" | "packages.repository.remove" => {
+                Ok(Self::PackagesRepository)
+            }
+            "network.bridge.create"
+            | "network.bridge.delete"
+            | "network.vlan.create"
+            | "network.vlan.delete"
+            | "network.bond.create"
+            | "network.bond.delete" => Ok(Self::VirtualDevice),
+            "network.firewall.rule.add" | "network.firewall.rule.remove" => Ok(Self::Firewall),
+            _ => Err(ServctlError::unsupported(format!(
+                "no mutation backend for operation type {operation_type}"
+            ))),
+        }
+    }
+
+    pub fn capability(self) -> Capability {
+        match self {
+            Self::Hostname => Capability::SystemHostnameSet,
+            Self::Accounts => Capability::SystemAccountsSet,
+            Self::Network => Capability::NetworkSet,
+            Self::Services => Capability::SystemServicesSet,
+            Self::Packages => Capability::PackagesSet,
+            Self::Storage
+            | Self::StorageFstab
+            | Self::StoragePartition
+            | Self::StorageQuota
+            | Self::StorageSubvolume => Capability::StorageSet,
+            Self::PackagesRepository => Capability::PackagesSet,
+            Self::VirtualDevice | Self::Firewall => Capability::NetworkSet,
+        }
+    }
 }
 
 pub trait MutationBackend {

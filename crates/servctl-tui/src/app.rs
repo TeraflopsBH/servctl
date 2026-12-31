@@ -30,15 +30,19 @@ use servctl_backends::{
     VirtualDeviceMutationBackend,
 };
 use servctl_core::{
-    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, FileOperationStore,
-    FileStatePaths, IdentityAttribution, LocalReadContext, OperationPlan, OperationReport,
-    OperationStore, Principal, ReadBackends, ReadEngine, ReadOperation, ReadOutput, ServctlError,
+    Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, ErrorCode,
+    FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext, MutationBackend,
+    MutationEngine, MutationFlavor, OperationDetails, OperationId, OperationPlan, OperationReport,
+    OperationStore, Principal, ReadBackends, ReadContext, ReadEngine, ReadOperation, ReadOutput,
+    ServctlError,
 };
 use servctl_modules::{
     AccountsModule, NetworkModule, PackagesModule, ServicesModule, StorageModule, SystemModule,
 };
 
-use crate::render::{error_lines, format_read_output, plan_lines, record_lines, report_lines};
+use crate::render::{
+    details_lines, error_lines, format_read_output, plan_lines, record_lines, report_lines,
+};
 
 /// One operation entry shown in the TUI list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,15 +284,15 @@ pub const OPERATIONS: &[OperationItem] = &[
     },
     OperationItem {
         id: "operations reconcile",
-        summary: "reconcile an operation (use CLI)",
+        summary: "reconcile durable state without replaying writes",
     },
     OperationItem {
         id: "operations recover",
-        summary: "recover an operation (use CLI)",
+        summary: "create and apply a linked recovery plan",
     },
     OperationItem {
         id: "operations show",
-        summary: "show operation details (use CLI)",
+        summary: "show durable operation and immutable intent",
     },
     OperationItem {
         id: "api serve",
@@ -533,6 +537,8 @@ pub enum View {
     Plan,
     /// Rendered destructive plan awaiting the literal destructive-yes phrase.
     DestructiveConfirm,
+    /// Durable operation awaiting an explicit reconciliation confirmation.
+    ReconcileConfirm,
     /// Search/filter mode for detail view lines.
     Search,
 }
@@ -587,7 +593,7 @@ pub enum MutationKind {
     // Account deletions
     AccountsUserDelete,
     AccountsGroupDelete,
-    // Operations management — CLI hint (operate on existing records)
+    // Operations management — operate on existing durable records
     OperationsShow,
     OperationsRecover,
     OperationsReconcile,
@@ -799,6 +805,209 @@ fn confirmation_token_for_plan(
     }
 }
 
+fn parse_operation_id(value: &str) -> Result<OperationId, ServctlError> {
+    OperationId::parse(value.to_string()).map_err(|error| {
+        ServctlError::invalid_input(format!("invalid operation ID: {}", error.message))
+    })
+}
+
+fn operation_details(value: &str) -> Result<OperationDetails, ServctlError> {
+    let id = parse_operation_id(value)?;
+    let mut store = FileOperationStore::new(FileStatePaths::default());
+    let record = store
+        .get(&id)?
+        .ok_or_else(|| ServctlError::invalid_input("operation not found"))?;
+    let plan = store.intent(&id)?;
+    Ok(OperationDetails { record, plan })
+}
+
+fn recovery_plan_with_backend<B: MutationBackend>(
+    backend: B,
+    id: &OperationId,
+) -> Result<OperationPlan, ServctlError> {
+    MutationEngine::new(FileOperationStore::new(FileStatePaths::default()), backend)
+        .recovery_plan(id)
+}
+
+fn recovery_plan_for_operation(value: &str) -> Result<OperationPlan, ServctlError> {
+    let details = operation_details(value)?;
+    let id = details.record.operation_id;
+    let original = details.plan.ok_or_else(|| {
+        ServctlError::new(
+            ErrorCode::StateCorrupt,
+            "cannot recover an operation without durable intent",
+        )
+    })?;
+    let flavor = MutationFlavor::from_operation_type(&original.operation_type)?;
+    match flavor {
+        MutationFlavor::Hostname => recovery_plan_with_backend(HostnameBackend::new(), &id),
+        MutationFlavor::Accounts => recovery_plan_with_backend(AccountsMutationBackend::new(), &id),
+        MutationFlavor::Network => recovery_plan_with_backend(NetworkMutationBackend::new(), &id),
+        MutationFlavor::Services => recovery_plan_with_backend(SystemdMutationBackend::new(), &id),
+        MutationFlavor::Packages => recovery_plan_with_backend(PackagesMutationBackend::new(), &id),
+        MutationFlavor::Storage => recovery_plan_with_backend(StorageMutationBackend::new(), &id),
+        MutationFlavor::StorageFstab => recovery_plan_with_backend(StorageFstabBackend::new(), &id),
+        MutationFlavor::StoragePartition => {
+            recovery_plan_with_backend(StoragePartitionBackend::new(), &id)
+        }
+        MutationFlavor::StorageQuota => recovery_plan_with_backend(StorageQuotaBackend::new(), &id),
+        MutationFlavor::StorageSubvolume => {
+            recovery_plan_with_backend(StorageSubvolumeBackend::new(), &id)
+        }
+        MutationFlavor::PackagesRepository => {
+            recovery_plan_with_backend(PackagesRepositoryBackend::new(), &id)
+        }
+        MutationFlavor::VirtualDevice => {
+            recovery_plan_with_backend(servctl_backends::VirtualDeviceMutationBackend::new(), &id)
+        }
+        MutationFlavor::Firewall => {
+            recovery_plan_with_backend(servctl_backends::FirewallMutationBackend::new(), &id)
+        }
+    }
+}
+
+fn recover_with_backend<B: MutationBackend>(
+    backend: B,
+    plan: &OperationPlan,
+    context: &dyn ReadContext,
+    principal: &Principal,
+    token: &mut ConfirmationToken,
+    now: u64,
+    correlation_id: CorrelationId,
+) -> Result<OperationReport, ServctlError> {
+    MutationEngine::new(FileOperationStore::new(FileStatePaths::default()), backend).recover(
+        plan.clone(),
+        context,
+        principal,
+        token,
+        now.saturating_add(1),
+        correlation_id,
+    )
+}
+
+fn recover_operation(
+    plan: &OperationPlan,
+    context: &dyn ReadContext,
+    principal: &Principal,
+    token: &mut ConfirmationToken,
+    now: u64,
+    correlation_id: CorrelationId,
+) -> Result<OperationReport, ServctlError> {
+    let flavor = MutationFlavor::from_operation_type(&plan.operation_type)?;
+    macro_rules! recover_with {
+        ($backend:expr) => {
+            recover_with_backend(
+                $backend,
+                plan,
+                context,
+                principal,
+                &mut *token,
+                now,
+                correlation_id.clone(),
+            )
+        };
+    }
+    match flavor {
+        MutationFlavor::Hostname => recover_with!(HostnameBackend::new()),
+        MutationFlavor::Accounts => recover_with!(AccountsMutationBackend::new()),
+        MutationFlavor::Network => recover_with!(NetworkMutationBackend::new()),
+        MutationFlavor::Services => recover_with!(SystemdMutationBackend::new()),
+        MutationFlavor::Packages => recover_with!(PackagesMutationBackend::new()),
+        MutationFlavor::Storage => recover_with!(StorageMutationBackend::new()),
+        MutationFlavor::StorageFstab => recover_with!(StorageFstabBackend::new()),
+        MutationFlavor::StoragePartition => recover_with!(StoragePartitionBackend::new()),
+        MutationFlavor::StorageQuota => recover_with!(StorageQuotaBackend::new()),
+        MutationFlavor::StorageSubvolume => recover_with!(StorageSubvolumeBackend::new()),
+        MutationFlavor::PackagesRepository => {
+            recover_with!(PackagesRepositoryBackend::new())
+        }
+        MutationFlavor::VirtualDevice => {
+            recover_with!(servctl_backends::VirtualDeviceMutationBackend::new())
+        }
+        MutationFlavor::Firewall => {
+            recover_with!(servctl_backends::FirewallMutationBackend::new())
+        }
+    }
+}
+
+fn reconcile_with_backend<B: MutationBackend>(
+    backend: B,
+    id: &OperationId,
+    context: &dyn ReadContext,
+    correlation_id: CorrelationId,
+) -> Result<OperationReport, ServctlError> {
+    MutationEngine::new(FileOperationStore::new(FileStatePaths::default()), backend)
+        .reconcile_with_correlation(id, context, correlation_id)
+}
+
+fn reconcile_operation(id: &OperationId) -> Result<OperationReport, ServctlError> {
+    let principal = current_principal(std::iter::empty::<Capability>())?;
+    if !principal.is_root() {
+        return Err(ServctlError::new(
+            ErrorCode::AuthorizationDenied,
+            "operation reconciliation requires root or sudo",
+        ));
+    }
+    let initial = operation_details(id.as_str())?;
+    let flavor = if initial.record.phase.is_terminal() {
+        // Terminal records need no backend verification and historically did
+        // not require an intent or a known operation type.
+        MutationFlavor::Hostname
+    } else {
+        let plan = initial.plan.as_ref().ok_or_else(|| {
+            ServctlError::new(
+                ErrorCode::StateCorrupt,
+                "cannot reconcile an operation without durable intent",
+            )
+        })?;
+        MutationFlavor::from_operation_type(&plan.operation_type)?
+    };
+    let system = SystemInfoBackend::new();
+    let packages = PackageStatusBackend::new();
+    let services = SystemdBackend::new();
+    let accounts = AccountsBackend::new();
+    let network = NetworkBackend::new();
+    let storage = StorageBackend::new();
+    let context = LocalReadContext::new(
+        ReadBackends {
+            system: &system,
+            packages: &packages,
+            services: &services,
+            accounts: &accounts,
+            network: &network,
+            storage: &storage,
+        },
+        [flavor.capability()],
+    );
+    let correlation_id = CorrelationId::new();
+    macro_rules! reconcile_with {
+        ($backend:expr) => {
+            reconcile_with_backend($backend, id, &context, correlation_id.clone())
+        };
+    }
+    match flavor {
+        MutationFlavor::Hostname => reconcile_with!(HostnameBackend::new()),
+        MutationFlavor::Accounts => reconcile_with!(AccountsMutationBackend::new()),
+        MutationFlavor::Network => reconcile_with!(NetworkMutationBackend::new()),
+        MutationFlavor::Services => reconcile_with!(SystemdMutationBackend::new()),
+        MutationFlavor::Packages => reconcile_with!(PackagesMutationBackend::new()),
+        MutationFlavor::Storage => reconcile_with!(StorageMutationBackend::new()),
+        MutationFlavor::StorageFstab => reconcile_with!(StorageFstabBackend::new()),
+        MutationFlavor::StoragePartition => reconcile_with!(StoragePartitionBackend::new()),
+        MutationFlavor::StorageQuota => reconcile_with!(StorageQuotaBackend::new()),
+        MutationFlavor::StorageSubvolume => reconcile_with!(StorageSubvolumeBackend::new()),
+        MutationFlavor::PackagesRepository => {
+            reconcile_with!(PackagesRepositoryBackend::new())
+        }
+        MutationFlavor::VirtualDevice => {
+            reconcile_with!(servctl_backends::VirtualDeviceMutationBackend::new())
+        }
+        MutationFlavor::Firewall => {
+            reconcile_with!(servctl_backends::FirewallMutationBackend::new())
+        }
+    }
+}
+
 /// Normalized key actions for the list view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -836,6 +1045,7 @@ pub struct App {
     pub input: String,
     pub input_kind: Option<MutationKind>,
     pub pending: Option<PendingMutation>,
+    pub pending_reconcile: Option<OperationId>,
     pub modify_name: String,
     /// Search query for filtering detail view lines.
     pub search_query: String,
@@ -856,6 +1066,7 @@ impl App {
             input: String::new(),
             input_kind: None,
             pending: None,
+            pending_reconcile: None,
             modify_name: String::new(),
             search_query: String::new(),
             original_detail_lines: Vec::new(),
@@ -971,6 +1182,18 @@ impl App {
                 }
                 _ => {}
             },
+            View::ReconcileConfirm => match key.code {
+                KeyCode::Esc => {
+                    self.pending_reconcile = None;
+                    self.view = View::List;
+                }
+                KeyCode::Enter => self.apply_reconcile(),
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true;
+                }
+                _ => {}
+            },
         }
         self.quit
     }
@@ -980,6 +1203,7 @@ impl App {
         let id = operations[self.selected].id;
         if let Some(kind) = MutationKind::from_id(id) {
             self.input.clear();
+            self.pending_reconcile = None;
             self.modify_name.clear();
             self.input_kind = Some(kind);
             self.view = View::Input;
@@ -1060,6 +1284,54 @@ impl App {
         self.set_detail("operations history".to_string(), lines);
     }
 
+    /// Show one durable operation without reconciling or writing any state.
+    fn show_operation(&mut self, value: &str) {
+        match operation_details(value) {
+            Ok(details) => {
+                let title = format!("operations show {}", details.record.operation_id.as_str());
+                self.set_detail(title, details_lines(&details));
+            }
+            Err(error) => {
+                self.detail_title = "operations show".to_string();
+                self.detail_lines = error_lines(&error);
+                self.view = View::Detail;
+            }
+        }
+    }
+
+    /// Show the durable state that reconciliation will inspect, then require
+    /// an explicit Enter before updating the operation journal.
+    fn prepare_reconcile(&mut self, value: &str) {
+        match operation_details(value) {
+            Ok(details) => {
+                let id = details.record.operation_id.clone();
+                self.pending_reconcile = Some(id.clone());
+                self.detail_title = format!("confirm: operations reconcile {}", id.as_str());
+                self.detail_lines = details_lines(&details);
+                self.view = View::ReconcileConfirm;
+            }
+            Err(error) => {
+                self.pending_reconcile = None;
+                self.detail_title = "operations reconcile".to_string();
+                self.detail_lines = error_lines(&error);
+                self.view = View::Detail;
+            }
+        }
+    }
+
+    fn apply_reconcile(&mut self) {
+        let Some(id) = self.pending_reconcile.take() else {
+            self.view = View::List;
+            return;
+        };
+        self.detail_title = format!("result: operations reconcile {}", id.as_str());
+        self.detail_lines = match reconcile_operation(&id) {
+            Ok(report) => report_lines(&report),
+            Err(error) => error_lines(&error),
+        };
+        self.view = View::Detail;
+    }
+
     /// Handle Enter in the input view. Account modify is a three-step form
     /// (username, field, value); every other mutation collects one value and
     /// proceeds directly to plan building.
@@ -1102,6 +1374,7 @@ impl App {
             self.view = View::List;
             return;
         };
+        self.pending_reconcile = None;
         let result = match kind {
             MutationKind::HostnameSet => HostnameBackend::new().plan_set(&value),
             MutationKind::ServiceAction(action) => {
@@ -1532,13 +1805,17 @@ impl App {
             MutationKind::AccountsGroupDelete => {
                 AccountsMutationBackend::new().plan_delete_group(DeleteGroupParams { name: value })
             }
-            // Operations management and API serve — CLI hint only
-            MutationKind::OperationsShow
-            | MutationKind::OperationsRecover
-            | MutationKind::OperationsReconcile
-            | MutationKind::ApiServe
-            | MutationKind::ApiServeHttp
-            | MutationKind::ApiServeHttps => {
+            MutationKind::OperationsShow => {
+                self.show_operation(&value);
+                return;
+            }
+            MutationKind::OperationsRecover => recovery_plan_for_operation(&value),
+            MutationKind::OperationsReconcile => {
+                self.prepare_reconcile(&value);
+                return;
+            }
+            // API servers are long-running processes and remain CLI-only for now.
+            MutationKind::ApiServe | MutationKind::ApiServeHttp | MutationKind::ApiServeHttps => {
                 self.detail_title = kind.title();
                 self.detail_lines = error_lines(&ServctlError::invalid_input(format!(
                     "'{}' — use the servctl CLI",
@@ -1627,7 +1904,12 @@ impl App {
         plan: &OperationPlan,
         destructive_confirmed: bool,
     ) -> Result<OperationReport, ServctlError> {
-        let capability = kind.capability();
+        let capability = match kind {
+            MutationKind::OperationsRecover => {
+                MutationFlavor::from_operation_type(&plan.operation_type)?.capability()
+            }
+            _ => kind.capability(),
+        };
         let principal = current_principal([capability])?;
         let requester = principal.requester()?;
         let now = now_unix();
@@ -1883,15 +2165,15 @@ impl App {
                     correlation_id,
                 )
             }
-            MutationKind::OperationsShow
-            | MutationKind::OperationsRecover
-            | MutationKind::OperationsReconcile
-            | MutationKind::ApiServe
-            | MutationKind::ApiServeHttp
-            | MutationKind::ApiServeHttps => {
-                // Should not reach apply — handled in submit_plan with CLI hint
+            MutationKind::OperationsRecover => {
+                recover_operation(plan, &context, &principal, &mut token, now, correlation_id)
+            }
+            MutationKind::OperationsShow | MutationKind::OperationsReconcile => Err(
+                ServctlError::internal("operation management action was not confirmed"),
+            ),
+            MutationKind::ApiServe | MutationKind::ApiServeHttp | MutationKind::ApiServeHttps => {
                 Err(ServctlError::internal(
-                    "use the servctl CLI for this operation",
+                    "API servers are long-running processes and remain CLI-only",
                 ))
             }
         }
@@ -1900,7 +2182,7 @@ impl App {
     pub fn render(&self, frame: &mut Frame, list_state: &mut ListState) {
         match self.view {
             View::List => self.render_list(frame, list_state),
-            View::Detail | View::Plan | View::Search => {
+            View::Detail | View::Plan | View::ReconcileConfirm | View::Search => {
                 let area = Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
                     .split(frame.area());
                 let detail = Paragraph::new(self.detail_lines.join("\n")).block(
@@ -1911,6 +2193,8 @@ impl App {
                 frame.render_widget(detail, area[0]);
                 let footer_text = if self.view == View::Plan {
                     "Enter apply · Esc cancel"
+                } else if self.view == View::ReconcileConfirm {
+                    "Enter reconcile · Esc cancel"
                 } else if self.view == View::Search {
                     "Type to filter · Enter apply · Esc clear"
                 } else {
@@ -2119,21 +2403,35 @@ impl App {
                         "group",
                         "accounts group delete — Enter for plan · Esc cancel".to_string(),
                     ),
-                    Some(MutationKind::OperationsShow)
-                    | Some(MutationKind::OperationsRecover)
-                    | Some(MutationKind::OperationsReconcile)
-                    | Some(MutationKind::ApiServe)
+                    Some(MutationKind::OperationsShow) => (
+                        "operation-id",
+                        "operations show — Enter for details · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::OperationsRecover) => (
+                        "operation-id",
+                        "operations recover — Enter for recovery plan · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::OperationsReconcile) => (
+                        "operation-id",
+                        "operations reconcile — Enter for confirmation · Esc cancel".to_string(),
+                    ),
+                    Some(MutationKind::ApiServe)
                     | Some(MutationKind::ApiServeHttp)
                     | Some(MutationKind::ApiServeHttps) => (
                         "value",
-                        "use the servctl CLI for this operation".to_string(),
+                        "use the servctl CLI for this long-running operation".to_string(),
                     ),
                     None => ("value", "input".to_string()),
                 };
                 let input = Paragraph::new(format!("{label}: {}_", self.input))
                     .block(Block::default().borders(Borders::ALL).title(title));
                 frame.render_widget(input, area[0]);
-                let footer = Paragraph::new("Enter plan · Esc cancel")
+                let footer_text = match self.input_kind {
+                    Some(MutationKind::OperationsShow) => "Enter details · Esc cancel",
+                    Some(MutationKind::OperationsReconcile) => "Enter reconcile · Esc cancel",
+                    _ => "Enter plan · Esc cancel",
+                };
+                let footer = Paragraph::new(footer_text)
                     .block(Block::default().borders(Borders::ALL).title("help"));
                 frame.render_widget(footer, area[1]);
             }
@@ -2688,6 +2986,51 @@ mod tests {
             app.handle_key_event(key(KeyCode::Char(c)));
         }
         assert_eq!(app.input, "/dev/sdb1 ext4");
+    }
+
+    #[test]
+    fn shared_mutation_flavor_mapping_covers_operation_families() {
+        for (operation_type, expected) in [
+            ("system.hostname.set", MutationFlavor::Hostname),
+            ("accounts.user.delete", MutationFlavor::Accounts),
+            ("network.networkd.dns.set", MutationFlavor::Network),
+            ("system.services.restart", MutationFlavor::Services),
+            ("packages.install", MutationFlavor::Packages),
+            ("storage.format.set", MutationFlavor::Storage),
+            ("storage.fstab.remove", MutationFlavor::StorageFstab),
+            ("storage.partition.delete", MutationFlavor::StoragePartition),
+            ("storage.quota.set", MutationFlavor::StorageQuota),
+            ("storage.subvolume.delete", MutationFlavor::StorageSubvolume),
+            ("storage.snapshot.create", MutationFlavor::StorageSubvolume),
+            (
+                "packages.repository.add",
+                MutationFlavor::PackagesRepository,
+            ),
+            ("network.bridge.create", MutationFlavor::VirtualDevice),
+            ("network.firewall.rule.remove", MutationFlavor::Firewall),
+        ] {
+            assert_eq!(
+                MutationFlavor::from_operation_type(operation_type).unwrap(),
+                expected,
+                "wrong backend for {operation_type}"
+            );
+        }
+        assert!(MutationFlavor::from_operation_type("unknown.operation").is_err());
+    }
+
+    #[test]
+    fn reconcile_confirmation_can_be_cancelled_without_writing() {
+        let id = OperationId::parse("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        let mut app = App::new("0.1.0");
+        app.pending_reconcile = Some(id);
+        app.view = View::ReconcileConfirm;
+        app.detail_title = "confirm: operations reconcile".to_string();
+        app.detail_lines = vec!["phase: recovery_required".to_string()];
+        let text = render_to_string_sized(&app, 120, 30);
+        assert!(text.contains("Enter reconcile"), "missing footer: {text}");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.view, View::List);
+        assert!(app.pending_reconcile.is_none());
     }
 
     #[test]

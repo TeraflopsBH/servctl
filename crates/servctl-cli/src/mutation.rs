@@ -19,9 +19,9 @@ use servctl_backends::{
 use servctl_core::{
     Capability, ConfirmationPolicy, ConfirmationToken, CorrelationId, Envelope, EnvelopeContext,
     ErrorCode, FileOperationStore, FileStatePaths, IdentityAttribution, LocalReadContext,
-    MutationBackend, MutationEngine, OperationId, OperationOutcome, OperationPlan, OperationReport,
-    Principal, ReadBackends, ReadContext, RiskClass, ServctlError, SystemInfoReader,
-    VerificationStatus, redact_sensitive_values,
+    MutationBackend, MutationEngine, MutationFlavor, OperationId, OperationOutcome, OperationPlan,
+    OperationReport, Principal, ReadBackends, ReadContext, RiskClass, ServctlError,
+    SystemInfoReader, VerificationStatus, redact_sensitive_values,
 };
 
 #[derive(Debug, Subcommand)]
@@ -1253,77 +1253,6 @@ pub fn execute_service_mutation(
     emit_report(report, &plan, correlation_id, json)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MutationFlavor {
-    Hostname,
-    Accounts,
-    Network,
-    Services,
-    Packages,
-    Storage,
-    StorageFstab,
-    StoragePartition,
-    StorageQuota,
-    PackagesRepository,
-    VirtualDevice,
-    Firewall,
-}
-
-impl MutationFlavor {
-    fn from_operation_type(operation_type: &str) -> Result<Self, ServctlError> {
-        match operation_type {
-            "system.hostname.set" => Ok(Self::Hostname),
-            "accounts.user.create" | "accounts.user.modify" | "accounts.group.create" => {
-                Ok(Self::Accounts)
-            }
-            "accounts.user.delete" | "accounts.group.delete" => Ok(Self::Accounts),
-            "network.networkd.address.set"
-            | "network.networkd.route.set"
-            | "network.networkd.dns.set" => Ok(Self::Network),
-            "system.services.start"
-            | "system.services.stop"
-            | "system.services.restart"
-            | "system.services.enable"
-            | "system.services.disable" => Ok(Self::Services),
-            "packages.refresh" | "packages.install" | "packages.upgrade" => Ok(Self::Packages),
-            "storage.mount.set" | "storage.unmount.set" | "storage.format.set" => Ok(Self::Storage),
-            "storage.partition.create" | "storage.partition.delete" => Ok(Self::StoragePartition),
-            "storage.quota.set" => Ok(Self::StorageQuota),
-            "storage.fstab.add" | "storage.fstab.remove" => Ok(Self::StorageFstab),
-            "packages.repository.add" | "packages.repository.remove" => {
-                Ok(Self::PackagesRepository)
-            }
-            "network.bridge.create"
-            | "network.bridge.delete"
-            | "network.vlan.create"
-            | "network.vlan.delete"
-            | "network.bond.create"
-            | "network.bond.delete" => Ok(Self::VirtualDevice),
-            "network.firewall.rule.add" | "network.firewall.rule.remove" => Ok(Self::Firewall),
-            _ => Err(ServctlError::unsupported(format!(
-                "no mutation backend for operation type {operation_type}"
-            ))),
-        }
-    }
-
-    fn capability(self) -> Capability {
-        match self {
-            Self::Hostname => Capability::SystemHostnameSet,
-            Self::Accounts => Capability::SystemAccountsSet,
-            Self::Network => Capability::NetworkSet,
-            Self::Services => Capability::SystemServicesSet,
-            Self::Packages => Capability::PackagesSet,
-            Self::Storage => Capability::StorageSet,
-            Self::StorageFstab => Capability::StorageSet,
-            Self::StoragePartition => Capability::StorageSet,
-            Self::StorageQuota => Capability::StorageSet,
-            Self::PackagesRepository => Capability::PackagesSet,
-            Self::VirtualDevice => Capability::NetworkSet,
-            Self::Firewall => Capability::NetworkSet,
-        }
-    }
-}
-
 const NETWORK_APPLY_TEST_VM_UUID: &str = "e3eac639-1eae-43f0-bb7b-9cb2f12fcd9c";
 
 /// Compile-time and runtime guards for the disposable M4-N5 VM only. The
@@ -1924,6 +1853,7 @@ fn execute_recover(
         MutationFlavor::StorageFstab => new_fstab_engine().recovery_plan(&operation_id)?,
         MutationFlavor::StoragePartition => new_partition_engine().recovery_plan(&operation_id)?,
         MutationFlavor::StorageQuota => new_quota_engine().recovery_plan(&operation_id)?,
+        MutationFlavor::StorageSubvolume => new_subvolume_engine().recovery_plan(&operation_id)?,
         MutationFlavor::PackagesRepository => {
             new_repository_engine().recovery_plan(&operation_id)?
         }
@@ -2026,6 +1956,14 @@ fn execute_recover(
             correlation_id.clone(),
         ),
         MutationFlavor::StorageQuota => new_quota_engine().recover(
+            plan.clone(),
+            &mutation_context,
+            &principal,
+            &mut token,
+            now.saturating_add(1),
+            correlation_id.clone(),
+        ),
+        MutationFlavor::StorageSubvolume => new_subvolume_engine().recover(
             plan.clone(),
             &mutation_context,
             &principal,
@@ -2143,6 +2081,11 @@ fn execute_reconcile(
             correlation_id.clone(),
         ),
         MutationFlavor::StorageQuota => new_quota_engine().reconcile_with_correlation(
+            &operation_id,
+            &mutation_context,
+            correlation_id.clone(),
+        ),
+        MutationFlavor::StorageSubvolume => new_subvolume_engine().reconcile_with_correlation(
             &operation_id,
             &mutation_context,
             correlation_id.clone(),

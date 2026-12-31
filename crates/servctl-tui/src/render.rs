@@ -5,8 +5,9 @@
 //! instead of a parallel data model.
 
 use servctl_core::{
-    ConfirmationPolicy, ErrorRecord, OperationPlan, OperationRecord, OperationReport,
-    PrivilegeLevel, RecoveryPolicy, ServctlError, VerificationPolicy, redact_sensitive_values,
+    ConfirmationPolicy, ErrorRecord, OperationDetails, OperationPlan, OperationRecord,
+    OperationReport, PrivilegeLevel, RecoveryPolicy, ServctlError, VerificationPolicy,
+    redact_sensitive_values,
 };
 
 fn short_digest(digest: &str) -> String {
@@ -142,6 +143,44 @@ pub fn record_lines(record: &OperationRecord) -> Vec<String> {
     }
     if let Some(error) = &record.recovery_error {
         error_record_lines("recovery_error", error, &mut lines);
+    }
+    lines
+}
+
+/// Render one durable operation and its immutable intent. This is the TUI
+/// equivalent of the CLI's human-readable `operations show` output.
+pub fn details_lines(details: &OperationDetails) -> Vec<String> {
+    let record = &details.record;
+    let mut lines = vec![
+        format!("operation: {}", record.operation_id.as_str()),
+        format!("phase: {}", record.phase.as_str()),
+        format!(
+            "outcome: {}",
+            record
+                .outcome
+                .map(|outcome| outcome.as_str())
+                .unwrap_or("pending")
+        ),
+        format!("plan_digest: {}", record.plan_digest),
+        format!("quarantined: {}", record.quarantined),
+    ];
+    if let Some(error) = &record.original_error {
+        error_record_lines("original_error", error, &mut lines);
+    }
+    if let Some(error) = &record.recovery_error {
+        error_record_lines("recovery_error", error, &mut lines);
+    }
+    if let Some(plan) = &details.plan {
+        lines.extend(plan_lines(plan));
+    }
+    if record.phase.is_unresolved() {
+        let id = record.operation_id.as_str();
+        lines.push(format!(
+            "guidance: inspect native state read-only, then reconcile {id}; reconciliation never replays native writes"
+        ));
+        lines.push(format!(
+            "guidance: preview and explicitly confirm recovery for {id} if reconciliation still requires it"
+        ));
     }
     lines
 }
@@ -568,6 +607,35 @@ mod tests {
             "missing unresolved: {text}"
         );
         assert!(text.contains("phase: applying"), "missing phase: {text}");
+    }
+
+    #[test]
+    fn details_lines_include_intent_and_unresolved_guidance() {
+        let plan = sample_plan();
+        let record = OperationRecord {
+            operation_id: plan.operation_id.clone(),
+            plan_digest: plan.plan_digest.clone(),
+            phase: servctl_core::OperationState::RecoveryRequired,
+            outcome: Some(servctl_core::OperationOutcome::RecoveryRequired),
+            original_error: None,
+            recovery_error: None,
+            quarantined: false,
+            recovery_of: None,
+        };
+        let text = details_lines(&OperationDetails {
+            record,
+            plan: Some(plan),
+        })
+        .join("\n");
+        assert!(text.contains("plan_digest:"), "missing plan digest: {text}");
+        assert!(
+            text.contains("system.hostname.set"),
+            "missing intent: {text}"
+        );
+        assert!(
+            text.contains("guidance:"),
+            "missing recovery guidance: {text}"
+        );
     }
 
     #[test]
