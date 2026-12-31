@@ -187,39 +187,31 @@ pub fn format_read_output(output: &servctl_core::ReadOutput) -> Vec<String> {
                 return vec!["no services found".to_string()];
             }
             let mut lines = vec![format!("{} services:", services.len())];
-            for s in services.iter().take(20) {
+            // Show all services — use / to search/filter in the TUI
+            for s in services {
                 lines.push(format!(
                     "  {:30} {:8} {:8} {}",
                     s.name, s.active, s.sub, s.description
                 ));
             }
-            if services.len() > 20 {
-                lines.push(format!("  ... and {} more", services.len() - 20));
-            }
             lines
         }
         ReadOutput::Accounts(dir) => {
             let mut lines = vec![format!("Users ({}):", dir.users.len())];
-            for u in dir.users.iter().take(10) {
+            for u in &dir.users {
                 lines.push(format!(
                     "  {:20} uid={} gid={} home={}",
                     u.name, u.uid, u.gid, u.home
                 ));
             }
-            if dir.users.len() > 10 {
-                lines.push(format!("  ... and {} more users", dir.users.len() - 10));
-            }
             lines.push(format!("Groups ({}):", dir.groups.len()));
-            for g in dir.groups.iter().take(10) {
+            for g in &dir.groups {
                 lines.push(format!(
                     "  {:20} gid={} members={}",
                     g.name,
                     g.gid,
                     g.members.join(",")
                 ));
-            }
-            if dir.groups.len() > 10 {
-                lines.push(format!("  ... and {} more groups", dir.groups.len() - 10));
             }
             lines
         }
