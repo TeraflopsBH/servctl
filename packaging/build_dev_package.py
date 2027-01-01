@@ -30,7 +30,7 @@ UPSTREAM_FILES = (
     "README.md",
     "rust-toolchain.toml",
 )
-UPSTREAM_DIRS = ("crates", "docs", "packaging", "tests")
+UPSTREAM_DIRS = (".github", "crates", "docs", "packaging", "tests")
 IGNORE_PATTERNS = shutil.ignore_patterns("target", "__pycache__", "*.pyc")
 
 

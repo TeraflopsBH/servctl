@@ -3,6 +3,7 @@ LIFECYCLE_IMAGE ?= servctl-lifecycle-test:local
 LIFECYCLE_EVIDENCE ?= $(CURDIR)/target/lifecycle-evidence
 INSTALLER_IMAGE ?= servctl-installer-test:local
 INSTALLER_EVIDENCE ?= $(CURDIR)/target/installer-evidence
+PACKAGE_DEB ?= $(wildcard $(CURDIR)/target/packaging/artifacts/servctl_*_amd64.deb)
 
 .PHONY: check package package-test lifecycle-test installer-test vm-test vm-validate
 
@@ -21,7 +22,7 @@ package-test:
 	python3 -m unittest discover -s tests/packaging -p 'test_*.py'
 
 lifecycle-test:
-	@test -f target/packaging/artifacts/servctl_0.1.0_amd64.deb || { echo "build the Debian package first; see packaging/README.md" >&2; exit 2; }
+	@test "$(words $(PACKAGE_DEB))" -eq 1 && test -f "$(PACKAGE_DEB)" || { echo "build exactly one amd64 Debian package first; see packaging/README.md" >&2; exit 2; }
 	docker build --tag "$(LIFECYCLE_IMAGE)" --file packaging/Dockerfile.lifecycle packaging
 	mkdir -p "$(LIFECYCLE_EVIDENCE)"
 	docker run --rm --network none \
@@ -34,7 +35,7 @@ lifecycle-test:
 		"$(LIFECYCLE_IMAGE)" chown -R "$$(id -u):$$(id -g)" /evidence
 
 installer-test:
-	@test -f target/packaging/artifacts/servctl_0.1.0_amd64.deb || { echo "build the Debian package first; see packaging/README.md" >&2; exit 2; }
+	@test "$(words $(PACKAGE_DEB))" -eq 1 && test -f "$(PACKAGE_DEB)" || { echo "build exactly one amd64 Debian package first; see packaging/README.md" >&2; exit 2; }
 	docker build --tag "$(INSTALLER_IMAGE)" --file packaging/Dockerfile.lifecycle packaging
 	mkdir -p "$(INSTALLER_EVIDENCE)"
 	docker run --rm --network none \

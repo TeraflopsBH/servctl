@@ -111,8 +111,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     require(Path("/etc/os-release").is_file(), "missing /etc/os-release")
-    package = args.artifacts / "servctl_0.1.0_amd64.deb"
-    require(package.is_file(), f"missing package artifact: {package}")
+    candidates = [
+        path for path in args.artifacts.glob("servctl_*_amd64.deb")
+        if not path.name.startswith("servctl-dbgsym_")
+    ]
+    require(len(candidates) == 1, f"expected one amd64 servctl package, found {len(candidates)}")
+    package = candidates[0]
+    expected_version = run(["dpkg-deb", "-f", str(package), "Version"]).stdout.strip()
     installer = args.installer
     require(installer.is_file(), f"missing installer: {installer}")
 
@@ -145,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     # Local package installation and idempotent repeat.
     result = run(["sh", str(installer), "--install-local", str(package)], check=False)
     require(result.returncode == 0, f"local install failed: {result.stderr}")
-    require(installed_version() == "0.1.0", f"unexpected installed version: {installed_version()}")
+    require(installed_version() == expected_version, f"unexpected installed version: {installed_version()}")
     version = run(["servctl", "--version"], check=False)
     require(version.returncode == 0 and "servctl" in version.stdout, "installed binary does not run")
     record(steps, "local_install_succeeded")
@@ -173,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         check=False,
     )
     require(result.returncode == 0, f"repository install failed: {result.stdout}\n{result.stderr}")
-    require(installed_version() == "0.1.0", "servctl not installed from repository")
+    require(installed_version() == expected_version, "servctl not installed from repository")
     record(steps, "repository_install_succeeded")
 
     keyring = Path("/usr/share/keyrings/servctl-archive-keyring.gpg")

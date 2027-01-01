@@ -68,7 +68,7 @@ servctl existing-system installation instructions:
        sudo apt-get install servctl
 
 To install a local development package instead:
-  sudo sh install.sh --install-local /path/to/servctl_0.1.0_amd64.deb
+  sudo sh install.sh --install-local /path/to/package.deb
 To configure a repository automatically (root):
   sudo sh install.sh --install-repo REPOSITORY_URL KEY_URL
 EOF

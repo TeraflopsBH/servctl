@@ -147,6 +147,9 @@ def require_vm_debian(name: str, vm_uuid: str, virtualization: str) -> dict[str,
 
 
 def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
+    original_version = package_field(original, "Version")
+    variant_version = package_field(variant, "Version")
+    binary_version = original_version.split(":", 1)[-1].split("-", 1)[0]
     binary = Path("/usr/bin/servctl")
     config = Path("/etc/servctl/servctl.toml")
     sentinel_id = uuid.uuid4().hex
@@ -186,28 +189,28 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
             require(path.is_file() and path.read_bytes() == expected, f"package lifecycle changed {name}")
 
     install(original)
-    require(installed_version() == "0.1.0", "fresh install did not select 0.1.0")
+    require(installed_version() == original_version, f"fresh install did not select {original_version}")
     require(binary.is_file() and config.is_file(), "fresh install omitted binary or conffile")
     for template in (
         Path("/usr/lib/systemd/system/servctl-network-recovery@.service"),
         Path("/usr/lib/systemd/system/servctl-network-recovery@.timer"),
     ):
         require(template.is_file(), f"fresh install omitted recovery template: {template}")
-    require(run([str(binary), "--version"]).stdout.strip() == "servctl 0.1.0", "packaged binary version mismatch")
-    record(steps, "fresh_install", {"version": "0.1.0"})
+    require(run([str(binary), "--version"]).stdout.strip() == f"servctl {binary_version}", "packaged binary version mismatch")
+    record(steps, "fresh_install", {"version": original_version})
 
     config.write_text(config.read_text(encoding="utf-8") + "\n# lifecycle-modified\n", encoding="utf-8")
     modified = config.read_bytes()
     install(variant, "--force-confold")
-    require(installed_version() == "0.1.1", "upgrade did not select 0.1.1")
+    require(installed_version() == variant_version, f"upgrade did not select {variant_version}")
     require(config.read_bytes() == modified, "upgrade overwrote the modified conffile")
-    record(steps, "upgrade_preserves_modified_conffile", {"version": "0.1.1"})
+    record(steps, "upgrade_preserves_modified_conffile", {"version": variant_version})
 
     refused = run(["dpkg", "--refuse-downgrade", "-i", str(original)], check=False)
     refusal_output = output_text(refused)
     skipped = refused.returncode != 0 or "will not downgrade" in refusal_output.lower()
     require(skipped, "downgrade was not refused")
-    require(installed_version() == "0.1.1", "refused downgrade changed the installed version")
+    require(installed_version() == variant_version, f"refused downgrade changed the installed version from {variant_version}")
     record(
         steps,
         "downgrade_refusal",
@@ -219,15 +222,15 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     )
 
     install(original, "--force-downgrade", "--force-confold")
-    require(installed_version() == "0.1.0", "explicit downgrade did not select 0.1.0")
+    require(installed_version() == original_version, f"explicit downgrade did not select {original_version}")
     require(config.read_bytes() == modified, "downgrade overwrote the modified conffile")
-    record(steps, "explicit_downgrade_preserves_conffile", {"version": "0.1.0"})
+    record(steps, "explicit_downgrade_preserves_conffile", {"version": original_version})
 
     install(variant, "--force-confold")
     install(variant, "--force-confold")
-    require(installed_version() == "0.1.1", "reinstall did not retain 0.1.1")
+    require(installed_version() == variant_version, f"reinstall did not retain {variant_version}")
     require(config.read_bytes() == modified, "reinstall overwrote the modified conffile")
-    record(steps, "reinstall_preserves_modified_conffile", {"version": "0.1.1"})
+    record(steps, "reinstall_preserves_modified_conffile", {"version": variant_version})
 
     run(["dpkg", "-r", "servctl"])
     require(not binary.exists(), "removal left the servctl binary")
@@ -240,7 +243,7 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     )
 
     install(original, "--force-confold")
-    require(installed_version() == "0.1.0", "reinstall after removal failed")
+    require(installed_version() == original_version, f"reinstall after removal did not select {original_version}")
     require(config.read_bytes() == modified, "reinstall after removal lost the conffile")
     record(steps, "reinstall_after_removal")
 
@@ -254,7 +257,7 @@ def lifecycle_matrix(original: Path, variant: Path, steps: list[dict]) -> None:
     )
 
     install(original)
-    require(installed_version() == "0.1.0", "clean install after purge failed")
+    require(installed_version() == original_version, f"clean install after purge did not select {original_version}")
     require(b"lifecycle-modified" not in config.read_bytes(), "purge did not remove the old conffile")
     record(steps, "clean_install_after_purge")
     run(["dpkg", "-P", "servctl"])
@@ -452,9 +455,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
         require(len(candidates) == 1, f"expected one main servctl package, found {len(candidates)}")
         original = candidates[0]
+        original_version = package_field(original, "Version")
         with tempfile.TemporaryDirectory(prefix="servctl-lifecycle-") as temporary:
             work = Path(temporary)
-            variant = make_variant(original, "0.1.1", work)
+            variant = make_variant(original, f"{original_version}.1", work)
             lifecycle_matrix(original, variant, results["steps"])
             signature_matrix(original, variant, work, results["steps"])
             results["original_sha256"] = hashlib.sha256(original.read_bytes()).hexdigest()

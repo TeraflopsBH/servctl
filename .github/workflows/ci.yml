@@ -44,10 +44,18 @@ jobs:
             qemu-utils qemu-system-x86 openssh-client
       - name: Build Debian package
         run: python3 packaging/build_dev_package.py --skip-builddeps
+      - name: Run container lifecycle and installer matrices
+        run: make lifecycle-test installer-test
       - uses: actions/upload-artifact@v4
         with:
           name: servctl-debian-amd64
           path: target/packaging/artifacts/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servctl-container-test-evidence
+          path: |
+            target/lifecycle-evidence/*.json
+            target/installer-evidence/*.json
 
   package-arm64:
     name: Debian package (arm64)

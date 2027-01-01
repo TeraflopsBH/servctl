@@ -1,6 +1,7 @@
 import importlib.util
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -21,11 +22,24 @@ class PackagingContractTests(unittest.TestCase):
         self.assertIn("Package: servctl", control)
         self.assertIn("debhelper-compat (= 13)", control)
         self.assertIn("Rules-Requires-Root: no", control)
-        self.assertTrue(changelog.startswith("servctl (0.1.0)"))
+        with (ROOT / "Cargo.toml").open("rb") as stream:
+            version = tomllib.load(stream)["workspace"]["package"]["version"]
+        self.assertTrue(changelog.startswith(f"servctl ({version})"))
         self.assertEqual(
             (ROOT / "packaging/debian/source/format").read_text(encoding="utf-8").strip(),
             "3.0 (native)",
         )
+
+    def test_release_ships_installer_and_lifecycle_targets_are_version_independent(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("release-artifacts/servctl-install.sh", workflow)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("make lifecycle-test installer-test", ci)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("PACKAGE_DEB ?=", makefile)
+        self.assertNotIn("servctl_0.1.0_amd64.deb", makefile)
+        for script in ("packaging/lifecycle_test.py", "packaging/installer_test.py"):
+            self.assertNotIn('"0.1.0"', (ROOT / script).read_text(encoding="utf-8"))
 
     def test_rules_use_locked_release_cargo_and_declared_payload(self):
         rules = (ROOT / "packaging/debian/rules").read_text(encoding="utf-8")
@@ -138,6 +152,7 @@ class PackagingContractTests(unittest.TestCase):
             self.assertTrue((destination / "Cargo.toml").is_file())
             self.assertTrue((destination / "debian/control").is_file())
             self.assertTrue((destination / "packaging/build_dev_package.py").is_file())
+            self.assertTrue((destination / ".github/workflows/release.yml").is_file())
             self.assertFalse((destination / "target").exists())
             self.assertFalse((destination / ".vibe").exists())
 
