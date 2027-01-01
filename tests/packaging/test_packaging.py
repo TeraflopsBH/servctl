@@ -38,6 +38,9 @@ class PackagingContractTests(unittest.TestCase):
         self.assertIn("servctl-network-recovery@.timer", rules)
         self.assertIn("servctl-api-http.service", rules)
         self.assertIn("servctl-api-unix.service", rules)
+        self.assertIn("servctl-api-https.service", rules)
+        self.assertIn("servctl-executor.service", rules)
+        self.assertIn("servctl.sysusers", rules)
         self.assertIn("dh $@", rules)
         for forbidden in ("systemctl", "apt-get", "hostname", "postinst", "prerm", "postrm"):
             self.assertNotIn(forbidden, rules)
@@ -58,16 +61,49 @@ class PackagingContractTests(unittest.TestCase):
 
     def test_api_units_are_packaged_but_never_enabled_by_default(self):
         debian = ROOT / "packaging/debian"
-        for name in ("servctl-api-http.service", "servctl-api-unix.service"):
+        for name in (
+            "servctl-api-http.service",
+            "servctl-api-unix.service",
+            "servctl-api-https.service",
+            "servctl-executor.service",
+        ):
             unit = (debian / name).read_text(encoding="utf-8")
             self.assertIn("[Service]", unit)
-            self.assertIn("/usr/bin/servctl api", unit)
+            self.assertIn("/usr/bin/servctl", unit)
+            self.assertIn("api", unit)
             # No [Install] section means systemctl enable cannot activate the
             # unit; packaging supplies no maintainer script that could start
             # or enable it either.
             self.assertNotIn("[Install]", unit, name)
         for name in ("preinst", "postinst", "prerm", "postrm"):
             self.assertFalse((debian / name).exists(), name)
+
+    def test_api_frontend_identities_and_executor_boundary(self):
+        debian = ROOT / "packaging/debian"
+        executor = (debian / "servctl-executor.service").read_text(encoding="utf-8")
+        self.assertIn("User=root", executor)
+        self.assertIn("Requires=systemd-sysusers.service", executor)
+        self.assertIn("/usr/bin/servctl api executor", executor)
+        for name, user in (
+            ("servctl-api-http.service", "servctl-api-local"),
+            ("servctl-api-unix.service", "servctl-api-unix"),
+            ("servctl-api-https.service", "servctl-api-remote"),
+        ):
+            unit = (debian / name).read_text(encoding="utf-8")
+            self.assertIn(f"User={user}", unit)
+            self.assertIn("SupplementaryGroups=servctl-api", unit)
+            self.assertIn("Requires=servctl-executor.service", unit)
+        sysusers = (debian / "servctl.sysusers").read_text(encoding="utf-8")
+        for identity in ("servctl-api-local", "servctl-api-unix", "servctl-api-remote"):
+            self.assertIn(identity, sysusers)
+        self.assertIn("g servctl-api -", sysusers)
+        https = (debian / "servctl-api-https.service").read_text(encoding="utf-8")
+        self.assertIn("LoadCredential=tls_private_key:", https)
+        self.assertIn("--tls-private-key", https)
+        for socket_name in ("servctl-api-http.socket", "servctl-api-unix.socket"):
+            socket_unit = (debian / socket_name).read_text(encoding="utf-8")
+            self.assertIn("[Install]", socket_unit)
+            self.assertIn("WantedBy=sockets.target", socket_unit)
 
     def test_only_inactive_recovery_templates_are_supplied(self):
         debian = ROOT / "packaging/debian"
@@ -79,6 +115,8 @@ class PackagingContractTests(unittest.TestCase):
                 "servctl-network-recovery@.service",
                 "servctl-api-http.service",
                 "servctl-api-unix.service",
+                "servctl-api-https.service",
+                "servctl-executor.service",
             },
         )
         self.assertEqual(

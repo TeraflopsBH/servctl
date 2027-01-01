@@ -5,5 +5,7 @@ Description=servctl authenticated loopback HTTP API socket (optional, not enable
 ListenStream=127.0.0.1:8089
 Accept=no
 
-# Intentionally no install section: the socket is packaged but can only be
-# started explicitly by an operator; it is never enabled by default.
+# The package does not enable this socket. The install section allows an
+# operator to explicitly enable it with `servctl api socket enable http`.
+[Install]
+WantedBy=sockets.target

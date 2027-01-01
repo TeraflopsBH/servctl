@@ -91,17 +91,17 @@ pub struct CompletionsArgs {
 
 #[derive(Debug, Subcommand)]
 enum ApiCommands {
-    /// Serve the local Unix-socket API (read-only operation set and journal
-    /// status; every mutation is refused in this increment).
+    /// Serve the local Unix-socket API as a read-only frontend proxy.
     Serve(ApiServeArgs),
-    /// Serve authenticated loopback HTTP. Loopback
-    /// addresses only; every mutation is refused in this increment.
+    /// Serve authenticated loopback HTTP through the root executor IPC.
     ServeHttp(ApiServeHttpArgs),
     /// Serve the API over TLS on a remote address. Requires an
     /// explicit `remote_tls` opt-in in the configuration with a bind
     /// address and TLS certificate. TLS 1.3 minimum; mTLS when a client
     /// CA is configured, bearer token fallback otherwise.
     ServeHttps(ApiServeHttpsArgs),
+    /// Run the root-only executor IPC service (for the packaged systemd unit).
+    Executor(ApiExecutorArgs),
     /// Manage API socket activation units (enable/disable/status).
     #[command(subcommand)]
     Socket(ApiSocketCommands),
@@ -128,6 +128,9 @@ struct ApiServeArgs {
     /// Absolute path of the Unix socket to bind.
     #[arg(long)]
     socket: PathBuf,
+    /// Root executor IPC socket.
+    #[arg(long, default_value = "/run/servctl-executor/executor.sock")]
+    executor_socket: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
@@ -138,6 +141,9 @@ struct ApiServeHttpArgs {
     /// Root-only file (mode 0600) containing the bearer token.
     #[arg(long)]
     token_file: PathBuf,
+    /// Root executor IPC socket.
+    #[arg(long, default_value = "/run/servctl-executor/executor.sock")]
+    executor_socket: PathBuf,
 }
 
 #[derive(Debug, clap::Args)]
@@ -146,6 +152,37 @@ struct ApiServeHttpsArgs {
     /// authentication when no client CA is configured).
     #[arg(long)]
     token_file: PathBuf,
+    /// Root executor IPC socket.
+    #[arg(long, default_value = "/run/servctl-executor/executor.sock")]
+    executor_socket: PathBuf,
+    /// Optional certificate override, typically a systemd credential path.
+    #[arg(long)]
+    tls_certificate: Option<PathBuf>,
+    /// Optional private-key override, typically a systemd credential path.
+    #[arg(long)]
+    tls_private_key: Option<PathBuf>,
+    /// Optional client-CA override for mTLS.
+    #[arg(long)]
+    tls_client_ca: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+struct ApiExecutorArgs {
+    /// Root-owned executor IPC socket path.
+    #[arg(long, default_value = "/run/servctl-executor/executor.sock")]
+    socket: PathBuf,
+    /// Group allowed to connect to the executor IPC socket.
+    #[arg(long, default_value = "servctl-api")]
+    socket_group: String,
+    /// Unprivileged local HTTP frontend identity.
+    #[arg(long, default_value = "servctl-api-local")]
+    local_user: String,
+    /// Unprivileged Unix frontend identity (read-only).
+    #[arg(long, default_value = "servctl-api-unix")]
+    unix_user: String,
+    /// Unprivileged remote TLS frontend identity (read-only).
+    #[arg(long, default_value = "servctl-api-remote")]
+    remote_user: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -574,13 +611,40 @@ fn execute(cli: Cli) -> Result<(), ServctlError> {
             mutation::execute_operations(command, cli.json, &context)?;
         }
         Some(Commands::Api(ApiCommands::Serve(args))) => {
-            servctl_api::serve(&args.socket, config)?;
+            servctl_api::serve_with_executor(&args.socket, &args.executor_socket)?;
         }
         Some(Commands::Api(ApiCommands::ServeHttp(args))) => {
-            servctl_api::http::serve_http(&args.listen, &args.token_file, config)?;
+            servctl_api::http::serve_http_with_executor(
+                &args.listen,
+                &args.token_file,
+                config,
+                &args.executor_socket,
+            )?;
         }
         Some(Commands::Api(ApiCommands::ServeHttps(args))) => {
-            servctl_api::http::serve_https("", &args.token_file, config)?;
+            servctl_api::http::serve_https_with_executor_and_tls(
+                "",
+                &args.token_file,
+                config,
+                &args.executor_socket,
+                servctl_api::http::TlsOverride {
+                    certificate_path: args.tls_certificate,
+                    private_key_path: args.tls_private_key,
+                    client_ca_path: args.tls_client_ca,
+                },
+            )?;
+        }
+        Some(Commands::Api(ApiCommands::Executor(args))) => {
+            servctl_api::executor::serve_executor(
+                config,
+                servctl_api::executor::ExecutorOptions {
+                    socket_path: args.socket,
+                    socket_group: args.socket_group,
+                    local_user: args.local_user,
+                    unix_user: args.unix_user,
+                    remote_user: args.remote_user,
+                },
+            )?;
         }
         Some(Commands::Api(ApiCommands::Socket(command))) => {
             execute_api_socket(command, cli.json)?;

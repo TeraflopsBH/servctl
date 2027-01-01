@@ -1,0 +1,26 @@
+[Unit]
+Description=servctl unprivileged remote TLS API frontend (optional, not enabled by default)
+Requires=servctl-executor.service
+After=network.target servctl-executor.service
+
+[Service]
+Type=simple
+User=servctl-api-remote
+Group=servctl-api-remote
+SupplementaryGroups=servctl-api
+LoadCredential=api_token:/etc/servctl/api.token
+LoadCredential=tls_certificate:/etc/servctl/tls/server-cert.pem
+LoadCredential=tls_private_key:/etc/servctl/tls/server-key.pem
+ExecStart=/usr/bin/servctl --config /etc/servctl/servctl.toml api serve-https --token-file /run/credentials/servctl-api-https.service/api_token --executor-socket /run/servctl-executor/executor.sock --tls-certificate /run/credentials/servctl-api-https.service/tls_certificate --tls-private-key /run/credentials/servctl-api-https.service/tls_private_key
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+
+# Intentionally no install section: remote TLS requires explicit operator
+# configuration and is never enabled by the package.

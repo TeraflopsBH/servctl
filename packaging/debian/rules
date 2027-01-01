@@ -15,11 +15,16 @@ override_dh_auto_install:
 	install -D -m 0644 debian/servctl.toml debian/servctl/etc/servctl/servctl.toml
 	install -D -m 0644 "debian/servctl-network-recovery@.service" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.service"
 	install -D -m 0644 "debian/servctl-network-recovery@.timer" "debian/servctl/usr/lib/systemd/system/servctl-network-recovery@.timer"
-	# Optional API units are packaged without [Install] sections so they can
-	# only be started explicitly by an operator and are never enabled by
-	# default. No maintainer script enables or starts them.
+	# Frontend services and the executor have no [Install] sections. Client
+	# socket units have explicit operator install sections, but the package
+	# never enables or starts them through a maintainer script.
 	install -D -m 0644 "debian/servctl-api-http.service" "debian/servctl/usr/lib/systemd/system/servctl-api-http.service"
 	install -D -m 0644 "debian/servctl-api-unix.service" "debian/servctl/usr/lib/systemd/system/servctl-api-unix.service"
+	install -D -m 0644 "debian/servctl-api-https.service" "debian/servctl/usr/lib/systemd/system/servctl-api-https.service"
+	install -D -m 0644 "debian/servctl-executor.service" "debian/servctl/usr/lib/systemd/system/servctl-executor.service"
+	# Static system identities for the unprivileged frontends and their
+	# common executor IPC group; no maintainer script is required.
+	install -D -m 0644 "debian/servctl.sysusers" "debian/servctl/usr/lib/sysusers.d/servctl.conf"
 	# Socket-activated variants for on-demand API serving (zero idle resources).
 	# These sockets can be enabled explicitly by the operator.
 	install -D -m 0644 "debian/servctl-api-http.socket" "debian/servctl/usr/lib/systemd/system/servctl-api-http.socket"

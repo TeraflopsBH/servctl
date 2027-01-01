@@ -4,32 +4,35 @@ info:
   version: 0.7.0
   description: |
     Optional servctl management API for v0.7.0.
-    Three transports exist:
+    Three client-facing transports exist, all backed by the separate
+    root-only executor at `/run/servctl-executor/executor.sock`:
 
-    - Unix socket (`servctl api serve --socket PATH`): length-prefixed JSON
-      frames (4-byte little-endian length + payload), peer-credential
-      principals, read-only operation set and journal status. Mutations are
-      always refused on this transport.
+    - Unix socket (`servctl api serve --socket PATH --executor-socket PATH`):
+      length-prefixed JSON frames (4-byte little-endian length + payload),
+      peer-credential checks and a read-only Unix frontend IPC policy.
+      Mutations are always refused on this transport.
     - Authenticated loopback HTTP (`servctl api serve-http --listen ADDR
-      --token-file PATH`): the endpoints below. Loopback addresses only.
-      Bearer-token authentication; rate limit 60 requests/minute, 64 KiB
-      request body limit, sequential executor with a bounded durable queue.
-      Mutation submission returns `202 Accepted` when it is queued; the
-      durable operation ID is returned in the response envelope.
-    - Remote TLS (`servctl api serve-https --token-file PATH` with
-      `[remote_tls]` config): TLS 1.3 minimum on an operator-supplied
-      non-loopback address. mTLS client certificates (preferred) or bearer
-      token fallback. Wildcard binds refused by default; remote journal
-      reads are refused by default unless `allow_remote_journal_reads = true`
-      is explicitly configured. Remote mutations and cancellation are refused
-      until the executor-separation and VM adversarial gates pass.
+      --token-file PATH --executor-socket PATH`): the endpoints below.
+      Loopback addresses only. Bearer-token authentication; rate limit 60
+      requests/minute, 64 KiB request body limit, sequential root executor
+      with a bounded durable queue. Mutation submission returns `202 Accepted`
+      when it is queued; the durable operation ID is returned in the envelope.
+    - Remote TLS (`servctl api serve-https --token-file PATH
+      --executor-socket PATH` with `[remote_tls]` config): TLS 1.3 minimum
+      on an operator-supplied non-loopback address. mTLS client certificates
+      (preferred) or bearer token fallback. Wildcard binds refused by default;
+      remote journal reads are refused by default unless
+      `allow_remote_journal_reads = true` is explicitly configured. The
+      executor's remote UID policy refuses mutations and cancellation until
+      the separate privilege and VM adversarial gates pass.
 
-    Every request is re-authorized executor-side. Clients never submit plans,
-    digests, or confirmation tokens. Mutation requests carry an explicit
-    `confirmation` word: `yes` for standard plans, `destructive-yes` for
-    destructive plans. All responses use the schema-1 envelope with
-    `operation_id`, `outcome`, and `plan_digest` context fields for durable
-    status and reconnect.
+    Every request is re-authorized by the root executor. IPC mutation and
+    journal permission comes from the authenticated frontend UID, never from
+    a client-supplied flag. Clients never submit plans, digests, or
+    confirmation tokens. Mutation requests carry an explicit `confirmation`
+    word: `yes` for standard plans, `destructive-yes` for destructive plans.
+    All responses use the schema-1 envelope with `operation_id`, `outcome`,
+    and `plan_digest` context fields for durable status and reconnect.
   license:
     name: MIT
 servers:
@@ -72,6 +75,8 @@ paths:
           description: Rate limit exceeded (60 requests/minute)
         '503':
           description: Executor unavailable or too many pending requests
+        '504':
+          description: Request outcome is unknown; inspect durable state before retrying (`outcome_unknown`, non-retryable)
   /v1/operations:
     get:
       summary: List durable operation records (read-only)
@@ -107,7 +112,8 @@ paths:
           description: Missing or invalid bearer token
   /v1/operations/{id}/cancel:
     post:
-      summary: Cancel a durable operation that is still planned
+      summary: Cancel a durable planned operation on a mutation-capable local HTTP transport
+      description: The remote frontend UID policy refuses this operation with unsupported_backend.
       operationId: cancelOperation
       parameters:
         - name: id
@@ -125,6 +131,8 @@ paths:
                 $ref: '#/components/schemas/Envelope'
         '401':
           description: Missing or invalid bearer token
+        '504':
+          description: Cancellation outcome is unknown; inspect durable state before retrying
 components:
   securitySchemes:
     bearerAuth:
@@ -175,6 +183,7 @@ components:
           properties:
             code:
               type: string
+              description: `outcome_unknown` means the request may have been accepted or applied; inspect durable state and do not automatically retry a mutation.
             message:
               type: string
             retryable:

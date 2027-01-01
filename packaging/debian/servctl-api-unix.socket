@@ -1,11 +1,15 @@
 [Unit]
-Description=servctl local Unix-socket API socket (optional, not enabled by default)
+Description=servctl unprivileged Unix API socket (optional, not enabled by default)
 
 [Socket]
 ListenStream=/run/servctl/api.sock
-SocketUser=root
-SocketGroup=root
-SocketMode=0660
+Accept=no
+SocketUser=servctl-api-unix
+SocketGroup=servctl-api-unix
+SocketMode=0600
+DirectoryMode=0750
 
-# Intentionally no install section: the socket is packaged but can only be
-# started explicitly by an operator; it is never enabled by default.
+# The package does not enable this socket. The install section allows an
+# operator to explicitly enable it with `servctl api socket enable unix`.
+[Install]
+WantedBy=sockets.target

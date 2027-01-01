@@ -3508,6 +3508,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_api_executor_command() {
+        let cli = crate::Cli::try_parse_from(["servctl", "api", "executor"]).unwrap();
+        match cli.command {
+            Some(Commands::Api(crate::ApiCommands::Executor(args))) => {
+                assert_eq!(
+                    args.socket,
+                    std::path::PathBuf::from("/run/servctl-executor/executor.sock")
+                );
+                assert_eq!(args.socket_group, "servctl-api");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
     fn envelopes_follow_the_schema1_success_error_split() {
         let context = EnvelopeContext {
             operation_id: Some(OperationId::parse("223e4567-e89b-12d3-a456-426614174000").unwrap()),

@@ -265,16 +265,25 @@ Operation records and recovery material are stored under `/var/lib/servctl/`; au
 The API is optional and is not enabled by default.
 
 ```sh
-# Read-only Unix socket
-servctl api serve --socket /run/servctl/api.sock
+# Start the separate root-only executor (once, as root):
+sudo servctl api executor
 
-# Authenticated loopback HTTP
+# Read-only Unix socket frontend
+servctl api serve --socket /run/servctl/api.sock \
+  --executor-socket /run/servctl-executor/executor.sock
+
+# Authenticated loopback HTTP frontend
 install -m 0600 /dev/null /etc/servctl/api.token
 head -c 48 /dev/urandom | base64 > /etc/servctl/api.token
-servctl api serve-http --listen 127.0.0.1:8089 --token-file /etc/servctl/api.token
+servctl api serve-http --listen 127.0.0.1:8089 \
+  --token-file /etc/servctl/api.token \
+  --executor-socket /run/servctl-executor/executor.sock
 
-# Remote TLS; requires [remote_tls] configuration
-servctl --config /etc/servctl/servctl.toml api serve-https --token-file /etc/servctl/api.token
+# Remote TLS frontend; requires [remote_tls] configuration.
+# The executor's remote UID policy is read-only.
+servctl --config /etc/servctl/servctl.toml api serve-https \
+  --token-file /etc/servctl/api.token \
+  --executor-socket /run/servctl-executor/executor.sock
 ```
 
 Socket activation is managed with:
@@ -287,7 +296,7 @@ servctl api socket disable http
 servctl api socket disable unix
 ```
 
-HTTP endpoints are `POST /v1/execute`, `GET /v1/operations`, and `GET /v1/operations/{id}`. See the [API deployment guide](api/deployment.md) and [OpenAPI specification](api/openapi.yaml) for authentication, transports, operation IDs, and schemas.
+HTTP endpoints are `POST /v1/execute`, `GET /v1/operations`, `GET /v1/operations/{id}`, and the local mutation-capable `POST /v1/operations/{id}/cancel`. The API frontends are unprivileged; the root executor is started separately. See the [API deployment guide](api/deployment.md) and [OpenAPI specification](api/openapi.yaml) for authentication, IPC policy, transports, operation IDs, and schemas.
 
 ### Shell completions
 

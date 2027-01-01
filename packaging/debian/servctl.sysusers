@@ -1,0 +1,7 @@
+# Optional API frontend identities. The common group controls connect-time
+# permission to the root executor IPC socket; the executor independently
+# maps each UID to its mutation and journal policy.
+g servctl-api -
+u servctl-api-local - "servctl local API frontend" /nonexistent /usr/sbin/nologin
+u servctl-api-unix - "servctl Unix API frontend" /nonexistent /usr/sbin/nologin
+u servctl-api-remote - "servctl remote API frontend" /nonexistent /usr/sbin/nologin

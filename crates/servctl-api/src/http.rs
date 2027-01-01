@@ -1,17 +1,16 @@
 //! Authenticated loopback HTTP transport (ADR-0014, M6).
 //!
-//! Axum-based HTTP on a loopback address only (T9). Clients authenticate with
-//! a bearer token read from an owner-only token file; every request is then
-//! re-authorized executor-side exactly like the Unix-socket transport.
-//! Token-authenticated requests (reads and confirmed mutations) are
-//! attributed to the single `api-operator` principal so journal records are
-//! consistent and auditable.
+//! Axum-based HTTP frontend. Clients authenticate with a bearer token read
+//! from an owner-only token file; every request is forwarded over protected
+//! Unix IPC and re-authorized by the separate root executor. The executor
+//! derives mutation and journal policy from the frontend peer UID, never from
+//! a request field. Local mutation-capable requests use the `api-operator`
+//! principal; read-only frontends use their own read-only principal.
 //!
-//! The server runs on a single-threaded tokio runtime: HTTP tasks and the
-//! synchronous executor share one thread through a channel, so the backend
-//! command runner (which is intentionally not Send/Sync because of fixture
-//! runners) never crosses threads. Execution stays sequential, which is the
-//! concurrency bound for this increment.
+//! The frontend does not construct an `Executor` or a backend command runner.
+//! Blocking IPC workers perform socket I/O, while the root executor remains
+//! sequential on its own thread. This preserves the !Send backend constraint
+//! and keeps native execution out of the network-facing process.
 //!
 //! Hardening (see docs/security/remote-api-review.md):
 //! - SHA-256-based constant-time token comparison with no length leak (T7);
@@ -27,9 +26,8 @@
 //!   1 MiB response cap mirroring the socket transport;
 //! - a pending-request bound and an execution wait timeout as defense in
 //!   depth. Native backend commands are deadline-bounded (30-600 s); the
-//!   wait timeout cannot fire while the single executor thread is blocked
-//!   inside a synchronous backend call, so backend deadlines remain the
-//!   primary execution bound.
+//!   wait bound covers the sequential busy window and late outcomes are
+//!   reported as non-retryable `outcome_unknown`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -51,30 +49,27 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio_rustls::TlsAcceptor;
 use zeroize::Zeroizing;
 
-use crate::{ApiRequest, Executor, MAX_RESPONSE_BYTES, operator_principal};
+use crate::{ApiRequest, MAX_RESPONSE_BYTES};
+#[cfg(test)]
+use crate::{Executor, operator_principal};
 
 pub const HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
 pub const HTTP_DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 60;
 pub const HTTP_RATE_WINDOW: Duration = Duration::from_secs(60);
 pub const HTTP_MAX_PENDING_REQUESTS: usize = 8;
 pub const MIN_TOKEN_LENGTH: usize = 32;
-/// Upper bound for one forwarded execution wait. Defense in depth: native
-/// backend commands are already deadline-bounded (30-600 s), and this timeout
-/// cannot fire while the single executor thread is blocked inside a
-/// synchronous backend call.
-pub const HTTP_EXECUTION_TIMEOUT: Duration = Duration::from_secs(1800);
+/// Upper bound for one forwarded execution wait. It covers the sequential
+/// executor's bounded busy window; a late result is reported as
+/// `outcome_unknown`, never as a clean retryable failure.
+pub const HTTP_EXECUTION_TIMEOUT: Duration = crate::EXECUTOR_BUSY_TIMEOUT;
 /// Maximum tracked per-client rate-limit buckets before idle entries are
 /// pruned.
 const MAX_RATE_BUCKETS: usize = 4096;
 
-/// One request forwarded to the executor task.
+/// One request forwarded to the executor IPC loop.
 pub struct HttpRequestMessage {
     pub payload: Vec<u8>,
     pub respond: oneshot::Sender<HttpExecutorResponse>,
-    /// Mutation permission is a property of the transport, not the request.
-    /// Remote TLS carries `false` until the executor-separation and VM gates
-    /// approve remote mutation enablement.
-    pub allow_mutations: bool,
 }
 
 /// Executor result together with the HTTP status that should be returned to
@@ -92,13 +87,94 @@ pub fn executor_channel() -> (
     tokio::sync::mpsc::channel(HTTP_MAX_PENDING_REQUESTS)
 }
 
-/// Execute forwarded requests sequentially on the current thread. Runs until
-/// every HTTP sender is dropped. When mutations are queued, pending control
-/// messages are drained before the next queued operation is started; this
-/// gives cancellation requests a chance to cancel a not-yet-started plan.
+/// Forward HTTP requests to the root executor over its protected IPC socket.
+/// Blocking Unix-socket I/O runs in blocking workers; no `Executor` value is
+/// created or moved by the frontend.
+pub async fn run_ipc_executor_loop(
+    socket_path: PathBuf,
+    mut receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
+) {
+    while let Some(message) = receiver.recv().await {
+        let HttpRequestMessage { payload, respond } = message;
+        let socket_path = socket_path.clone();
+        let response =
+            tokio::task::spawn_blocking(move || handle_ipc_payload(socket_path, payload)).await;
+        let response = match response {
+            Ok(response) => response,
+            Err(_) => http_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                Envelope::err(ServctlError::new(
+                    ErrorCode::OutcomeUnknown,
+                    "API executor IPC worker failed; request outcome is unknown; inspect durable state before retrying",
+                )),
+            ),
+        };
+        let _ = respond.send(response);
+    }
+}
+
+fn handle_ipc_payload(socket_path: PathBuf, payload: Vec<u8>) -> HttpExecutorResponse {
+    let request = match serde_json::from_slice::<ApiRequest>(&payload) {
+        Ok(request) => request,
+        Err(error) => {
+            return http_response(
+                StatusCode::OK,
+                Envelope::err(ServctlError::invalid_input(format!(
+                    "malformed API request: {error}"
+                ))),
+            );
+        }
+    };
+    match crate::executor::call_executor(&socket_path, &request) {
+        Ok(reply) => {
+            let status = if reply.queued {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            http_response(status, reply.envelope)
+        }
+        Err(error) if error.code == ErrorCode::OutcomeUnknown => {
+            http_response(StatusCode::GATEWAY_TIMEOUT, Envelope::err(error))
+        }
+        Err(error) => http_response(StatusCode::SERVICE_UNAVAILABLE, Envelope::err(error)),
+    }
+}
+
+fn http_response(
+    status: StatusCode,
+    envelope: Envelope<serde_json::Value>,
+) -> HttpExecutorResponse {
+    let payload = match serde_json::to_vec(&envelope) {
+        Ok(payload) => payload,
+        Err(error) => {
+            let envelope = Envelope::<serde_json::Value>::err(ServctlError::internal(format!(
+                "unable to serialize API response: {error}"
+            )));
+            serde_json::to_vec(&envelope).unwrap_or_default()
+        }
+    };
+    HttpExecutorResponse {
+        status,
+        payload: cap_response(payload),
+    }
+}
+
+/// In-process executor loop retained only for transport unit tests. Production
+/// HTTP and HTTPS serving always use `run_ipc_executor_loop` above.
+#[cfg(test)]
 pub async fn run_executor_loop(
+    executor: Executor,
+    receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
+) {
+    run_executor_loop_with_policy(executor, receiver, true).await;
+}
+
+#[cfg(test)]
+async fn run_executor_loop_with_policy(
     mut executor: Executor,
     mut receiver: tokio::sync::mpsc::Receiver<HttpRequestMessage>,
+    allow_mutations: bool,
 ) {
     loop {
         if executor.has_pending() {
@@ -106,11 +182,11 @@ pub async fn run_executor_loop(
                 biased;
                 message = receiver.recv() => {
                     match message {
-                        Some(message) => handle_executor_message(&mut executor, message),
+                        Some(message) => handle_executor_message(&mut executor, message, allow_mutations),
                         None => break,
                     }
                 }
-                _ = tokio::task::yield_now() => {
+                _ = tokio::time::sleep(crate::QUEUED_DEQUEUE_GRACE) => {
                     executor.execute_next_queued();
                     continue;
                 }
@@ -119,21 +195,21 @@ pub async fn run_executor_loop(
             let Some(message) = receiver.recv().await else {
                 break;
             };
-            handle_executor_message(&mut executor, message);
+            handle_executor_message(&mut executor, message, allow_mutations);
         }
     }
 }
 
-fn handle_executor_message(executor: &mut Executor, message: HttpRequestMessage) {
-    // Token-authenticated HTTP peers (reads and confirmed mutations) are
-    // attributed to the single operator principal.
+#[cfg(test)]
+fn handle_executor_message(
+    executor: &mut Executor,
+    message: HttpRequestMessage,
+    allow_mutations: bool,
+) {
     let (status, envelope) = match serde_json::from_slice::<ApiRequest>(&message.payload) {
         Ok(request) => {
-            let execution = executor.execute_request_async(
-                &operator_principal(),
-                &request,
-                message.allow_mutations,
-            );
+            let execution =
+                executor.execute_request_async(&operator_principal(), &request, allow_mutations);
             let status = if execution.queued {
                 StatusCode::ACCEPTED
             } else {
@@ -148,19 +224,7 @@ fn handle_executor_message(executor: &mut Executor, message: HttpRequestMessage)
             ))),
         ),
     };
-    let payload = match serde_json::to_vec(&envelope) {
-        Ok(payload) => payload,
-        Err(error) => {
-            let envelope = Envelope::<serde_json::Value>::err(ServctlError::internal(format!(
-                "unable to serialize API response: {error}"
-            )));
-            serde_json::to_vec(&envelope).unwrap_or_default()
-        }
-    };
-    let _ = message.respond.send(HttpExecutorResponse {
-        status,
-        payload: cap_response(payload),
-    });
+    let _ = message.respond.send(http_response(status, envelope));
 }
 
 /// Mirror the socket transport's response cap (MAX_RESPONSE_BYTES): an
@@ -387,6 +451,68 @@ async fn auth_middleware(
     next.run(request).await
 }
 
+fn authority_host(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
+fn valid_authority(authority: &str) -> bool {
+    !authority.is_empty()
+        && !authority.contains(['/', '@', '\\'])
+        && authority
+            .chars()
+            .all(|character| !character.is_whitespace())
+}
+
+fn loopback_authority(authority: &str) -> bool {
+    let host = authority_host(authority)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Validate a browser Origin against the actual Host authority. Loopback
+/// origins are allowed only when both sides are loopback; otherwise the
+/// origin authority must exactly match Host. This rejects lookalike hosts
+/// such as `localhost.evil.com` and DNS-rebinding Host headers.
+fn origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Ok(uri) = origin.parse::<axum::http::Uri>() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || !matches!(uri.path(), "" | "/")
+        || uri.query().is_some()
+    {
+        return false;
+    }
+    let Some(origin_authority) = uri.authority() else {
+        return false;
+    };
+    if !valid_authority(origin_authority.as_str()) {
+        return false;
+    }
+    let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    if !valid_authority(host) {
+        return false;
+    }
+    host.eq_ignore_ascii_case(origin_authority.as_str())
+        || (loopback_authority(origin_authority.as_str()) && loopback_authority(host))
+}
+
 /// Remote scope enforcement (ADR-0015). Applies only when the state
 /// serves remote traffic (`remote = true`):
 /// - Journal reads (`/v1/operations`, `/v1/operations/{id}`) are excluded
@@ -418,33 +544,25 @@ async fn remote_scope_middleware(
             ),
         );
     }
-    // Origin/Host check for CSRF protection on remote traffic.
-    if let Some(origin) = request.headers().get(axum::http::header::ORIGIN) {
-        if let Ok(origin_str) = origin.to_str() {
-            // Refuse origins that are not loopback or the same host.
-            // A full origin allowlist would require configuration; for
-            // now, refuse cross-origin requests from non-loopback origins.
-            if !origin_str.starts_with("http://localhost")
-                && !origin_str.starts_with("http://127.0.0.1")
-                && !origin_str.starts_with("https://localhost")
-                && !origin_str.starts_with("https://127.0.0.1")
-            {
-                auth_log("failure", "origin-refused", peer_ip(&request));
-                return error_response(
-                    StatusCode::FORBIDDEN,
-                    ServctlError::new(
-                        ErrorCode::AuthorizationDenied,
-                        "cross-origin request refused on remote transport (ADR-0015)",
-                    ),
-                );
-            }
-        }
+    // Origin/Host check for CSRF protection on remote traffic. Requests
+    // without an Origin header are non-browser clients and skip this check.
+    if request.headers().contains_key(axum::http::header::ORIGIN)
+        && !origin_allowed(request.headers())
+    {
+        auth_log("failure", "origin-refused", peer_ip(&request));
+        return error_response(
+            StatusCode::FORBIDDEN,
+            ServctlError::new(
+                ErrorCode::AuthorizationDenied,
+                "cross-origin or mismatched Host request refused on remote transport (ADR-0015)",
+            ),
+        );
     }
     next.run(request).await
 }
 
-/// Forward one raw JSON request to the executor task and await the
-/// serialized envelope. Transport-level failures never reach the executor.
+/// Forward one raw JSON request to the executor IPC loop and await the
+/// serialized response. Transport-level failures never reach the executor.
 /// Rate limiting already ran in the rate-limit middleware before
 /// authentication.
 async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<HttpExecutorResponse, Response> {
@@ -467,11 +585,7 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<HttpExecutorResp
     let (respond, receiver) = oneshot::channel();
     if state
         .executor
-        .send(HttpRequestMessage {
-            payload,
-            respond,
-            allow_mutations: !state.remote,
-        })
+        .send(HttpRequestMessage { payload, respond })
         .await
         .is_err()
     {
@@ -481,23 +595,23 @@ async fn forward(state: &HttpState, payload: Vec<u8>) -> Result<HttpExecutorResp
         ));
     }
     // Defense-in-depth wait bound (see HTTP_EXECUTION_TIMEOUT): native
-    // backend commands are deadline-bounded, and this timeout cannot fire
-    // while the single executor thread is blocked inside a synchronous
-    // backend call. On timeout the operation may still be running.
+    // backend commands are deadline-bounded, and the bound covers the
+    // sequential busy window. On timeout the request outcome is unknown and
+    // must be checked in the durable journal before any retry.
     match tokio::time::timeout(HTTP_EXECUTION_TIMEOUT, receiver).await {
         Ok(Ok(response)) => Ok(response),
         Ok(Err(_)) => Err(error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
             ServctlError::new(
-                ErrorCode::StateUnavailable,
-                "API executor dropped the request",
+                ErrorCode::OutcomeUnknown,
+                "API executor dropped the request; outcome is unknown; inspect durable state before retrying",
             ),
         )),
         Err(_) => Err(error_response(
             StatusCode::GATEWAY_TIMEOUT,
             ServctlError::new(
-                ErrorCode::PartialOrUncertain,
-                "API execution wait timed out; the operation may still be running",
+                ErrorCode::OutcomeUnknown,
+                "API execution wait timed out; request outcome is unknown; inspect durable state before retrying",
             ),
         )),
     }
@@ -691,15 +805,29 @@ pub fn read_token_file(path: &Path) -> Result<Zeroizing<String>, ServctlError> {
     Ok(Zeroizing::new(token))
 }
 
-/// Serve authenticated loopback HTTP on a single-threaded runtime. The
-/// executor task and HTTP server share the thread through a channel, so no
-/// backend state crosses threads. Blocks until the server stops.
+/// Serve authenticated loopback HTTP as an unprivileged IPC frontend.
+/// Blocks until the server stops; the root executor is a separate process.
 pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(), ServctlError> {
+    serve_http_with_executor(
+        listen,
+        token_file,
+        config,
+        Path::new(crate::executor::DEFAULT_EXECUTOR_SOCKET),
+    )
+}
+
+/// Serve the unprivileged HTTP frontend using a specific root executor IPC
+/// socket. The executor is a separate process and is never constructed here.
+pub fn serve_http_with_executor(
+    listen: &str,
+    token_file: &Path,
+    _config: Config,
+    executor_socket: &Path,
+) -> Result<(), ServctlError> {
     let address = validate_listen_addr(listen)?;
     // Fail fast on a missing or invalid token file at startup; the file is
     // re-read and re-validated per request afterwards (rotation support).
     let _ = read_token_file(token_file)?;
-    let executor = Executor::new(config)?;
     let (sender, receiver) = executor_channel();
     let state = HttpState::new(sender, token_file);
     let app = router(state);
@@ -711,13 +839,17 @@ pub fn serve_http(listen: &str, token_file: &Path, config: Config) -> Result<(),
         })?;
     runtime.block_on(async {
         let local = tokio::task::LocalSet::new();
-        local.spawn_local(run_executor_loop(executor, receiver));
+        local.spawn_local(run_ipc_executor_loop(
+            executor_socket.to_path_buf(),
+            receiver,
+        ));
         local
             .run_until(async move {
                 // Support systemd socket activation: if LISTEN_FDS is set,
                 // use the passed socket instead of binding a new one.
                 let listener = if let Ok(listen_fds) = std::env::var("LISTEN_FDS") {
                     if listen_fds == "1" {
+                        crate::executor::require_socket_activation_pid()?;
                         use std::os::unix::io::FromRawFd;
                         // systemd passes the socket as fd 3
                         let fd = 3;
@@ -944,6 +1076,68 @@ impl axum::serve::Listener for TlsListener {
 /// client certificates are required; otherwise bearer tokens are the
 /// fallback over validated TLS.
 pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(), ServctlError> {
+    serve_https_with_executor(
+        _listen,
+        token_file,
+        config,
+        Path::new(crate::executor::DEFAULT_EXECUTOR_SOCKET),
+    )
+}
+
+/// Optional TLS file overrides used by systemd credential delivery.
+#[derive(Debug, Default, Clone)]
+pub struct TlsOverride {
+    pub certificate_path: Option<PathBuf>,
+    pub private_key_path: Option<PathBuf>,
+    pub client_ca_path: Option<PathBuf>,
+}
+
+/// Serve the unprivileged remote TLS frontend through the executor's
+/// read-only IPC policy. Remote mutation permission is derived by the root
+/// executor from the frontend UID, never from this process or the request.
+pub fn serve_https_with_executor(
+    listen: &str,
+    token_file: &Path,
+    config: Config,
+    executor_socket: &Path,
+) -> Result<(), ServctlError> {
+    serve_https_with_executor_and_tls(
+        listen,
+        token_file,
+        config,
+        executor_socket,
+        TlsOverride::default(),
+    )
+}
+
+/// Variant of `serve_https_with_executor` with explicit certificate, key,
+/// and optional client-CA paths. Packaged units use these for credentials;
+/// manual invocations normally leave the override empty.
+pub fn serve_https_with_executor_and_tls(
+    _listen: &str,
+    token_file: &Path,
+    mut config: Config,
+    executor_socket: &Path,
+    tls: TlsOverride,
+) -> Result<(), ServctlError> {
+    if let Some(path) = tls.certificate_path {
+        config.remote_tls.certificate_path =
+            Some(path.into_os_string().into_string().map_err(|_| {
+                ServctlError::invalid_input("TLS certificate path must be valid UTF-8")
+            })?);
+    }
+    if let Some(path) = tls.private_key_path {
+        config.remote_tls.private_key_path =
+            Some(path.into_os_string().into_string().map_err(|_| {
+                ServctlError::invalid_input("TLS private key path must be valid UTF-8")
+            })?);
+    }
+    if let Some(path) = tls.client_ca_path {
+        config.remote_tls.client_ca_path =
+            Some(path.into_os_string().into_string().map_err(|_| {
+                ServctlError::invalid_input("TLS client CA path must be valid UTF-8")
+            })?);
+    }
     let remote = &config.remote_tls;
     if !remote.enabled {
         return Err(ServctlError::unsupported(
@@ -968,7 +1162,6 @@ pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(
 
     // Fail fast on a missing or invalid token file at startup.
     let _ = read_token_file(token_file)?;
-    let executor = Executor::new(config)?;
     let (sender, receiver) = executor_channel();
     let state = HttpState::with_rate_limit_and_remote(
         sender,
@@ -986,7 +1179,10 @@ pub fn serve_https(_listen: &str, token_file: &Path, config: Config) -> Result<(
         })?;
     runtime.block_on(async {
         let local = tokio::task::LocalSet::new();
-        local.spawn_local(run_executor_loop(executor, receiver));
+        local.spawn_local(run_ipc_executor_loop(
+            executor_socket.to_path_buf(),
+            receiver,
+        ));
         local
             .run_until(async move {
                 let tcp_listener =
@@ -1109,8 +1305,8 @@ mod tests {
             HttpRequestMessage {
                 payload: install.into_bytes(),
                 respond,
-                allow_mutations: true,
             },
+            true,
         );
         let response = response.await.unwrap();
         assert_eq!(response.status, StatusCode::ACCEPTED);
@@ -1130,8 +1326,8 @@ mod tests {
             HttpRequestMessage {
                 payload: cancel.into_bytes(),
                 respond,
-                allow_mutations: true,
             },
+            true,
         );
         let response = response.await.unwrap();
         assert_eq!(response.status, StatusCode::OK);
@@ -1181,7 +1377,7 @@ mod tests {
         let denied_app = router(state.clone().with_remote_journal_policy(false));
         let allowed_app = router(state.with_remote_journal_policy(true));
         let local = tokio::task::LocalSet::new();
-        local.spawn_local(run_executor_loop(executor, receiver));
+        local.spawn_local(run_executor_loop_with_policy(executor, receiver, false));
         local
             .run_until(async move {
                 let response = denied_app
@@ -1208,7 +1404,7 @@ mod tests {
         state.remote = true;
         let app = router(state.with_remote_journal_policy(false));
         let local = tokio::task::LocalSet::new();
-        local.spawn_local(run_executor_loop(executor, receiver));
+        local.spawn_local(run_executor_loop_with_policy(executor, receiver, false));
         local
             .run_until(async move {
                 let response = app
@@ -1394,6 +1590,41 @@ mod tests {
             .await;
         let _ = std::fs::remove_dir_all(&directory);
         let _ = std::fs::remove_dir_all(&directory_b);
+    }
+
+    #[test]
+    fn remote_origin_checks_reject_lookalike_and_mismatched_hosts() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("127.0.0.1:8443"),
+        );
+        for origin in [
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "https://evil.example",
+        ] {
+            headers.insert(
+                axum::http::header::ORIGIN,
+                axum::http::HeaderValue::from_str(origin).unwrap(),
+            );
+            assert!(!origin_allowed(&headers), "origin {origin} must be refused");
+        }
+        headers.insert(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static("http://localhost:3000"),
+        );
+        assert!(origin_allowed(&headers));
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("evil.example"),
+        );
+        assert!(!origin_allowed(&headers));
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("localhost:3000"),
+        );
+        assert!(origin_allowed(&headers));
     }
 
     #[test]

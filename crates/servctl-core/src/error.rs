@@ -19,6 +19,10 @@ pub enum ErrorCode {
     AuditUnavailable,
     ExecutionFailed,
     PartialOrUncertain,
+    /// The request may have been accepted or applied, but no definitive
+    /// response was received. Clients must inspect durable state rather than
+    /// automatically retrying a mutation.
+    OutcomeUnknown,
     RecoveryFailed,
     Cancelled,
     InternalError,
@@ -37,6 +41,7 @@ impl ErrorCode {
             Self::AuditUnavailable => "audit_unavailable",
             Self::ExecutionFailed => "execution_failed",
             Self::PartialOrUncertain => "partial_or_uncertain",
+            Self::OutcomeUnknown => "outcome_unknown",
             Self::RecoveryFailed => "recovery_failed",
             Self::Cancelled => "cancelled",
             Self::InternalError => "internal_error",
@@ -53,7 +58,10 @@ impl ErrorCode {
             | Self::StateUnavailable
             | Self::AuditUnavailable
             | Self::InternalError => 6,
-            Self::StateCorrupt | Self::PartialOrUncertain | Self::RecoveryFailed => 7,
+            Self::StateCorrupt
+            | Self::PartialOrUncertain
+            | Self::OutcomeUnknown
+            | Self::RecoveryFailed => 7,
             Self::Cancelled => 8,
         }
     }
@@ -77,6 +85,7 @@ impl ErrorCode {
                 | Self::StateUnavailable
                 | Self::AuditUnavailable
                 | Self::PartialOrUncertain
+                | Self::OutcomeUnknown
                 | Self::RecoveryFailed
         )
     }
@@ -178,7 +187,7 @@ pub struct EnvelopeContext {
     pub recovery_of: Option<OperationId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope<T> {
     pub schema_version: u32,
     pub success: bool,
@@ -351,6 +360,7 @@ mod tests {
             (ErrorCode::AuditUnavailable, "audit_unavailable", 6),
             (ErrorCode::ExecutionFailed, "execution_failed", 6),
             (ErrorCode::PartialOrUncertain, "partial_or_uncertain", 7),
+            (ErrorCode::OutcomeUnknown, "outcome_unknown", 7),
             (ErrorCode::RecoveryFailed, "recovery_failed", 7),
             (ErrorCode::Cancelled, "cancelled", 8),
             (ErrorCode::InternalError, "internal_error", 6),
@@ -360,6 +370,8 @@ mod tests {
             assert_eq!(code.exit_code(), exit_code);
             assert_eq!(serde_json::to_value(code).unwrap(), name);
         }
+        assert!(!ErrorCode::OutcomeUnknown.retryable());
+        assert!(ErrorCode::OutcomeUnknown.recovery_required());
     }
 
     #[test]

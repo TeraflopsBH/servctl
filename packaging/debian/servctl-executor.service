@@ -1,0 +1,27 @@
+[Unit]
+Description=servctl root-only API executor (optional, not enabled by default)
+Requires=systemd-sysusers.service
+After=local-fs.target systemd-sysusers.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/servctl api executor
+Restart=on-failure
+RestartSec=5s
+User=root
+Group=root
+RuntimeDirectory=servctl-executor
+RuntimeDirectoryMode=0755
+StateDirectory=servctl
+LogsDirectory=servctl
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=-/var/lib/servctl -/var/log/servctl -/run/lock/servctl /run/servctl-executor
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+
+# Intentionally no install section: the root executor is started only as a
+# dependency of an explicitly enabled API frontend.

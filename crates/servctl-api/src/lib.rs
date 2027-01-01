@@ -5,11 +5,10 @@
 //! operation type and parameters only — plans, digests, and authorization
 //! assertions are never accepted as trusted input (threat model T1/T2).
 //!
-//! Principal identity comes from Unix peer credentials (T4). This increment
-//! exposes the advertised read-only operation set plus operation-journal
-//! status; every mutation operation is refused for every peer (T10), and
-//! mutation transports arrive only with the authenticated loopback HTTP
-//! increment and its adversarial test matrix.
+//! Client-facing Unix and HTTP frontends use Unix peer credentials and
+//! protected IPC to a separate root-only `Executor`. The executor derives
+//! mutation and journal policy from the frontend UID; the legacy in-process
+//! socket handler remains read-only for compatibility and tests (T4/T10).
 //!
 //! Transport hardening: strict versioned schemas with unknown-field
 //! rejection (T5), bounded request/response frames and a concurrency bound
@@ -44,11 +43,27 @@ use servctl_modules::{
     SystemModule,
 };
 
+pub mod executor;
 pub mod http;
 
 pub const API_SCHEMA_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Brief scheduling window for a queued cancellation to arrive before the
+/// executor starts the next durable planned operation. This is not
+/// mid-native-command cancellation; the engine still rechecks the durable
+/// phase under the operation lock immediately before apply.
+pub const QUEUED_DEQUEUE_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+/// Worst-case bounded wait for a sequential executor with one applying
+/// operation and up to eight queued operations (native commands are bounded
+/// at roughly 600 seconds each). Late outcomes use `outcome_unknown` rather
+/// than inviting an automatic mutation retry.
+pub const EXECUTOR_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6000);
+/// IPC client wait includes the executor busy window plus peer I/O overhead.
+pub const EXECUTOR_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6030);
+/// Per-connection peer I/O bound; a trickling client cannot hold the executor
+/// indefinitely because the deadline is absolute rather than per syscall.
+pub const EXECUTOR_PEER_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Connections are handled sequentially: the effective concurrency bound
 /// is one request at a time, with socket timeouts bounding stalled peers.
 pub const SOCKET_IO_TIMEOUT_SECONDS: u64 = 30;
@@ -515,7 +530,7 @@ fn parse_mutation_operation(
 }
 
 /// Length-prefixed frame: 4-byte little-endian length + JSON payload.
-pub fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<(), ServctlError> {
+pub fn write_frame<W: Write>(stream: &mut W, payload: &[u8]) -> Result<(), ServctlError> {
     let length = u32::try_from(payload.len()).map_err(|_| {
         ServctlError::internal("API response frame exceeds the maximum frame length")
     })?;
@@ -526,19 +541,29 @@ pub fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> Result<(), Servct
 }
 
 pub fn read_frame(stream: &mut UnixStream) -> Result<Vec<u8>, ServctlError> {
+    read_frame_bounded(stream, MAX_REQUEST_BYTES)
+}
+
+/// Read one length-prefixed frame with an explicit allocation bound. The
+/// executor IPC response uses the larger response limit, while the public
+/// socket transport retains the smaller request limit through `read_frame`.
+pub fn read_frame_bounded<R: Read>(
+    stream: &mut R,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ServctlError> {
     let mut length_bytes = [0u8; 4];
     stream.read_exact(&mut length_bytes).map_err(|error| {
         ServctlError::invalid_input(format!("unable to read API frame length: {error}"))
     })?;
     let length = u32::from_le_bytes(length_bytes) as usize;
-    if length > MAX_REQUEST_BYTES {
+    if length > max_bytes {
         return Err(ServctlError::invalid_input(format!(
-            "API request frame of {length} bytes exceeds the {MAX_REQUEST_BYTES}-byte limit"
+            "API frame of {length} bytes exceeds the {max_bytes}-byte limit"
         )));
     }
     let mut payload = vec![0u8; length];
     stream.read_exact(&mut payload).map_err(|error| {
-        ServctlError::invalid_input(format!("unable to read API request frame: {error}"))
+        ServctlError::invalid_input(format!("unable to read API frame: {error}"))
     })?;
     Ok(payload)
 }
@@ -1003,14 +1028,23 @@ impl Executor {
         }
     }
 
-    fn has_pending(&self) -> bool {
+    pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
 
     /// Start one queued mutation on the executor thread. The original HTTP
     /// response has already returned 202; the durable journal is the status
     /// channel for the final report.
-    fn execute_next_queued(&mut self) {
+    pub(crate) fn execute_next_queued(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        // Do not discard the in-memory queue entry if the clock cannot provide
+        // a safe execution timestamp. The durable planned record remains
+        // available for explicit operator review.
+        let Ok(now) = now_unix() else {
+            return;
+        };
         let Some((_, pending)) = self.pending.pop_first() else {
             return;
         };
@@ -1020,9 +1054,6 @@ impl Executor {
             confirmation,
             flavor,
         } = pending;
-        let Ok(now) = now_unix() else {
-            return;
-        };
         let correlation_id = CorrelationId::new();
         let context = LocalReadContext::new(
             ReadBackends {
@@ -2005,14 +2036,32 @@ fn write_envelope(
     write_frame(stream, &payload)
 }
 
-/// Serve the local Unix socket. The socket is a local file only — no network
-/// listener is created (T9). The socket mode is restrictive by default;
-/// peer credentials, not file permissions, establish principal identity.
-pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
+/// Serve the local Unix socket as a read-only frontend proxy. The socket is
+/// a local file only — no network listener is created (T9). Client peer
+/// credentials are checked locally; the root executor applies the Unix
+/// frontend UID's read-only IPC policy.
+pub fn serve(socket_path: &Path, _config: Config) -> Result<(), ServctlError> {
+    serve_with_executor(socket_path, Path::new(executor::DEFAULT_EXECUTOR_SOCKET))
+}
+
+/// Serve the client-facing Unix socket as a read-only proxy to the root
+/// executor. The original peer is checked locally; executor authorization is
+/// derived from the unprivileged Unix frontend UID at the IPC boundary.
+pub fn serve_with_executor(socket_path: &Path, executor_socket: &Path) -> Result<(), ServctlError> {
     if !socket_path.is_absolute() {
         return Err(ServctlError::invalid_input(
             "API socket path must be absolute",
         ));
+    }
+    // systemd socket activation passes the client-facing listener as fd 3.
+    // In that mode systemd, not this process, owns socket path permissions.
+    if std::env::var("LISTEN_FDS").as_deref() == Ok("1") {
+        executor::require_socket_activation_pid()?;
+        use std::os::unix::io::FromRawFd;
+        // SAFETY: systemd passed one Unix listener as fd 3 and transfers its
+        // ownership to this process for the lifetime of the service.
+        let listener = unsafe { UnixListener::from_raw_fd(3) };
+        return serve_proxy_listener(listener, executor_socket);
     }
     if let Some(parent) = socket_path.parent() {
         let parent_existed = parent.exists();
@@ -2045,7 +2094,7 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
             ServctlError::execution(format!("unable to remove stale API socket: {error}"))
         })?;
     }
-    let listener = UnixListener::bind(socket_path).map_err(|error| {
+    let listener = executor::bind_private_unix_listener(socket_path).map_err(|error| {
         ServctlError::execution(format!(
             "unable to bind API socket {}: {error}",
             socket_path.display()
@@ -2057,7 +2106,13 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
     // must chmod the socket explicitly. Peer credentials, not file
     // permissions, establish principal identity for the connecting owner.
     set_socket_permissions(socket_path)?;
-    let mut executor = Executor::new(config)?;
+    serve_proxy_listener(listener, executor_socket)
+}
+
+fn serve_proxy_listener(
+    listener: UnixListener,
+    executor_socket: &Path,
+) -> Result<(), ServctlError> {
     for stream in listener.incoming() {
         let mut stream = match stream {
             Ok(stream) => stream,
@@ -2071,9 +2126,38 @@ pub fn serve(socket_path: &Path, config: Config) -> Result<(), ServctlError> {
         let timeout = Some(std::time::Duration::from_secs(SOCKET_IO_TIMEOUT_SECONDS));
         let _ = stream.set_read_timeout(timeout);
         let _ = stream.set_write_timeout(timeout);
-        let _ = handle_connection(&mut stream, &mut executor);
+        let _ = handle_proxy_connection(&mut stream, executor_socket);
     }
     Ok(())
+}
+
+fn handle_proxy_connection(
+    stream: &mut UnixStream,
+    executor_socket: &Path,
+) -> Result<(), ServctlError> {
+    // Preserve the client-facing peer credential check. The root executor
+    // authorizes the Unix frontend UID, not an identity supplied in JSON.
+    let _ = peer_credentials(stream)?;
+    let payload = read_frame(stream)?;
+    let request: ApiRequest = match serde_json::from_slice(&payload) {
+        Ok(request) => request,
+        Err(error) => {
+            let envelope = Envelope::<serde_json::Value>::err(ServctlError::invalid_input(
+                format!("malformed API request: {error}"),
+            ));
+            return write_envelope(stream, &envelope);
+        }
+    };
+    match executor::call_executor(executor_socket, &request) {
+        Ok(reply) if !reply.queued => write_envelope(stream, &reply.envelope),
+        Ok(_) => write_envelope(
+            stream,
+            &Envelope::err(ServctlError::internal(
+                "read-only Unix proxy unexpectedly received a queued mutation",
+            )),
+        ),
+        Err(error) => write_envelope(stream, &Envelope::err(error)),
+    }
 }
 
 #[cfg(unix)]
